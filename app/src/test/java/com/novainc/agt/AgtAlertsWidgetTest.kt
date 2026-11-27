@@ -37,6 +37,21 @@ class AgtAlertsWidgetTest {
     }
 
     @Test
+    fun firebaseFeaturePointerParsesAndRejectsBadInput() {
+        assertEquals(
+            7L,
+            FirebaseLeg.parseFeaturePointer("""{"version": 7, "sha256": "abc"}""")
+        )
+        assertNull(FirebaseLeg.parseFeaturePointer(""))
+        assertNull(FirebaseLeg.parseFeaturePointer("null"))
+        assertNull(FirebaseLeg.parseFeaturePointer("not json"))
+        assertNull(FirebaseLeg.parseFeaturePointer("""{"sha256": "abc"}"""))
+        assertNull(FirebaseLeg.parseFeaturePointer("""{"version": 0}"""))
+        assertNull(FirebaseLeg.parseFeaturePointer("""{"version": -3}"""))
+        assertNull(FirebaseLeg.parseFeaturePointer("""{"version": "7"}"""))
+    }
+
+    @Test
     fun firebaseAlertDefaultsAndRejectsBadInput() {
         val bare = FirebaseLeg.parseAlert("""{"at": 5}""")
         assertEquals("AGT alert", bare?.title)
