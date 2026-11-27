@@ -1,0 +1,492 @@
+package com.novainc.agt.features
+
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+
+/** One capability parameter's schema, mirrored from the local registry. */
+data class ParamSchema(
+    /** "slug" or "text"; a value may only come from a field of this kind. */
+    val kind: String = "slug",
+    val required: Boolean = true
+)
+
+/** A registered capability's parameter schema. */
+data class CapabilitySchema(
+    val id: String,
+    val params: Map<String, ParamSchema> = emptyMap()
+)
+
+/**
+ * Source of capability schemas for validation. The registry itself
+ * (executors, descriptions, sensitivity) is Phase 2; Phase 1 validates
+ * against this interface only, so an unknown capability id is a Tier 1
+ * rejection and nothing can be invoked yet.
+ */
+fun interface CapabilitySchemas {
+    fun schemaFor(id: String): CapabilitySchema?
+}
+
+/** No capabilities registered: every capability.invoke is unknown. */
+object NoCapabilities : CapabilitySchemas {
+    override fun schemaFor(id: String): CapabilitySchema? = null
+}
+
+/**
+ * Three-tier validation of a parsed, signature-verified spec body.
+ *
+ * - Tier 0 rejects the whole document: bad envelope shape, unsupported
+ *   specFormat, deviceId mismatch, envelope minCoreVersion above the
+ *   app, an invalid rollbackOf, and (in NETWORK mode) a specVersion
+ *   that does not exceed the accepted watermark.
+ * - Tier 1 rejects a single feature: grammar violations, an unknown
+ *   action type, an unknown capability id, capability parameters
+ *   failing schema, malformed requires. Other features still apply,
+ *   and a document whose features all fail Tier 1 is accepted as an
+ *   empty set, so one bad feature cannot wedge future updates.
+ * - Tier 2 skips a single node: unknown node type, unknown binding
+ *   source, a malformed node body. Unknown icon names degrade to the
+ *   default icon instead of dropping anything. A binding to a
+ *   nonexistent deployment or add-on keeps its node and renders as
+ *   unavailable.
+ *
+ * A feature whose minCoreVersion exceeds the app is hidden, not
+ * rejected; it appears after an app update without republishing.
+ *
+ * The validator is pure: it reads no files, touches no Android state,
+ * and never throws on hostile input.
+ */
+class FeatureValidator(
+    private val expectedDeviceId: String,
+    private val appVersionCode: Long,
+    private val iconNames: Set<String>,
+    private val capabilities: CapabilitySchemas,
+    private val defaultIcon: String = "Squares",
+    private val deploymentExists: (String) -> Boolean = { true },
+    private val addonExists: (String) -> Boolean = { true }
+) {
+    enum class Mode { NETWORK, RECOVERY }
+
+    sealed class Outcome {
+        data class Accepted(val spec: ValidatedSpec) : Outcome()
+        data class Rejected(val reason: String) : Outcome()
+    }
+
+    private class Tier1(val reason: String) : Exception(reason)
+
+    fun validate(body: JsonObject, mode: Mode, watermark: Long = 0): Outcome {
+        // ---- Tier 0: envelope ----
+        val specFormat = body.long("specFormat")
+            ?: return Outcome.Rejected("missing or non-integer specFormat")
+        if (specFormat != FeatureGrammar.SPEC_FORMAT.toLong()) {
+            return Outcome.Rejected("unsupported specFormat: $specFormat")
+        }
+        val specVersion = body.long("specVersion")
+            ?: return Outcome.Rejected("missing or non-integer specVersion")
+        if (specVersion < 1) return Outcome.Rejected("specVersion below 1")
+        val deviceId = body.string("deviceId")
+            ?: return Outcome.Rejected("missing deviceId")
+        if (deviceId != expectedDeviceId) {
+            return Outcome.Rejected("deviceId mismatch")
+        }
+        val minCore = body.long("minCoreVersion")
+            ?: return Outcome.Rejected("missing or non-integer minCoreVersion")
+        if (minCore < 0) return Outcome.Rejected("negative minCoreVersion")
+        if (minCore > appVersionCode) {
+            return Outcome.Rejected("document requires app versionCode $minCore")
+        }
+        val issuedAt = body.longOrNull("issuedAt")
+        val rollbackOf = body.longOrNull("rollbackOf")
+        if (body.has("rollbackOf")) {
+            if (rollbackOf == null) {
+                return Outcome.Rejected("rollbackOf is not an integer")
+            }
+            if (rollbackOf < 1 || rollbackOf >= specVersion) {
+                return Outcome.Rejected(
+                    "rollbackOf must be below specVersion: $rollbackOf vs $specVersion"
+                )
+            }
+        }
+        val disabledEl = body.get("disabled")
+            ?: return Outcome.Rejected("missing disabled list")
+        if (!disabledEl.isJsonArray) return Outcome.Rejected("disabled is not an array")
+        val disabledIds = mutableSetOf<String>()
+        for (el in disabledEl.asJsonArray) {
+            val id = el.asStringOrNull()
+                ?: return Outcome.Rejected("disabled entry is not a string")
+            if (!FeatureGrammar.SLUG.matches(id)) {
+                return Outcome.Rejected("disabled entry is not a feature id: $id")
+            }
+            disabledIds.add(id)
+        }
+        val featuresEl = body.get("features")
+            ?: return Outcome.Rejected("missing features")
+        if (!featuresEl.isJsonArray) return Outcome.Rejected("features is not an array")
+        if (mode == Mode.NETWORK && specVersion <= watermark) {
+            return Outcome.Rejected(
+                "non-monotonic specVersion $specVersion at watermark $watermark"
+            )
+        }
+
+        // ---- Tier 1 and Tier 2: features and nodes ----
+        val features = mutableListOf<ValidatedFeature>()
+        val rejections = mutableListOf<FeatureRejection>()
+        val notes = mutableListOf<String>()
+        val seenIds = mutableSetOf<String>()
+        featuresEl.asJsonArray.forEachIndexed { index, el ->
+            val ref = el.asObjectOrNull()?.string("id") ?: "features[$index]"
+            try {
+                val f = validateFeature(el, ref, seenIds, disabledIds, notes)
+                seenIds.add(f.id)
+                features.add(f)
+            } catch (t: Tier1) {
+                rejections.add(FeatureRejection(ref, t.reason))
+            }
+        }
+        return Outcome.Accepted(
+            ValidatedSpec(
+                specFormat = specFormat,
+                specVersion = specVersion,
+                deviceId = deviceId,
+                issuedAt = issuedAt,
+                minCoreVersion = minCore,
+                rollbackOf = rollbackOf,
+                disabledIds = disabledIds,
+                features = features,
+                rejectedFeatures = rejections,
+                nodeNotes = notes
+            )
+        )
+    }
+
+    private fun validateFeature(
+        el: JsonElement,
+        ref: String,
+        seenIds: Set<String>,
+        disabledIds: Set<String>,
+        notes: MutableList<String>
+    ): ValidatedFeature {
+        val obj = el.asObjectOrNull() ?: throw Tier1("feature is not an object")
+        val id = obj.string("id") ?: throw Tier1("feature has no id")
+        if (!FeatureGrammar.SLUG.matches(id)) throw Tier1("feature id is not a slug: $id")
+        if (id in seenIds) throw Tier1("duplicate feature id: $id")
+        val title = obj.string("title")?.takeIf { it.isNotEmpty() }
+            ?: throw Tier1("feature $id has no title")
+        val iconRaw = obj.string("icon") ?: throw Tier1("feature $id has no icon")
+        val iconSubstituted = iconRaw !in iconNames
+        val icon = if (iconSubstituted) defaultIcon else iconRaw
+        val version = obj.longOrNull("version") ?: 0L
+        if (obj.has("version") && obj.longOrNull("version") == null) {
+            throw Tier1("feature $id version is not an integer")
+        }
+        val featureMinCore = obj.longOrNull("minCoreVersion")
+        if (obj.has("minCoreVersion") && featureMinCore == null) {
+            throw Tier1("feature $id minCoreVersion is not an integer")
+        }
+        if (featureMinCore != null && featureMinCore < 0) {
+            throw Tier1("feature $id minCoreVersion is negative")
+        }
+        val requires = parseRequires(obj, id)
+        val nodesEl = obj.get("nodes")
+        if (nodesEl == null || !nodesEl.isJsonArray) {
+            throw Tier1("feature $id has no nodes array")
+        }
+        val nodeArr = nodesEl.asJsonArray
+
+        // Field declarations first: actions and values bind against them.
+        val fields = mutableMapOf<String, FeatureNode.Field>()
+        for (n in nodeArr) {
+            val no = n.asObjectOrNull() ?: continue
+            if (no.string("type") != "field") continue
+            val fid = no.string("id") ?: continue
+            val kind = no.string("kind") ?: continue
+            if (!FeatureGrammar.SLUG.matches(fid)) continue
+            if (kind !in FeatureGrammar.FIELD_KINDS) continue
+            if (fields.containsKey(fid)) {
+                throw Tier1("feature $id declares field $fid twice")
+            }
+            fields[fid] = FeatureNode.Field(
+                fid, no.string("label") ?: "", kind, no.string("initial")
+            )
+        }
+
+        val nodes = mutableListOf<FeatureNode>()
+        nodeArr.forEachIndexed { ni, n ->
+            val node = validateNode(n, id, fields, notes, ni)
+            if (node != null) nodes.add(node)
+        }
+        return ValidatedFeature(
+            id = id,
+            title = title,
+            icon = icon,
+            iconWasSubstituted = iconSubstituted,
+            version = version,
+            minCoreVersion = featureMinCore,
+            requires = requires,
+            nodes = nodes,
+            hiddenByCoreVersion =
+                featureMinCore != null && featureMinCore > appVersionCode,
+            disabled = id in disabledIds
+        )
+    }
+
+    private fun parseRequires(obj: JsonObject, featureId: String): FeatureRequires {
+        val el = obj.get("requires") ?: return FeatureRequires()
+        val ro = el.asObjectOrNull()
+            ?: throw Tier1("feature $featureId requires is not an object")
+        fun idList(key: String, pattern: Regex): List<String> {
+            val a = ro.get(key) ?: return emptyList()
+            if (!a.isJsonArray) throw Tier1("feature $featureId requires.$key is not an array")
+            return a.asJsonArray.map { e ->
+                val s = e.asStringOrNull()
+                    ?: throw Tier1("feature $featureId requires.$key entry is not a string")
+                if (!pattern.matches(s)) {
+                    throw Tier1("feature $featureId requires.$key entry is malformed: $s")
+                }
+                s
+            }
+        }
+        return FeatureRequires(
+            addons = idList("addons", FeatureGrammar.SLUG),
+            deployments = idList("deployments", FeatureGrammar.GENERAL_ID)
+        )
+    }
+
+    /** Returns the surviving node, or null when Tier 2 skips it. */
+    private fun validateNode(
+        el: JsonElement,
+        featureId: String,
+        fields: Map<String, FeatureNode.Field>,
+        notes: MutableList<String>,
+        index: Int
+    ): FeatureNode? {
+        fun skip(reason: String): FeatureNode? {
+            notes.add("feature $featureId: skipped node $index: $reason")
+            return null
+        }
+        val obj = el.asObjectOrNull() ?: return skip("node is not an object")
+        val type = obj.string("type") ?: return skip("node has no type")
+        if (type !in FeatureGrammar.NODE_TYPES) return skip("unknown node type: $type")
+        return when (type) {
+            "section" -> {
+                val t = obj.string("title") ?: return skip("section has no title")
+                FeatureNode.Section(t)
+            }
+            "text" -> {
+                val t = obj.string("text") ?: return skip("text node has no text")
+                FeatureNode.Text(t)
+            }
+            "divider" -> FeatureNode.Divider
+            "status" -> {
+                val b = parseBinding(obj.get("binding"))
+                    ?: return skip("status node has a bad binding")
+                FeatureNode.Status(b, bindingAvailable(b))
+            }
+            "keyValue" -> {
+                val label = obj.string("label") ?: return skip("keyValue has no label")
+                val v = parseValue(obj.get("value"), fields)
+                    ?: return skip("keyValue has a bad value")
+                FeatureNode.KeyValue(label, v)
+            }
+            "field" -> {
+                val f = fields[obj.string("id")]
+                    ?: return skip("field node is malformed")
+                // Rebuild from the raw node so label/initial are exact.
+                FeatureNode.Field(
+                    f.id,
+                    obj.string("label") ?: return skip("field node has no label"),
+                    f.kind,
+                    obj.string("initial")
+                )
+            }
+            "button" -> {
+                val label = obj.string("label") ?: return skip("button has no label")
+                var icon = obj.string("icon")
+                if (icon != null && icon !in iconNames) icon = defaultIcon
+                val actionEl = obj.get("action")
+                    ?: throw Tier1("feature $featureId button has no action")
+                val action = parseAction(actionEl, featureId, fields)
+                FeatureNode.Button(label, icon, action)
+            }
+            else -> skip("unknown node type: $type")
+        }
+    }
+
+    private fun parseBinding(el: JsonElement?): Binding? {
+        val obj = el?.asObjectOrNull() ?: return null
+        val source = obj.string("source") ?: return null
+        if (source !in FeatureGrammar.BINDING_SOURCES) return null
+        val id = obj.string("id") ?: return null
+        val pattern =
+            if (source == "deployment") FeatureGrammar.GENERAL_ID else FeatureGrammar.SLUG
+        if (!pattern.matches(id)) return null
+        return Binding(source, id)
+    }
+
+    private fun bindingAvailable(b: Binding): Boolean =
+        if (b.source == "deployment") deploymentExists(b.id) else addonExists(b.id)
+
+    private fun parseValue(
+        el: JsonElement?,
+        fields: Map<String, FeatureNode.Field>
+    ): ValueSource? {
+        if (el == null) return null
+        if (el.isJsonPrimitive && el.asJsonPrimitive.isString) {
+            return ValueSource.Static(el.asString)
+        }
+        val obj = el.asObjectOrNull() ?: return null
+        if (obj.has("binding")) {
+            val b = parseBinding(obj.get("binding")) ?: return null
+            return ValueSource.Bound(b, bindingAvailable(b))
+        }
+        if (obj.has("field")) {
+            val fid = obj.string("field") ?: return null
+            if (fid !in fields) return null
+            return ValueSource.FieldRef(fid)
+        }
+        return null
+    }
+
+    /** Action problems are Tier 1: an action is never silently skipped. */
+    private fun parseAction(
+        el: JsonElement,
+        featureId: String,
+        fields: Map<String, FeatureNode.Field>
+    ): FeatureAction {
+        val obj = el.asObjectOrNull()
+            ?: throw Tier1("feature $featureId action is not an object")
+        val type = obj.string("type")
+            ?: throw Tier1("feature $featureId action has no type")
+        if (type !in FeatureGrammar.ACTION_TYPES) {
+            throw Tier1("feature $featureId has unknown action type: $type")
+        }
+        return when (type) {
+            "capability.invoke" -> {
+                val capId = obj.string("capability")
+                    ?: throw Tier1("feature $featureId capability.invoke has no capability")
+                val schema = capabilities.schemaFor(capId)
+                    ?: throw Tier1("feature $featureId names unknown capability: $capId")
+                FeatureAction.CapabilityInvoke(
+                    capId, parseParams(obj, featureId, capId, schema, fields)
+                )
+            }
+            "deployment.start", "deployment.stop", "deployment.restart",
+            "deployment.snapshot" -> {
+                val dep = obj.string("deploymentId")
+                    ?: throw Tier1("feature $featureId $type has no deploymentId")
+                if (!FeatureGrammar.GENERAL_ID.matches(dep)) {
+                    throw Tier1("feature $featureId $type has malformed deploymentId")
+                }
+                FeatureAction.Deployment(type, dep)
+            }
+            "nav.console" -> FeatureAction.NavConsole
+            "nav.deployment" -> {
+                val dep = obj.string("deploymentId")
+                    ?: throw Tier1("feature $featureId nav.deployment has no deploymentId")
+                if (!FeatureGrammar.GENERAL_ID.matches(dep)) {
+                    throw Tier1("feature $featureId nav.deployment has malformed deploymentId")
+                }
+                FeatureAction.NavDeployment(dep)
+            }
+            "url.open" -> {
+                val url = obj.string("url")
+                    ?: throw Tier1("feature $featureId url.open has no url")
+                val problem = UrlTemplate.validate(url)
+                if (problem != null) {
+                    throw Tier1("feature $featureId url.open: $problem")
+                }
+                for (ph in UrlTemplate.placeholders(url)) {
+                    if (ph !in fields) {
+                        throw Tier1(
+                            "feature $featureId url.open references undeclared field: $ph"
+                        )
+                    }
+                }
+                FeatureAction.UrlOpen(url)
+            }
+            else -> throw Tier1("feature $featureId has unknown action type: $type")
+        }
+    }
+
+    private fun parseParams(
+        actionObj: JsonObject,
+        featureId: String,
+        capId: String,
+        schema: CapabilitySchema,
+        fields: Map<String, FeatureNode.Field>
+    ): Map<String, ParamValue> {
+        val out = mutableMapOf<String, ParamValue>()
+        val paramsEl = actionObj.get("params")
+        if (paramsEl != null) {
+            val paramsObj = paramsEl.asObjectOrNull()
+                ?: throw Tier1("feature $featureId $capId params is not an object")
+            for ((name, v) in paramsObj.entrySet()) {
+                val ps = schema.params[name]
+                    ?: throw Tier1("feature $featureId $capId has unknown param: $name")
+                out[name] = parseParamValue(v, featureId, capId, name, ps, fields)
+            }
+        }
+        for ((name, ps) in schema.params) {
+            if (ps.required && name !in out) {
+                throw Tier1("feature $featureId $capId is missing required param: $name")
+            }
+        }
+        return out
+    }
+
+    private fun parseParamValue(
+        v: JsonElement,
+        featureId: String,
+        capId: String,
+        name: String,
+        ps: ParamSchema,
+        fields: Map<String, FeatureNode.Field>
+    ): ParamValue {
+        if (v.isJsonPrimitive && v.asJsonPrimitive.isString) {
+            val lit = v.asString
+            if (!literalOk(lit, ps)) {
+                throw Tier1("feature $featureId $capId param $name fails schema")
+            }
+            return ParamValue.Literal(lit)
+        }
+        val obj = v.asObjectOrNull()
+        if (obj != null && obj.has("field")) {
+            val fid = obj.string("field")
+                ?: throw Tier1("feature $featureId $capId param $name has a bad field ref")
+            val field = fields[fid]
+                ?: throw Tier1("feature $featureId $capId param $name binds undeclared field $fid")
+            if (field.kind != ps.kind) {
+                throw Tier1(
+                    "feature $featureId $capId param $name needs a ${ps.kind} field, got ${field.kind}"
+                )
+            }
+            return ParamValue.FromField(fid)
+        }
+        throw Tier1("feature $featureId $capId param $name has an invalid value")
+    }
+
+    private fun literalOk(lit: String, ps: ParamSchema): Boolean = when (ps.kind) {
+        "slug" -> FeatureGrammar.SLUG.matches(lit)
+        else -> lit.length <= 512
+    }
+
+    // ---- small typed accessors (strict parser stores Long numbers) ----
+
+    private fun JsonObject.long(key: String): Long? = longOrNull(key)
+
+    private fun JsonObject.longOrNull(key: String): Long? {
+        val el = get(key) ?: return null
+        return if (el.isJsonPrimitive && el.asJsonPrimitive.isNumber) el.asLong else null
+    }
+
+    private fun JsonObject.string(key: String): String? {
+        val el = get(key) ?: return null
+        return if (el.isJsonPrimitive && el.asJsonPrimitive.isString) el.asString else null
+    }
+
+    private fun JsonElement.asObjectOrNull(): JsonObject? =
+        if (isJsonObject) asJsonObject else null
+
+    private fun JsonElement.asStringOrNull(): String? =
+        if (isJsonPrimitive && asJsonPrimitive.isString) asString else null
+}
