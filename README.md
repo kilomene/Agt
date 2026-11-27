@@ -150,6 +150,56 @@ Step by step, a deployment going live looks like this:
 6. Logs, state, and telemetry stream back to the app and the database, so
    the owner and the agent always see the truth of what is running.
 
+## FeatureHost: new features without a new app
+
+This branch adds FeatureHost, a way for AGT to gain new features without
+rebuilding or reinstalling the app.
+
+A feature here is not code. It is a small signed document, called a feature
+spec, that describes a panel: a title, some text and status rows, a field or
+two, and buttons. The app already knows how to draw panels and how to carry
+out a short, closed list of safe actions. A spec can only arrange what the
+app already knows; it can never bring new code with it, and it can never
+reach the shell.
+
+How a feature arrives:
+
+1. A spec is signed with the owner's main key (Ed25519) and published to the
+   backend. No other key is accepted: not an admitted agent's key, not any
+   other signature.
+2. The app fetches it, checks the signature and the document hash, and
+   checks its version against the highest version it has ever accepted.
+   Versions only move forward. A tampered, wrongly signed, or older spec is
+   rejected whole, and the app keeps running on the last good one.
+3. An accepted feature appears in a Features section on the Host screen.
+   Tapping it opens its panel inside the app.
+
+What a panel can do is deliberately small:
+
+- Show sections, text, status rows, and values drawn from the app's own
+  live state (which deployments and add-ons are present).
+- Run read-only capabilities the app ships with.
+- Start, stop, restart, or snapshot a deployment, always after asking the
+  owner to confirm on screen.
+- Jump to the console or to a deployment, or open one fixed HTTPS address
+  that was written into the spec when it was authored.
+
+The first feature shipped this way is **Watch Sessions**. An agent working
+in a browser or a desktop session on the phone can be watched live through a
+private link. The Watch Sessions panel asks which agent, then shows that
+agent's current watch link and desktop link. Those links are treated as
+secrets: they appear only on screen, only after an explicit tap, and they
+are never logged, stored, or sent anywhere by the app.
+
+A feature can also be switched off remotely: a newer signed spec that lists
+it as disabled takes effect as soon as the app accepts it, and a later spec
+can switch it back on. If no valid spec is available at all, the Features
+section simply does not appear, and the rest of the app is unaffected.
+
+FeatureHost is additive. It changes nothing about how deployments, the
+shell, or the agent channel work, and this branch is not merged into the
+main line yet.
+
 ## AGT and Termux: the difference
 
 People ask, so here it is plainly.
