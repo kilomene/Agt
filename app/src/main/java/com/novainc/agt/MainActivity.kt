@@ -108,6 +108,7 @@ private sealed class Dest {
     data object New : Dest()
     data object Templates : Dest()
     data object Settings : Dest()
+    data class Feature(val id: String) : Dest()
 }
 
 @Composable
@@ -128,7 +129,8 @@ private fun AgtApp() {
                 is Dest.Home -> HomeScreen(
                     onOpenConsole = { goTab(Dest.Console) },
                     onSettings = { push(Dest.Settings) },
-                    onOpenDeploy = { goTab(Dest.Deployments) }
+                    onOpenDeploy = { goTab(Dest.Deployments) },
+                    onOpenFeature = { push(Dest.Feature(it)) }
                 )
                 is Dest.Deployments -> DeploymentsScreen(
                     onOpenDetail = { push(Dest.Detail(it)) },
@@ -152,6 +154,12 @@ private fun AgtApp() {
                     onDeployed = { id -> stack = listOf(Dest.Deployments, Dest.Detail(id)) }
                 )
                 is Dest.Settings -> SettingsScreen(onBack = ::pop)
+                is Dest.Feature -> com.novainc.agt.ui.FeatureScreen(
+                    current.id,
+                    onBack = ::pop,
+                    onOpenConsole = { goTab(Dest.Console) },
+                    onOpenDeployment = { push(Dest.Detail(it)) }
+                )
             }
         }
         BottomBar(current = current, onTab = ::goTab)
@@ -177,7 +185,7 @@ private fun BottomBar(current: Dest, onTab: (Dest) -> Unit) {
     ) {
         for ((dest, label, icon) in tabs) {
             val selected = when (dest) {
-                is Dest.Home -> current is Dest.Home || current is Dest.Settings
+                is Dest.Home -> current is Dest.Home || current is Dest.Settings || current is Dest.Feature
                 is Dest.Deployments -> current is Dest.Deployments || current is Dest.Detail || current is Dest.New
                 is Dest.Console -> current is Dest.Console
                 is Dest.Agent -> current is Dest.Agent
@@ -202,7 +210,12 @@ private fun BottomBar(current: Dest, onTab: (Dest) -> Unit) {
 }
 
 @Composable
-private fun HomeScreen(onOpenConsole: () -> Unit, onSettings: () -> Unit, onOpenDeploy: () -> Unit) {
+private fun HomeScreen(
+    onOpenConsole: () -> Unit,
+    onSettings: () -> Unit,
+    onOpenDeploy: () -> Unit,
+    onOpenFeature: (String) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val runtime = remember { AgtRuntime.get(context) }
@@ -244,6 +257,9 @@ private fun HomeScreen(onOpenConsole: () -> Unit, onSettings: () -> Unit, onOpen
     var batteryExempt by remember { mutableStateOf(false) }
     var heartbeats by remember { mutableStateOf<List<String>>(emptyList()) }
     var deployments by remember { mutableStateOf(runtime.store.loadDeployments()) }
+    var featureSpec by remember {
+        mutableStateOf(runtime.featureHost.current)
+    }
     LaunchedEffect(Unit) {
         // The host starts itself: opening the app is enough. Linux
         // extraction and every leg come up inside the service with no
@@ -256,6 +272,7 @@ private fun HomeScreen(onOpenConsole: () -> Unit, onSettings: () -> Unit, onOpen
             batteryExempt = pm.isIgnoringBatteryOptimizations(context.packageName)
             heartbeats = HeartbeatLog.readLines(context).takeLast(3)
             deployments = runtime.store.loadDeployments()
+            featureSpec = runtime.featureHost.current
             delay(1000)
         }
     }
@@ -538,6 +555,55 @@ private fun HomeScreen(onOpenConsole: () -> Unit, onSettings: () -> Unit, onOpen
         }
 
         Spacer(Modifier.height(14.dp))
+
+        // Features: the remotely published, signature-verified
+        // feature set. Rendered only when a spec is active; a
+        // feature disabled by the publisher shows as disabled and
+        // cannot be opened. Nothing here executes anything: a tap
+        // only navigates to the feature's screen.
+        val spec = featureSpec
+        if (spec != null && spec.features.any { !it.hiddenByCoreVersion }) {
+            AgtCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("FEATURES", color = AgtColors.TextDim, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "SPEC v${spec.specVersion}",
+                        color = AgtColors.TextDim, fontSize = 11.sp, fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                for (f in spec.features.filter { !it.hiddenByCoreVersion }) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !f.disabled) { onOpenFeature(f.id) }
+                            .padding(vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LineIcon(
+                            runCatching { IconKind.valueOf(f.icon) }
+                                .getOrDefault(IconKind.Squares),
+                            if (f.disabled) AgtColors.TextDim else AgtColors.Gold,
+                            Modifier.size(21.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            f.title,
+                            color = if (f.disabled) AgtColors.TextDim else AgtColors.TextPrimary,
+                            fontSize = 15.sp, fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.weight(1f))
+                        if (f.disabled) {
+                            StatusPill("DISABLED", AgtColors.TextDim)
+                        } else {
+                            LineIcon(IconKind.ChevronRight, AgtColors.TextDim, Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
 
         // Linux layer: part of the app, extracted automatically on
         // first start. No install button; a retry appears only if the
