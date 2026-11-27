@@ -64,8 +64,23 @@ class FirebaseLeg(private val store: AgtStore) {
      * {"at": <ms>, "title": "...", "message": "..."} to the alert node.
      * It lands as a high importance notification via AlertNotifier. */
     var onAlert: ((title: String, message: String, kind: String) -> Unit)? = null
+
+    /** The FeatureHost publisher points at new spec versions by
+     * writing {"version": <n>, "sha256": "..."} to the feature node.
+     * The pointer is a delivery hint only, never a trust source:
+     * the fetcher downloads the spec from Supabase and verifies its
+     * signature before anything is accepted. */
+    var onFeaturePointer: ((version: Long) -> Unit)? = null
+
+    /** The newest feature pointer version this leg has seen, or 0
+     * when none has been seen. Read by the fetch transport. */
+    @Volatile
+    var featurePointerVersion: Long = 0
+        private set
+
     private var lastWake: Long = 0
     private var lastAlert: Long = 0
+    private var lastFeaturePointer: Long = 0
 
     @Volatile private var idToken: String = ""
     @Volatile private var idTokenExpiryMs: Long = 0
@@ -193,6 +208,7 @@ class FirebaseLeg(private val store: AgtStore) {
                     // proof, or flip the state.
                     try { checkWake(deviceId, token) } catch (e: Exception) { }
                     try { checkAlert(deviceId, token) } catch (e: Exception) { }
+                    try { checkFeaturePointer(deviceId, token) } catch (e: Exception) { }
                     if (!presenceCycle) markProven(custom)
                     consecutiveFailures = 0
                     _state.value = State.CONNECTED
@@ -319,6 +335,23 @@ class FirebaseLeg(private val store: AgtStore) {
         }
     }
 
+    private fun checkFeaturePointer(deviceId: String, token: String) {
+        val req = Request.Builder()
+            .url("${AgtConfig.FIREBASE_RTDB_URL}/agt/hosts/$deviceId/feature.json?auth=$token")
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return
+            val text = (resp.body?.string() ?: "").trim()
+            val version = parseFeaturePointer(text) ?: return
+            if (version > lastFeaturePointer) {
+                lastFeaturePointer = version
+                featurePointerVersion = version
+                onFeaturePointer?.invoke(version)
+            }
+        }
+    }
+
     data class Alert(val at: Long, val title: String, val message: String, val kind: String = "alert")
 
     companion object {
@@ -345,6 +378,24 @@ class FirebaseLeg(private val store: AgtStore) {
                 val obj = com.google.gson.JsonParser.parseString(payload).asJsonObject
                 val exp = obj.get("exp")?.takeIf { it.isJsonPrimitive }?.asLong ?: return null
                 exp * 1000
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        /** Parse a feature pointer node body; the version it names,
+         * or null for empty or malformed input. Pure and unit
+         * tested: a bad node must never crash the leg, and the
+         * version is only ever a hint to fetch, never trusted. */
+        fun parseFeaturePointer(text: String): Long? {
+            if (text.isEmpty() || text == "null") return null
+            return try {
+                val obj = com.google.gson.JsonParser.parseString(text).asJsonObject
+                val el = obj.get("version")?.takeIf {
+                    it.isJsonPrimitive && it.asJsonPrimitive.isNumber
+                } ?: return null
+                val version = el.asLong
+                if (version < 1) null else version
             } catch (e: Exception) {
                 null
             }

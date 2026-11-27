@@ -163,6 +163,26 @@ object AgentTrust {
     fun agentIdOf(signer: AgentKey?): String =
         if (signer == null) "" else storedAgentId(signer)
 
+    /** The MAIN agent's public key (base64): the paired main key,
+     * or the key baked into the build when nothing was ever paired.
+     * This is the only key feature specifications may verify
+     * against. */
+    fun mainPublicKey(s: AgtSettings): String = storedPublicKey(mainAgent(s))
+
+    /**
+     * Verify a signature against the MAIN agent's key only, never
+     * against any admitted agent entry. FeatureHost verifies specs
+     * through this door: an admitted agent's key is valid for that
+     * agent's jobs and for nothing else, so a spec signed by an
+     * agent key fails here however well-formed it is.
+     */
+    fun verifyMainOnly(s: AgtSettings, payload: JsonObject, signatureB64: String): Boolean {
+        val sig = DeviceIdentity.signatureFromBase64(signatureB64) ?: return false
+        val pub = DeviceIdentity.publicKeyBytesFromBase64(mainPublicKey(s)) ?: return false
+        val bytes = JobEngine.canonicalJson(payload).toByteArray(Charsets.UTF_8)
+        return DeviceIdentity.verify(pub, bytes, sig)
+    }
+
     /** Stamp the signer's agentId into a job result, so the result
      * written back to Supabase names the agent that sent the job. */
     fun stampAgent(result: JsonObject, signer: AgentKey?): JsonObject {

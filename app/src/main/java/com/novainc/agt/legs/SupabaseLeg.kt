@@ -217,6 +217,63 @@ class SupabaseLeg(private val store: AgtStore) {
             .toSet()
     }
 
+    /**
+     * Fetch one published FeatureHost spec version for this host.
+     * Blocking (the FeatureTransport contract is synchronous; the
+     * runtime calls it from an IO dispatcher). Returns null on any
+     * failure: transport problems degrade to "unavailable", never
+     * to an exception the fetcher could mistake for content.
+     */
+    fun fetchFeatureSpec(hostId: String, version: Long): com.novainc.agt.features.RemoteSpec? {
+        return try {
+            val text = call(
+                request(
+                    "/rest/v1/feature_specs?host_id=eq.$hostId&spec_version=eq.$version" +
+                        "&select=spec_version,body,signature,sha256",
+                    "GET"
+                )
+            )
+            val arr = gson.fromJson(text, Array<JsonObject>::class.java)
+            if (arr.isEmpty()) null else featureSpecRow(arr[0])
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Fetch the newest published FeatureHost spec for this host. */
+    fun fetchLatestFeatureSpec(hostId: String): com.novainc.agt.features.RemoteSpec? {
+        return try {
+            val text = call(
+                request(
+                    "/rest/v1/feature_specs?host_id=eq.$hostId" +
+                        "&select=spec_version,body,signature,sha256" +
+                        "&order=spec_version.desc&limit=1",
+                    "GET"
+                )
+            )
+            val arr = gson.fromJson(text, Array<JsonObject>::class.java)
+            if (arr.isEmpty()) null else featureSpecRow(arr[0])
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun featureSpecRow(row: JsonObject): com.novainc.agt.features.RemoteSpec? {
+        val version = row.get("spec_version")?.takeIf { it.isJsonPrimitive }?.asLong
+            ?: return null
+        val body = row.get("body")?.takeIf { it.isJsonObject } ?: return null
+        val signature = row.get("signature")?.takeIf { it.isJsonPrimitive }?.asString
+            ?: return null
+        val sha = row.get("sha256")?.takeIf { it.isJsonPrimitive }?.asString
+            ?: return null
+        return com.novainc.agt.features.RemoteSpec(
+            version = version,
+            bodyJson = gson.toJson(body),
+            signatureB64 = signature,
+            sha256Hex = sha
+        )
+    }
+
     suspend fun uploadLogs(deploymentId: String, lines: List<String>) = withContext(Dispatchers.IO) {
         if (lines.isEmpty()) return@withContext
         val rows = lines.map { line ->

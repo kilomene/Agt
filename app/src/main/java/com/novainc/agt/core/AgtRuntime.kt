@@ -11,6 +11,19 @@ import com.novainc.agt.legs.TunnelLeg
 import com.novainc.agt.linux.NativeLinux
 import com.novainc.agt.linux.ProcessSupervisor
 import com.novainc.agt.linux.ShellSession
+import com.novainc.agt.agent.AgentTrust
+import com.novainc.agt.features.ActionExecutor
+import com.novainc.agt.features.ActionLog
+import com.novainc.agt.features.CapabilityRegistry
+import com.novainc.agt.features.DeploymentOps
+import com.novainc.agt.features.FeatureCache
+import com.novainc.agt.features.FeatureFetcher
+import com.novainc.agt.features.FeatureHost
+import com.novainc.agt.features.FeatureTransport
+import com.novainc.agt.features.FeatureValidator
+import com.novainc.agt.features.FeatureVerifier
+import com.novainc.agt.features.RemoteSpec
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,6 +56,123 @@ class AgtRuntime private constructor(private val context: Context) {
     val identity = DeviceIdentity(context.applicationContext, store)
     val addons = com.novainc.agt.addons.AddonStore(context.applicationContext)
     val jobEngine = JobEngine(store, supabase, linux, supervisor, deployEngine, identity, vault, addons)
+
+    // ---- FeatureHost -------------------------------------------------
+    // The remotely published, main-key-signed feature system. The
+    // components are lazy so constructing the runtime stays cheap;
+    // startAll loads the cached spec, and the fetcher is built once
+    // the host's Supabase id is known (first sync cycle).
+
+    val featureRegistry: CapabilityRegistry by lazy {
+        CapabilityRegistry.v1(
+            addons.addonsDir,
+            addonInstalled = { id -> addons.list().any { it.manifest.id == id } }
+        )
+    }
+
+    val featureActionLog: ActionLog by lazy {
+        ActionLog(File(context.applicationContext.filesDir, "features/action-log.jsonl"))
+    }
+
+    val featureExecutor: ActionExecutor by lazy {
+        ActionExecutor(featureRegistry, FeatureDeploymentOps(), featureActionLog)
+    }
+
+    val featureCache: FeatureCache by lazy {
+        FeatureCache(
+            File(context.applicationContext.filesDir, "features"),
+            deviceId()
+        ) { body, sig ->
+            FeatureVerifier.verifyMainOnly(
+                body, sig, AgentTrust.mainPublicKey(store.loadSettings())
+            )
+        }
+    }
+
+    val featureValidator: FeatureValidator by lazy {
+        FeatureValidator(
+            expectedDeviceId = deviceId(),
+            appVersionCode = com.novainc.agt.BuildConfig.VERSION_CODE.toLong(),
+            iconNames = com.novainc.agt.ui.IconKind.entries.map { it.name }.toSet(),
+            capabilities = featureRegistry,
+            deploymentExists = { id -> store.loadDeployments().any { it.id == id } },
+            addonExists = { id -> addons.list().any { it.manifest.id == id } }
+        )
+    }
+
+    val featureHost: FeatureHost by lazy {
+        FeatureHost(featureCache, featureValidator)
+    }
+
+    /** The fetch transport: Firebase pointer as the hint, Supabase
+     * feature_specs as the content. Every failure reads as null. */
+    private val featureTransport = object : FeatureTransport {
+        override fun pointerVersion(hostId: String): Long? =
+            firebase.featurePointerVersion.takeIf { it > 0 }
+
+        override fun fetchVersion(hostId: String, version: Long): RemoteSpec? =
+            supabase.fetchFeatureSpec(hostId, version)
+
+        override fun fetchLatest(hostId: String): RemoteSpec? =
+            supabase.fetchLatestFeatureSpec(hostId)
+    }
+
+    @Volatile
+    private var featureFetcher: FeatureFetcher? = null
+
+    @Volatile
+    private var featureFetcherKey: String = ""
+
+    /** Build (or rebuild, when the main key changed) the fetcher
+     * once the host id is known. Called from the sync cycle. */
+    private fun ensureFeatureFetcher(hid: String) {
+        val mainKey = AgentTrust.mainPublicKey(store.loadSettings())
+        if (featureFetcher != null && featureFetcherKey == mainKey) return
+        featureFetcherKey = mainKey
+        featureFetcher = FeatureFetcher(
+            hostId = hid,
+            transport = featureTransport,
+            cache = featureCache,
+            validator = featureValidator,
+            mainPublicKeyB64 = mainKey,
+            onAccepted = { spec -> featureHost.onNetworkAccepted(spec) }
+        )
+    }
+
+    /** Deployment operations for feature actions, over the same
+     * supervisor and snapshot engine the UI itself uses. */
+    private inner class FeatureDeploymentOps : DeploymentOps {
+        override fun exists(id: String): Boolean =
+            store.loadDeployments().any { it.id == id }
+
+        private fun find(id: String) =
+            store.loadDeployments().firstOrNull { it.id == id }
+                ?: throw IllegalStateException("deployment not found: $id")
+
+        override fun start(id: String): String {
+            val d = find(id)
+            supervisor.start(d)
+            return "Started ${d.name}"
+        }
+
+        override fun stop(id: String): String {
+            val d = find(id)
+            supervisor.stop(id)
+            return "Stopped ${d.name}"
+        }
+
+        override fun restart(id: String): String {
+            val d = find(id)
+            supervisor.restart(d)
+            return "Restarted ${d.name}"
+        }
+
+        override fun snapshot(id: String): String {
+            val d = find(id)
+            val file = deployEngine.snapshot(d)
+            return "Snapshot saved: ${file.name}"
+        }
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var syncJob: Job? = null
@@ -172,6 +302,11 @@ class AgtRuntime private constructor(private val context: Context) {
             addProperty("syncError", _syncError.value ?: "")
             addProperty("installStatus", _installStatus.value.take(120))
             addProperty("deployments", store.loadDeployments().size)
+            // FeatureHost acceptance, reported so the publisher can
+            // confirm delivery: the active spec version and the
+            // network watermark (the highest version ever accepted).
+            addProperty("featureSpecVersion", featureHost.current?.specVersion ?: 0)
+            addProperty("featureWatermark", featureHost.watermark())
             addProperty("running", store.loadDeployments().count { supervisor.displayStatus(it) == "running" })
         }
     }
@@ -346,6 +481,7 @@ class AgtRuntime private constructor(private val context: Context) {
             supabase.noteLatency(System.currentTimeMillis() - t0)
             hostId = hid
             jobEngine.hostId = hid
+            ensureFeatureFetcher(hid)
             supabase.heartbeat(hid, telemetryJson())
             val deployments = store.loadDeployments()
             for (d in deployments) {
@@ -469,7 +605,28 @@ class AgtRuntime private constructor(private val context: Context) {
         // key in the same second.
         jobEngine.onFirebaseTokenSaved = { firebase.refreshNow() }
         firebase.onWake = { scope.launch { pollJobsOnce() } }
+        // FeatureHost startup: reconcile any action left open by a
+        // dead process (recorded as interrupted, never retried),
+        // then load the cached spec through the recovery ladder. A
+        // hostile or corrupt cache shrinks the feature set to empty
+        // and changes nothing else about the start.
+        try { featureActionLog.reconcileOnStart() } catch (e: Exception) { }
+        try { featureHost.loadStartup() } catch (e: Exception) { }
+        // The Firebase feature pointer is the fast delivery path;
+        // the poll loop below is the fallback that needs nothing
+        // from Firebase at all.
+        firebase.onFeaturePointer = {
+            scope.launch(Dispatchers.IO) {
+                try { featureFetcher?.onPointerChanged() } catch (e: Exception) { }
+            }
+        }
         firebase.start(scope, deviceId()) { telemetryJson() }
+        scope.launch {
+            while (isActive) {
+                delay(15_000)
+                try { featureFetcher?.poll() } catch (e: Exception) { }
+            }
+        }
         jobEngine.hostId = hostId
         jobEngine.start(scope)
         syncJob?.cancel()
