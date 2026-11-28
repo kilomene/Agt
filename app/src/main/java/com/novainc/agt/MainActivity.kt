@@ -64,6 +64,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.novainc.agt.core.AgtRuntime
+import com.novainc.agt.features.ShellSpec
+import com.novainc.agt.features.ShellTab
+import com.novainc.agt.features.TabDest
+import com.novainc.agt.features.ValidatedShell
 import com.novainc.agt.core.AgtService
 import com.novainc.agt.core.ConnectionState
 import com.novainc.agt.core.HeartbeatLog
@@ -109,15 +113,33 @@ private sealed class Dest {
     data object Templates : Dest()
     data object Settings : Dest()
     data class Feature(val id: String) : Dest()
+    data class SpecScreen(val id: String) : Dest()
 }
 
 @Composable
 private fun AgtApp() {
+    val context = LocalContext.current
+    val runtime = remember { AgtRuntime.get(context) }
     var stack by remember { mutableStateOf<List<Dest>>(listOf(Dest.Home)) }
     val current = stack.last()
     fun push(d: Dest) { stack = stack + d }
     fun pop() { if (stack.size > 1) stack = stack.dropLast(1) }
     fun goTab(d: Dest) { stack = listOf(d) }
+
+    // The app's structure is spec data now: the bottom bar and the
+    // spec-defined screens render from the active document's shell,
+    // refreshed on the app's one-second rhythm. A document with no
+    // usable shell (and every document from before the shell
+    // existed) renders the built-in default shell, which is this
+    // app exactly as compiled: same five tabs, same screens. A bad
+    // shell can fail to change the app; it can never break it.
+    var shell by remember { mutableStateOf(ShellSpec.DEFAULT) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            shell = runtime.featureHost.current?.activeShell ?: ShellSpec.DEFAULT
+            delay(1000)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -153,28 +175,71 @@ private fun AgtApp() {
                 is Dest.Templates -> TemplatesScreen(
                     onDeployed = { id -> stack = listOf(Dest.Deployments, Dest.Detail(id)) }
                 )
-                is Dest.Settings -> SettingsScreen(onBack = ::pop)
+                is Dest.Settings -> SettingsScreen(
+                    onBack = { if (stack.size > 1) pop() else goTab(Dest.Home) }
+                )
                 is Dest.Feature -> com.novainc.agt.ui.FeatureScreen(
                     current.id,
                     onBack = ::pop,
                     onOpenConsole = { goTab(Dest.Console) },
                     onOpenDeployment = { push(Dest.Detail(it)) }
                 )
+                is Dest.SpecScreen -> com.novainc.agt.ui.ShellScreen(
+                    current.id,
+                    onOpenConsole = { goTab(Dest.Console) },
+                    onOpenDeployment = { push(Dest.Detail(it)) },
+                    onOpenFeature = { push(Dest.Feature(it)) },
+                    onOpenDeploy = { goTab(Dest.Deployments) },
+                    onSettings = { push(Dest.Settings) },
+                    onNewDeployment = { push(Dest.New) },
+                    onDeployed = { id ->
+                        stack = listOf(Dest.Deployments, Dest.Detail(id))
+                    }
+                )
             }
         }
-        BottomBar(current = current, onTab = ::goTab)
+        BottomBar(current = current, shell = shell, onTab = ::goTab)
     }
 }
 
 @Composable
-private fun BottomBar(current: Dest, onTab: (Dest) -> Unit) {
-    val tabs = listOf(
-        Triple(Dest.Home, "Host", IconKind.Home),
-        Triple(Dest.Deployments, "Deploy", IconKind.Layers),
-        Triple(Dest.Console, "Console", IconKind.Console),
-        Triple(Dest.Agent, "Agent", IconKind.Flame),
-        Triple(Dest.Templates, "Templates", IconKind.Grid)
-    )
+private fun BottomBar(current: Dest, shell: ValidatedShell, onTab: (Dest) -> Unit) {
+    fun destOf(tab: ShellTab): Dest = when (val d = tab.dest) {
+        is TabDest.Native -> when (d.name) {
+            "deployments" -> Dest.Deployments
+            "console" -> Dest.Console
+            "agent" -> Dest.Agent
+            "templates" -> Dest.Templates
+            "settings" -> Dest.Settings
+            else -> Dest.Home
+        }
+        is TabDest.Feature -> Dest.Feature(d.id)
+        is TabDest.Screen -> Dest.SpecScreen(d.id)
+    }
+    fun tabKey(tab: ShellTab): String = when (val d = tab.dest) {
+        is TabDest.Native -> "native:${d.name}"
+        is TabDest.Feature -> "feature:${d.id}"
+        is TabDest.Screen -> "screen:${d.id}"
+    }
+    val currentKey = when (current) {
+        is Dest.Home -> "native:home"
+        is Dest.Deployments, is Dest.Detail, is Dest.New -> "native:deployments"
+        is Dest.Console -> "native:console"
+        is Dest.Agent -> "native:agent"
+        is Dest.Templates -> "native:templates"
+        is Dest.Settings -> "native:settings"
+        is Dest.Feature -> "feature:${current.id}"
+        is Dest.SpecScreen -> "screen:${current.id}"
+    }
+    // The compiled app's highlight families survive as fallbacks: a
+    // feature with no tab of its own still lights the Host tab, and
+    // so does Settings when the bar carries no Settings tab.
+    val selectedKey = when {
+        shell.tabs.any { tabKey(it) == currentKey } -> currentKey
+        current is Dest.Feature -> "native:home"
+        current is Dest.Settings -> "native:home"
+        else -> currentKey
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -183,24 +248,19 @@ private fun BottomBar(current: Dest, onTab: (Dest) -> Unit) {
             .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceEvenly
     ) {
-        for ((dest, label, icon) in tabs) {
-            val selected = when (dest) {
-                is Dest.Home -> current is Dest.Home || current is Dest.Settings || current is Dest.Feature
-                is Dest.Deployments -> current is Dest.Deployments || current is Dest.Detail || current is Dest.New
-                is Dest.Console -> current is Dest.Console
-                is Dest.Agent -> current is Dest.Agent
-                is Dest.Templates -> current is Dest.Templates
-                else -> false
-            }
+        for (tab in shell.tabs) {
+            val selected = tabKey(tab) == selectedKey
+            val icon = runCatching { IconKind.valueOf(tab.icon) }
+                .getOrDefault(IconKind.Squares)
             Column(
                 modifier = Modifier
-                    .clickable { onTab(dest) }
+                    .clickable { onTab(destOf(tab)) }
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 LineIcon(icon, if (selected) AgtColors.Gold else AgtColors.TextDim, Modifier.size(22.dp))
                 Text(
-                    label,
+                    tab.label,
                     color = if (selected) AgtColors.Gold else AgtColors.TextDim,
                     fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                 )
@@ -210,7 +270,7 @@ private fun BottomBar(current: Dest, onTab: (Dest) -> Unit) {
 }
 
 @Composable
-private fun HomeScreen(
+internal fun HomeScreen(
     onOpenConsole: () -> Unit,
     onSettings: () -> Unit,
     onOpenDeploy: () -> Unit,

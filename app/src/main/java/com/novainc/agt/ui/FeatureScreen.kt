@@ -387,6 +387,10 @@ fun FeatureScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                 }
+                // Embeds are a shell-screen node; the validator
+                // never lets one into a feature. This branch exists
+                // only so the when stays exhaustive.
+                is FeatureNode.Embed -> Unit
             }
         }
 
@@ -433,7 +437,7 @@ private fun bindingLabel(binding: Binding): String = when (binding.source) {
 }
 
 @Composable
-private fun StatusRow(
+internal fun StatusRow(
     binding: Binding,
     deployments: List<Deployment>,
     addons: List<AddonManifest.Installed>
@@ -465,7 +469,7 @@ private fun StatusRow(
 }
 
 @Composable
-private fun KeyValueRow(
+internal fun KeyValueRow(
     node: FeatureNode.KeyValue,
     fieldValues: Map<String, String>,
     deployments: List<Deployment>,
@@ -492,7 +496,7 @@ private fun KeyValueRow(
 }
 
 @Composable
-private fun ButtonRow(
+internal fun ButtonRow(
     node: FeatureNode.Button,
     enabled: Boolean,
     description: String?,
@@ -535,7 +539,7 @@ private fun ButtonRow(
 /** Icon names in a spec are validated against the local set; an
  * unknown name was already substituted at validation time, and this
  * lookup falls back the same way rather than ever failing. */
-private fun iconFor(name: String?): IconKind {
+internal fun iconFor(name: String?): IconKind {
     if (name == null) return IconKind.Squares
     return runCatching { IconKind.valueOf(name) }.getOrDefault(IconKind.Squares)
 }
