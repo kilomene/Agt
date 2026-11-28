@@ -24,6 +24,21 @@ import java.io.File
  * A sensitive result exists only in the returned value. Nothing in
  * this file logs, persists or otherwise copies it, and callers (the
  * executor, the screen) are bound by the same rule.
+ *
+ * Requester binding (remediation P0.3/P0.4, in-repo part): a link
+ * token is bound to exactly one agent. The plain [CapabilityRegistry.invoke]
+ * path is the phone owner's UI path: the requester is the owner, who
+ * may name any agent. Any agent-facing caller must go through
+ * [CapabilityRegistry.invokeForRequester], which refuses when the
+ * agent named in the parameters differs from the requesting agent.
+ * Independently of the path, each link capability verifies that the
+ * state record it read actually names the requested agent (when the
+ * record carries an agent field) and never falls back to another
+ * agent's state file or to a session record naming a different
+ * agent. This binds resolution inside this repo only: the desktop
+ * and browser gates and servers live in the add-on packages, outside
+ * this repo, and enforce (or fail to enforce) the token at the
+ * endpoint themselves.
  */
 
 /** Whether a Linux process id currently names a live process. */
@@ -136,8 +151,20 @@ class WatchLinkCapability(
             return CapabilityResult.Failure("agent is not a valid slug")
         }
         val stateDir = File(File(addonsDir, "playwright"), "state")
+        // Only this agent's own state file is ever read:
+        // watch-<agent>.json for the requested agent, never another
+        // agent's file as a fallback.
         val record = AddonState.readJson(File(stateDir, "watch-$agent.json"))
             ?: return CapabilityResult.Unavailable("no watch session for $agent")
+        // Token-to-agent binding: when the record carries an agent
+        // field it must name the requested agent. A record naming a
+        // different agent is refused, never resolved.
+        val recordAgent = AddonState.string(record, "agent")
+        if (recordAgent != null && recordAgent != agent) {
+            return CapabilityResult.Failure(
+                "watch session record for $agent names a different agent"
+            )
+        }
         val token = AddonState.string(record, "token")
         if (token == null || !AddonState.WATCH_TOKEN.matches(token)) {
             return CapabilityResult.Unavailable("watch session record is incomplete")
@@ -191,12 +218,31 @@ class XfceLinkCapability(
         val stateDir = File(File(addonsDir, "xfce"), "state")
         val byAgent = AddonState.readJson(File(File(stateDir, "by-agent"), "$agent.json"))
             ?: return CapabilityResult.Unavailable("no desktop session for $agent")
+        // Token-to-agent binding, by-agent side: when the by-agent
+        // record carries an agent field it must name the requested
+        // agent.
+        val byAgentOwner = AddonState.string(byAgent, "agent")
+        if (byAgentOwner != null && byAgentOwner != agent) {
+            return CapabilityResult.Failure(
+                "desktop by-agent record for $agent names a different agent"
+            )
+        }
         val token = AddonState.string(byAgent, "token")
         if (token == null || !AddonState.XFCE_TOKEN.matches(token)) {
             return CapabilityResult.Unavailable("desktop session record is incomplete")
         }
         val record = AddonState.readJson(File(File(stateDir, "sessions"), "$token.json"))
             ?: return CapabilityResult.Unavailable("no desktop session for $agent")
+        // Token-to-agent binding, session side: a sessions file
+        // whose agent field names a different agent than the one
+        // whose by-agent record supplied the token is refused. The
+        // token is never resolved through another agent's session.
+        val sessionAgent = AddonState.string(record, "agent")
+        if (sessionAgent != null && sessionAgent != agent) {
+            return CapabilityResult.Failure(
+                "desktop session token belongs to a different agent"
+            )
+        }
         val pid = AddonState.long(record, "pid")
             ?: return CapabilityResult.Unavailable("desktop session record is incomplete")
         if (!pidAlive.alive(pid)) {
@@ -251,6 +297,37 @@ class CapabilityRegistry(
         } catch (e: Exception) {
             CapabilityResult.Failure("capability failed: ${e.message ?: "unknown error"}")
         }
+    }
+
+    /**
+     * Invoke a capability on behalf of one admitted agent (the
+     * agent-facing path, remediation P0.3/P0.4). The requester
+     * identity is explicit and binding: when the parameters name an
+     * agent, that name must equal [requesterAgentId]; a mismatch is
+     * refused before any state file is read, so one agent can never
+     * resolve another agent's link through this path. A requester
+     * naming itself with no record of its own gets the capability's
+     * ordinary Unavailable, never another agent's link.
+     *
+     * The plain [invoke] above stays the phone owner's UI path,
+     * where the requester is the owner and naming any agent is the
+     * owner's own choice. Agent-facing callers must not use it.
+     */
+    fun invokeForRequester(
+        id: String,
+        params: Map<String, String>,
+        requesterAgentId: String
+    ): CapabilityResult {
+        if (!FeatureGrammar.SLUG.matches(requesterAgentId)) {
+            return CapabilityResult.Failure("requester agent id is not a valid slug")
+        }
+        val named = params["agent"]
+        if (named != null && named != requesterAgentId) {
+            return CapabilityResult.Failure(
+                "agent param names a different agent than the requester"
+            )
+        }
+        return invoke(id, params)
     }
 
     companion object {

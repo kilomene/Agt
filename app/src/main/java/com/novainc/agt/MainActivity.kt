@@ -134,10 +134,12 @@ private fun AgtApp() {
     // app exactly as compiled: same five tabs, same screens. A bad
     // shell can fail to change the app; it can never break it.
     var shell by remember { mutableStateOf(ShellSpec.DEFAULT) }
+    // P2.6: the shell follows the host's observable spec state.
+    // A newly accepted spec re-renders the bar the moment it lands;
+    // there is no polling loop here anymore.
     LaunchedEffect(Unit) {
-        while (true) {
-            shell = runtime.featureHost.current?.activeShell ?: ShellSpec.DEFAULT
-            delay(1000)
+        runtime.featureHost.currentFlow.collect { spec ->
+            shell = spec?.activeShell ?: ShellSpec.DEFAULT
         }
     }
 
@@ -240,13 +242,18 @@ private fun BottomBar(current: Dest, shell: ValidatedShell, onTab: (Dest) -> Uni
         current is Dest.Settings -> "native:home"
         else -> currentKey
     }
+    // Responsive bar (P2.5): every tab takes an equal weighted
+    // share of the full width, and its label is one line,
+    // ellipsized inside its own share. Seven tabs with the longest
+    // allowed labels fit a narrow phone with no clipping of the
+    // bar itself and no overlap between tabs; the pure policy
+    // behind these numbers is features/BottomBarLayout.
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(AgtColors.Surface)
             .border(1.dp, AgtColors.Stroke)
-            .padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly
+            .padding(vertical = 8.dp)
     ) {
         for (tab in shell.tabs) {
             val selected = tabKey(tab) == selectedKey
@@ -254,15 +261,24 @@ private fun BottomBar(current: Dest, shell: ValidatedShell, onTab: (Dest) -> Uni
                 .getOrDefault(IconKind.Squares)
             Column(
                 modifier = Modifier
+                    .weight(1f)
                     .clickable { onTab(destOf(tab)) }
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .padding(
+                        horizontal =
+                            com.novainc.agt.features.BottomBarLayout.TAB_PADDING_DP.dp,
+                        vertical = 4.dp
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 LineIcon(icon, if (selected) AgtColors.Gold else AgtColors.TextDim, Modifier.size(22.dp))
                 Text(
                     tab.label,
                     color = if (selected) AgtColors.Gold else AgtColors.TextDim,
-                    fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                    fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -327,13 +343,24 @@ internal fun HomeScreen(
         if (!AgtService.running.value) startService()
         while (true) {
             tickMs = SystemClock.elapsedRealtime()
-            telemetry = Telemetry.read(context)
+            // P2.6: disk reads run on the IO dispatcher and the
+            // refresh cadence is 5 seconds, not 1; the spec itself
+            // is observed through the host flow, so a new spec does
+            // not wait for this loop.
+            val io = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                Triple(
+                    Telemetry.read(context),
+                    HeartbeatLog.readLines(context).takeLast(3),
+                    runtime.store.loadDeployments()
+                )
+            }
+            telemetry = io.first
+            heartbeats = io.second
+            deployments = io.third
             val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
             batteryExempt = pm.isIgnoringBatteryOptimizations(context.packageName)
-            heartbeats = HeartbeatLog.readLines(context).takeLast(3)
-            deployments = runtime.store.loadDeployments()
             featureSpec = runtime.featureHost.current
-            delay(1000)
+            delay(5000)
         }
     }
 

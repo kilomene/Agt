@@ -40,8 +40,11 @@ import com.novainc.agt.features.FeatureAction
 import com.novainc.agt.features.FeatureNode
 import com.novainc.agt.features.FeatureRequires
 import com.novainc.agt.features.NavTarget
+import com.novainc.agt.features.ScreenStateHolder
 import com.novainc.agt.features.ShellScreen as ShellScreenModel
 import com.novainc.agt.features.ValidatedFeature
+import com.novainc.agt.features.ValidatedSpec
+import com.novainc.agt.features.screenOwnerFeature
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -86,43 +89,80 @@ fun ShellScreen(
     var messageIsError by remember { mutableStateOf(false) }
     var sensitive by remember { mutableStateOf<String?>(null) }
     var pendingConfirm by remember {
-        mutableStateOf<Pair<FeatureAction, String>?>(null)
+        mutableStateOf<ActionExecutor.PreparedAction?>(null)
     }
     var running by remember { mutableStateOf(false) }
+    var activeSpec by remember { mutableStateOf<ValidatedSpec?>(null) }
 
-    // Live shell state, refreshed on the app's one-second rhythm.
-    // Reads only: nothing here can execute an action.
+    // Screen state lifecycle (P1.4, P2.4): the holder keys state
+    // by ("screen:<id>", spec version). A key change rebuilds
+    // fields from this screen's own initials and clears the
+    // sensitive value, any pending confirmation and the message;
+    // a vanished or disabled screen clears sensitive and pending
+    // at once. Field initialization is per screen identity, never
+    // an isEmpty shortcut.
+    val holder = remember { ScreenStateHolder() }
+
+    LaunchedEffect(screenId, activeSpec?.specVersion) {
+        sensitive = null
+        pendingConfirm = null
+        holder.sensitive = null
+        holder.pending = null
+    }
+
+    // Live shell state (P2.6): disk reads run on the IO
+    // dispatcher on a 5 second cadence, never synchronously on
+    // the main thread every second. Reads only: nothing here can
+    // execute an action.
     LaunchedEffect(screenId) {
         while (true) {
-            val s = runtime.featureHost.current?.activeShell?.screens?.get(screenId)
+            val spec = runtime.featureHost.current
+            val s = spec?.activeShell?.screens?.get(screenId)
             screen = s
-            deployments = runtime.store.loadDeployments().map {
-                it.copy(status = runtime.supervisor.displayStatus(it))
+            activeSpec = spec
+            deployments = withContext(Dispatchers.IO) {
+                runtime.store.loadDeployments().map {
+                    it.copy(status = runtime.supervisor.displayStatus(it))
+                }
             }
-            addons = runtime.addons.list()
-            if (s != null && fieldValues.isEmpty()) {
-                fieldValues = s.nodes.filterIsInstance<FeatureNode.Field>()
+            addons = withContext(Dispatchers.IO) { runtime.addons.list() }
+            if (s == null || spec == null || screenId in spec.disabledIds) {
+                holder.onOwnerDisabled()
+                sensitive = null
+                pendingConfirm = null
+            } else {
+                val initials = s.nodes.filterIsInstance<FeatureNode.Field>()
                     .associate { it.id to (it.initial ?: "") }
+                if (holder.bind("screen:${s.id}", spec.specVersion, initials)) {
+                    fieldValues = holder.fieldValues
+                    sensitive = null
+                    pendingConfirm = null
+                    message = null
+                    messageIsError = false
+                }
             }
-            delay(1000)
+            delay(5000)
         }
     }
 
-    /** The executor's owner handle for this screen. The executor
-     * reads only the id (single-flight guard and action log), so a
-     * screen carries its "screen:<id>" identity and its own nodes. */
-    fun ownerOf(s: ShellScreenModel): ValidatedFeature = ValidatedFeature(
-        id = "screen:${s.id}",
-        title = s.title,
-        icon = "Squares",
-        iconWasSubstituted = false,
-        version = 0,
-        minCoreVersion = null,
-        requires = FeatureRequires(),
-        nodes = s.nodes,
-        hiddenByCoreVersion = false,
-        disabled = false
-    )
+    /** The executor's owner handle for this screen, carrying the
+     * active spec's real version (P1.3) so prepared actions from
+     * this screen can be revalidated at execution time. Falls back
+     * to a version 0 record only when no spec is loaded, in which
+     * case no screen is shown either. */
+    fun ownerOf(s: ShellScreenModel): ValidatedFeature =
+        activeSpec?.let { screenOwnerFeature(it, s) } ?: ValidatedFeature(
+            id = "screen:${s.id}",
+            title = s.title,
+            icon = "Squares",
+            iconWasSubstituted = false,
+            version = 0,
+            minCoreVersion = null,
+            requires = FeatureRequires(),
+            nodes = s.nodes,
+            hiddenByCoreVersion = false,
+            disabled = false
+        )
 
     fun showOutcome(outcome: ActionExecutor.Outcome) {
         when (outcome) {
@@ -133,6 +173,7 @@ fun ShellScreen(
             is ActionExecutor.Outcome.Sensitive -> {
                 // Display only. Never stored, never logged.
                 sensitive = outcome.value
+                holder.sensitive = outcome.value
                 message = null
             }
             is ActionExecutor.Outcome.Navigate -> when (val t = outcome.target) {
@@ -163,13 +204,17 @@ fun ShellScreen(
         }
     }
 
-    fun runAction(s: ShellScreenModel, action: FeatureAction) {
+    // Every action goes through prepare plus executePrepared
+    // (P1.2, P1.3): resolved once at tap time into an immutable
+    // snapshot, revalidated against the spec active at execution
+    // time. Live field state is never read at execution time.
+    fun runPrepared(prepared: ActionExecutor.PreparedAction) {
         if (running) return
         running = true
-        val values = fieldValues
-        val owner = ownerOf(s)
         scope.launch(Dispatchers.IO) {
-            val outcome = runtime.featureExecutor.execute(owner, action, values)
+            val outcome = runtime.featureExecutor.executePrepared(prepared) {
+                runtime.featureHost.current
+            }
             withContext(Dispatchers.Main) {
                 running = false
                 showOutcome(outcome)
@@ -179,16 +224,18 @@ fun ShellScreen(
 
     fun onButtonTap(s: ShellScreenModel, action: FeatureAction) {
         val executor = runtime.featureExecutor
+        val owner = ownerOf(s)
+        val prepared = executor.prepare(owner, owner.version, action, fieldValues)
+        if (prepared == null) {
+            message = "This action cannot be prepared. Check the fields above."
+            messageIsError = true
+            return
+        }
         if (executor.requiresConfirmation(action)) {
-            val text = executor.confirmationText(action, fieldValues)
-            if (text == null) {
-                message = "This action cannot be prepared. Check the fields above."
-                messageIsError = true
-            } else {
-                pendingConfirm = action to text
-            }
+            pendingConfirm = prepared
+            holder.pending = prepared
         } else {
-            runAction(s, action)
+            runPrepared(prepared)
         }
     }
 
@@ -253,7 +300,7 @@ fun ShellScreen(
 
         // Confirmation sheet: shown only after a tap on a mutating
         // action, carrying locally written text.
-        pendingConfirm?.let { (action, text) ->
+        pendingConfirm?.let { prepared ->
             AgtCard {
                 Text(
                     "CONFIRM",
@@ -262,21 +309,28 @@ fun ShellScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.height(8.dp))
-                Text(text, color = AgtColors.TextPrimary, fontSize = 14.sp)
+                Text(
+                    prepared.confirmationText,
+                    color = AgtColors.TextPrimary, fontSize = 14.sp
+                )
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
                     GoldIconButton(
                         IconKind.Check, "Confirm",
                         onClick = {
                             pendingConfirm = null
-                            runAction(s, action)
+                            holder.pending = null
+                            runPrepared(prepared)
                         },
                         modifier = Modifier.weight(1f),
                         enabled = !running
                     )
                     GhostButton(
                         "Cancel",
-                        onClick = { pendingConfirm = null },
+                        onClick = {
+                            pendingConfirm = null
+                            holder.pending = null
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -323,7 +377,10 @@ fun ShellScreen(
                     )
                     GhostButton(
                         "Hide",
-                        onClick = { sensitive = null },
+                        onClick = {
+                            sensitive = null
+                            holder.sensitive = null
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -368,6 +425,7 @@ fun ShellScreen(
                         value = fieldValues[node.id] ?: "",
                         onChange = { v ->
                             fieldValues = fieldValues + (node.id to v)
+                            holder.setField(node.id, v)
                         },
                         label = node.label,
                         placeholder = node.initial ?: ""

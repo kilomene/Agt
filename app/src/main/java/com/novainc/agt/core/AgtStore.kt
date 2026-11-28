@@ -60,7 +60,13 @@ data class ProcessRecord(
     // no honest default to inherit: a record that does not say is
     // starting, never running.
     val status: String = "starting",
-    val logPath: String = ""
+    val logPath: String = "",
+    // The agent that owns the deployment this process runs, copied
+    // from Deployment.owner at start (remediation P0.7). Null or
+    // empty means the phone owner: rows written before this field
+    // existed read back null through Gson, and every read goes
+    // through AgentOwnership.ownerOf for that tolerance.
+    val owner: String? = ""
 )
 
 data class JobFeedEntry(
@@ -143,6 +149,39 @@ class AgtStore(context: Context) {
          * other. All settings reads, writes and atomic updates take
          * this lock. */
         private val SETTINGS_LOCK = Any()
+
+        /**
+         * The safe id pattern for every externally supplied id that
+         * becomes a path segment (remediation P0.8): letters,
+         * digits, dash, underscore and dot, never a leading dot, no
+         * separators, and no dot-dot segment anywhere. Deployment
+         * ids are UUIDs and process ids follow the same shape.
+         */
+        private val SAFE_ID = Regex("""[A-Za-z0-9][A-Za-z0-9._-]*""")
+
+        fun isSafeId(id: String): Boolean =
+            id.isNotEmpty() && SAFE_ID.matches(id) && !id.contains("..")
+
+        /** Refuse an unsafe id BEFORE any path is built from it. */
+        fun requireSafeId(id: String) {
+            require(isSafeId(id)) { "unsafe id: $id" }
+        }
+
+        /**
+         * Join one validated name under a root and re-check the
+         * canonical result at use time: the returned file is the
+         * canonical file and is provably inside the canonical root.
+         */
+        fun safeJoin(root: File, name: String): File {
+            requireSafeId(name)
+            val rootCanonical = root.canonicalFile
+            val joined = File(rootCanonical, name).canonicalFile
+            require(
+                joined.path == rootCanonical.path ||
+                    joined.path.startsWith(rootCanonical.path + File.separator)
+            ) { "path escapes its root: $name" }
+            return joined
+        }
     }
 
     private val settingsFile = File(dir, "settings.json")
@@ -254,13 +293,24 @@ class AgtStore(context: Context) {
         jobsFile.writeText(gson.toJson(list))
     }
 
-    fun logFileFor(processId: String): File =
-        File(dir, "log-$processId.txt").apply { parentFile?.mkdirs() }
+    fun logFileFor(processId: String): File {
+        requireSafeId(processId)
+        return File(dir, "log-$processId.txt").apply { parentFile?.mkdirs() }
+    }
 
-    fun deploymentDir(id: String): File =
-        File(dir, "deployments/$id").apply { mkdirs() }
+    fun deploymentDir(id: String): File {
+        requireSafeId(id)
+        val root = File(dir, "deployments").apply { mkdirs() }
+        return safeJoin(root, id).apply { mkdirs() }
+    }
 
     fun snapshotsDir(): File = File(dir, "snapshots").apply { mkdirs() }
 
     fun linuxDir(): File = File(dir, "linux").apply { mkdirs() }
+
+    /** The per-agent workspace (remediation P0.2) under this
+     * store's root: files/agt/agents/<sanitized agent>/ with home,
+     * tmp, downloads and logs subdirectories. */
+    fun agentWorkspace(agentId: String): AgentWorkspace.Dirs =
+        AgentWorkspace(dir).dirsFor(agentId)
 }

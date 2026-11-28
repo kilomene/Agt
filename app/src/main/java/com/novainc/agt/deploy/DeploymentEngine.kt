@@ -1,6 +1,7 @@
 package com.novainc.agt.deploy
 
 import android.content.Context
+import com.novainc.agt.core.AgentQuotas
 import com.novainc.agt.core.AgtStore
 import com.novainc.agt.core.Deployment
 import com.novainc.agt.linux.ProcessSupervisor
@@ -111,13 +112,39 @@ class DeploymentEngine(
                 .build()
             val req = Request.Builder().url(tarballUrl).build()
             val tmp = File.createTempFile("git-", ".tar.gz", context.cacheDir)
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("Git download HTTP ${resp.code}")
-                resp.body?.byteStream()?.use { input ->
-                    FileOutputStream(tmp).use { out -> input.copyTo(out) }
-                } ?: throw IllegalStateException("Empty git download")
+            try {
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IllegalStateException("Git download HTTP ${resp.code}")
+                    resp.body?.byteStream()?.use { input ->
+                        FileOutputStream(tmp).use { out ->
+                            // Download size cap (P0.9): count the
+                            // bytes as they land and abort the moment
+                            // the cap is passed.
+                            val buffer = ByteArray(8192)
+                            var total = 0L
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                total += n
+                                if (AgentQuotas.exceedsDownload(total)) {
+                                    throw IllegalStateException(
+                                        "git download exceeds the size limit"
+                                    )
+                                }
+                                out.write(buffer, 0, n)
+                            }
+                        }
+                    } ?: throw IllegalStateException("Empty git download")
+                }
+                extractTarball(tmp, dir, AgentQuotas.maxDownloadBytes)
+            } catch (e: Exception) {
+                // Abort and clean up: no partial deployment
+                // directory and no partial download survive a
+                // refused or failed create.
+                tmp.delete()
+                dir.deleteRecursively()
+                throw e
             }
-            extractTarball(tmp, dir)
             tmp.delete()
             val list = store.loadDeployments()
             val deployment = Deployment(
@@ -148,9 +175,19 @@ class DeploymentEngine(
         batteryGuard: Boolean = false
     ): Deployment =
         withContext(Dispatchers.IO) {
+            // Bundle size cap (P0.9): refuse before any directory
+            // is built or any byte is extracted.
+            if (AgentQuotas.exceedsDownload(bundle.length())) {
+                throw IllegalStateException("bundle exceeds the size limit")
+            }
             val id = UUID.randomUUID().toString()
             val dir = store.deploymentDir(id)
-            extractTarball(bundle, dir)
+            try {
+                extractTarball(bundle, dir, AgentQuotas.maxDownloadBytes)
+            } catch (e: Exception) {
+                dir.deleteRecursively()
+                throw e
+            }
             val list = store.loadDeployments()
             val deployment = Deployment(
                 id = id,
@@ -171,6 +208,9 @@ class DeploymentEngine(
         }
 
     fun delete(deploymentId: String) {
+        // Validate before any path is built from the id (P0.8): a
+        // crafted id must never reach deleteRecursively.
+        AgtStore.requireSafeId(deploymentId)
         supervisor.stop(deploymentId)
         val list = store.loadDeployments()
         list.removeAll { it.id == deploymentId }
@@ -182,15 +222,22 @@ class DeploymentEngine(
     /** Snapshot a deployment directory into a dated tar.gz. Returns the file. */
     fun snapshot(deployment: Deployment): File {
         val dir = store.deploymentDir(deployment.id)
+        val prefix = deployment.name.replace(Regex("[^A-Za-z0-9_-]"), "-")
         val out = File(
             store.snapshotsDir(),
-            "${deployment.name.replace(Regex("[^A-Za-z0-9_-]"), "-")}-${System.currentTimeMillis()}.tar.gz"
+            "$prefix-${System.currentTimeMillis()}.tar.gz"
         )
         GzipCompressorOutputStream(FileOutputStream(out)).use { gz ->
             TarArchiveOutputStream(gz).use { tar ->
                 tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
                 dir.walkTopDown().forEach { file ->
                     if (file == dir) return@forEach
+                    // Never follow a symlink out of the deployment
+                    // directory (P0.8): a link planted inside the
+                    // tree is skipped, not read through.
+                    if (java.nio.file.Files.isSymbolicLink(file.toPath())) {
+                        return@forEach
+                    }
                     val rel = dir.toPath().relativize(file.toPath()).toString()
                     val entry = org.apache.commons.compress.archivers.tar.TarArchiveEntry(file, rel)
                     tar.putArchiveEntry(entry)
@@ -198,6 +245,13 @@ class DeploymentEngine(
                     tar.closeArchiveEntry()
                 }
             }
+        }
+        // Snapshot quota (P0.9): keep only the newest snapshots for
+        // this deployment, prune the oldest beyond the cap.
+        val mine = store.snapshotsDir().listFiles()
+            ?.filter { it.name.startsWith("$prefix-") } ?: emptyList()
+        for (excess in AgentQuotas.excessSnapshots(mine)) {
+            excess.delete()
         }
         return out
     }
@@ -268,13 +322,24 @@ class DeploymentEngine(
             return "https://codeload.github.com/$owner/$repo/tar.gz/refs/heads/$branch"
         }
 
-        fun extractTarball(tarball: File, dest: File) {
+        fun extractTarball(tarball: File, dest: File, maxBytes: Long = Long.MAX_VALUE) {
             dest.mkdirs()
             GzipCompressorInputStream(BufferedInputStream(FileInputStream(tarball))).use { gz ->
                 TarArchiveInputStream(gz).use { tar ->
                     var entry = tar.nextEntry
                     var stripPrefix: String? = null
+                    var written = 0L
                     while (entry != null) {
+                        // Link entries are refused outright
+                        // (P0.8): a symlink or hardlink in a bundle
+                        // could point outside the deployment
+                        // directory and later writes would follow
+                        // it. Regular files and directories only.
+                        if (entry.isSymbolicLink || entry.isLink) {
+                            throw IllegalStateException(
+                                "link entry not allowed in bundle: ${entry.name}"
+                            )
+                        }
                         if (stripPrefix == null && entry.name.contains("/")) {
                             stripPrefix = entry.name.substringBefore("/") + "/"
                         }
@@ -293,7 +358,25 @@ class DeploymentEngine(
                                 canonical.mkdirs()
                             } else {
                                 canonical.parentFile?.mkdirs()
-                                FileOutputStream(canonical).use { out -> tar.copyTo(out) }
+                                FileOutputStream(canonical).use { out ->
+                                    // Count extracted bytes against
+                                    // the cap as they are written
+                                    // (P0.9): a small archive that
+                                    // expands hugely is still
+                                    // refused.
+                                    val buffer = ByteArray(8192)
+                                    while (true) {
+                                        val n = tar.read(buffer)
+                                        if (n < 0) break
+                                        written += n
+                                        if (written > maxBytes) {
+                                            throw IllegalStateException(
+                                                "extracted content exceeds the size limit"
+                                            )
+                                        }
+                                        out.write(buffer, 0, n)
+                                    }
+                                }
                                 if (entry.mode and 0x49 != 0) canonical.setExecutable(true, false)
                             }
                         }

@@ -77,8 +77,12 @@ class FeatureCache(
             File(dir, "current.txt.tmp"), pointerFile(),
             version.toString().toByteArray(Charsets.UTF_8)
         )
+        // The watermark only ever moves forward (P2.7): publish
+        // writes the max of the previous effective watermark and
+        // the new version, never the new version alone, so a
+        // republication or a crash window can never lower it.
         val meta = JsonObject()
-        meta.addProperty("watermark", version)
+        meta.addProperty("watermark", maxOf(watermark(), version))
         writeSyncedRename(
             File(dir, "meta.json.tmp"), metaFile(),
             JobEngine.canonicalJson(meta).toByteArray(Charsets.UTF_8)
@@ -87,21 +91,35 @@ class FeatureCache(
         return version
     }
 
-    /** The accepted network watermark; reconstructed when meta is lost. */
+    /**
+     * The accepted network watermark: the max of the persisted
+     * meta value and the highest verified cached spec (P2.7).
+     * Meta is only a cache of this value, never its authority: a
+     * valid but stale meta (for example after a crash between the
+     * spec rename and the meta rename in [publish]) must not lower
+     * the effective watermark below a spec that was verified and
+     * published, because consumers use the watermark as the
+     * monotonic floor and a lowered floor reopens a rollback
+     * window. Candidates are fully re-verified (signature, hash,
+     * version, device), so an invalid file on disk can never raise
+     * the watermark either.
+     */
     fun watermark(): Long {
+        var metaValue = 0L
         try {
             val f = metaFile()
             if (f.isFile) {
                 val meta = StrictJson.parseObject(f.readText(Charsets.UTF_8))
                 val w = meta.get("watermark")
                 if (w != null && w.isJsonPrimitive && w.asJsonPrimitive.isNumber) {
-                    return w.asLong
+                    metaValue = w.asLong
                 }
             }
         } catch (e: Exception) {
-            // fall through to reconstruction
+            // Corrupt meta is ignored; reconstruction below decides.
         }
-        return candidates().maxOfOrNull { it.version } ?: 0L
+        val highestVerified = candidates().maxOfOrNull { it.version } ?: 0L
+        return maxOf(metaValue, highestVerified)
     }
 
     /** The version the pointer names, or null when missing/corrupt. */

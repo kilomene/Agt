@@ -258,6 +258,34 @@ class SupabaseLeg(private val store: AgtStore) {
         }
     }
 
+    /**
+     * Fetch the newest [limit] published FeatureHost specs for
+     * this host, newest first (P1.6). The fetcher's poll scans
+     * this list so one invalid high-version record cannot hide
+     * the latest valid spec below it. Returns an empty list on
+     * any failure, matching the leg's fail-closed style.
+     */
+    fun fetchRecentFeatureSpecs(
+        hostId: String,
+        limit: Int
+    ): List<com.novainc.agt.features.RemoteSpec> {
+        return try {
+            val bounded = limit.coerceIn(1, 50)
+            val text = call(
+                request(
+                    "/rest/v1/feature_specs?host_id=eq.$hostId" +
+                        "&select=spec_version,body,signature,sha256" +
+                        "&order=spec_version.desc&limit=$bounded",
+                    "GET"
+                )
+            )
+            val arr = gson.fromJson(text, Array<JsonObject>::class.java)
+            arr.mapNotNull { featureSpecRow(it) }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
     private fun featureSpecRow(row: JsonObject): com.novainc.agt.features.RemoteSpec? {
         val version = row.get("spec_version")?.takeIf { it.isJsonPrimitive }?.asLong
             ?: return null

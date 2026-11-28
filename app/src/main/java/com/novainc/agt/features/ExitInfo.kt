@@ -3,6 +3,7 @@ package com.novainc.agt.features
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import java.io.File
+import java.io.FileOutputStream
 import java.time.Instant
 
 /**
@@ -26,7 +27,12 @@ import java.time.Instant
  * anything; the recorder and the telemetry gate live elsewhere.
  */
 
-/** One recorded process exit. */
+/** One recorded process exit. [pid] is the platform pid of the
+ * process instance that died (P2.1): together with [timestampMs]
+ * it identifies one process instance, because a pid is unique for
+ * the lifetime of its process and the timestamp is when that
+ * instance exited. Records written before pid capture have a null
+ * pid and still parse. */
 data class ExitRecord(
     val timestampMs: Long,
     val reason: Int,
@@ -36,7 +42,8 @@ data class ExitRecord(
     val importance: Int,
     val signal: Int?,
     val pssKb: Long?,
-    val rssKb: Long?
+    val rssKb: Long?,
+    val pid: Int? = null
 )
 
 /** Symbolic names for ApplicationExitInfo reason codes. Hand-written
@@ -85,30 +92,84 @@ class ExitInfoStore(private val dir: File) {
     fun latest(): ExitRecord? = readRecords().lastOrNull()
 
     /**
-     * Record the exits in [records] that are newer than the stored
-     * watermark, appending them to the report file (capped at the
+     * Record the exits in [records] that have not been recorded
+     * before, appending them to the report file (capped at the
      * newest [MAX_REPORT_LINES]) and advancing the watermark to the
      * newest timestamp seen. Returns the records that were new. A
      * missing watermark is the first run ever: everything retained
      * is new, so the first start after the capability lands reports
      * the backlog of recent deaths, not just the next one.
+     *
+     * Dedupe is by event identity (P2.1), not by timestamp alone:
+     * an exit whose identity is already in the report is never
+     * recorded twice, and a distinct exit that shares the
+     * watermark's timestamp is still recorded.
+     *
+     * Persistence is crash-safe (P2.2), reusing the FeatureCache
+     * pattern: each file is written to a tmp file in the same
+     * directory, flushed, synced, then renamed over its target.
+     * The report is written FIRST and the watermark SECOND, so the
+     * recovery rule is: the watermark may lag the report, never
+     * lead it. A crash between the two renames replays the same
+     * platform history at the next start, and identity dedupe
+     * makes that replay a no-op: no event is lost and none is
+     * duplicated. A crash during a write leaves only a stale tmp
+     * file behind; tmp files are never read and are removed at the
+     * start of the next [recordNew].
      */
     fun recordNew(records: List<ExitRecord>): List<ExitRecord> {
         if (records.isEmpty()) return emptyList()
+        cleanupTmp()
+        if (!dir.exists()) dir.mkdirs()
         val watermark = if (watermarkFile.exists())
             watermarkFile.readText().trim().toLongOrNull() else null
-        val fresh = selectNew(records, watermark)
+        val existingLines = if (reportsFile.exists())
+            reportsFile.readLines().filter { it.isNotBlank() } else emptyList()
+        val seen = existingLines.mapNotNull { parseLine(it) }
+            .map { identityKey(it) }.toSet()
+        val fresh = selectNew(records, watermark, seen)
         if (fresh.isNotEmpty()) {
-            val lines = if (reportsFile.exists())
-                reportsFile.readLines().filter { it.isNotBlank() } else emptyList()
-            val all = (lines + fresh.map { toLine(it) }).takeLast(MAX_REPORT_LINES)
-            reportsFile.writeText(all.joinToString("\n") + "\n")
+            val all = (existingLines + fresh.map { toLine(it) })
+                .takeLast(MAX_REPORT_LINES)
+            writeSyncedRename(
+                File(dir, REPORTS_FILE + ".tmp"), reportsFile,
+                (all.joinToString("\n") + "\n").toByteArray(Charsets.UTF_8)
+            )
         }
         val newest = records.maxOf { it.timestampMs }
         if (watermark == null || newest > watermark) {
-            watermarkFile.writeText(newest.toString())
+            writeSyncedRename(
+                File(dir, WATERMARK_FILE + ".tmp"), watermarkFile,
+                newest.toString().toByteArray(Charsets.UTF_8)
+            )
         }
         return fresh
+    }
+
+    /** Remove staged tmp files left by a crash mid-write. They are
+     * never read; the last fully renamed file is the state. */
+    private fun cleanupTmp() {
+        try {
+            dir.listFiles { f -> f.name.endsWith(".tmp") }
+                ?.forEach { it.delete() }
+        } catch (e: Exception) {
+            // Ignored: staged files are never read.
+        }
+    }
+
+    /** Write tmp, flush, sync, rename. No direct-write fallback:
+     * on rename failure the tmp is removed and the exception
+     * propagates to the caller (ExitWatch fails closed). */
+    private fun writeSyncedRename(tmp: File, target: File, bytes: ByteArray) {
+        FileOutputStream(tmp).use { out ->
+            out.write(bytes)
+            out.flush()
+            out.fd.sync()
+        }
+        if (!tmp.renameTo(target)) {
+            tmp.delete()
+            throw IllegalStateException("rename failed for ${target.name}")
+        }
     }
 
     companion object {
@@ -118,12 +179,41 @@ class ExitInfoStore(private val dir: File) {
 
         private val gson = Gson()
 
-        /** Records strictly newer than the watermark, oldest first.
-         * A null watermark selects everything (first run). */
-        fun selectNew(records: List<ExitRecord>, watermarkMs: Long?): List<ExitRecord> {
+        /**
+         * The stable identity of one exit event (P2.1): the exit
+         * timestamp, the pid of the process instance that died,
+         * its process name, the exit reason and the signal. Two
+         * distinct exits that share a timestamp differ in pid (a
+         * pid belongs to exactly one process instance at a time),
+         * so they are never merged; the same platform record
+         * re-collected at a later start has the identical key, so
+         * it is never duplicated.
+         */
+        fun identityKey(r: ExitRecord): String =
+            "${r.timestampMs}|${r.pid ?: -1}|${r.processName ?: ""}|" +
+                "${r.reason}|${r.signal ?: -1}"
+
+        /**
+         * Records not seen before, oldest first. The watermark is
+         * only a coarse pre-filter: a record is fresh when its
+         * identity is not in [seenIdentities] and it is newer than
+         * the watermark, or it sits exactly at the watermark while
+         * a seen set exists (the same-timestamp sibling case, where
+         * the identity check is what decides). With no seen set the
+         * legacy strictly-newer rule applies unchanged. A null
+         * watermark selects everything not already seen (first run).
+         */
+        fun selectNew(
+            records: List<ExitRecord>,
+            watermarkMs: Long?,
+            seenIdentities: Set<String> = emptySet()
+        ): List<ExitRecord> {
             val sorted = records.sortedBy { it.timestampMs }
-            return if (watermarkMs == null) sorted
-            else sorted.filter { it.timestampMs > watermarkMs }
+            return sorted.filter { r ->
+                identityKey(r) !in seenIdentities &&
+                    (watermarkMs == null || r.timestampMs > watermarkMs ||
+                        (r.timestampMs == watermarkMs && seenIdentities.isNotEmpty()))
+            }
         }
 
         fun toJson(r: ExitRecord): JsonObject = JsonObject().apply {
@@ -137,6 +227,7 @@ class ExitInfoStore(private val dir: File) {
             addProperty("signal", r.signal)
             addProperty("pssKb", r.pssKb)
             addProperty("rssKb", r.rssKb)
+            addProperty("pid", r.pid)
         }
 
         fun fromJson(o: JsonObject): ExitRecord? = try {
@@ -157,7 +248,8 @@ class ExitInfoStore(private val dir: File) {
                 importance = int("importance") ?: 0,
                 signal = int("signal"),
                 pssKb = long("pssKb"),
-                rssKb = long("rssKb")
+                rssKb = long("rssKb"),
+                pid = int("pid")
             )
         } catch (e: Exception) {
             null
@@ -201,6 +293,7 @@ class ExitInfoStore(private val dir: File) {
             "process" -> r.processName ?: "unknown"
             "importance" -> r.importance.toString()
             "description" -> r.description ?: ""
+            "pid" -> r.pid?.toString() ?: "unknown"
             else -> null
         }
     }
@@ -214,7 +307,7 @@ class ExitInfoStore(private val dir: File) {
  * sensitive (contrast the link capabilities, whose tokens are).
  *
  * Params: "field" (text, optional): summary (default), reason,
- * signal, at, process, importance, description, or count (the
+ * signal, at, process, importance, description, pid, or count (the
  * number of exits on record).
  */
 class ExitInfoCapability(private val store: ExitInfoStore) : Capability {

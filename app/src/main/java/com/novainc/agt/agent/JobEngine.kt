@@ -4,6 +4,8 @@ import com.google.gson.Gson
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.novainc.agt.core.AgentKey
+import com.novainc.agt.core.AgentQuotas
+import com.novainc.agt.core.AgentWorkspace
 import com.novainc.agt.core.AgtSettings
 import com.novainc.agt.core.AgtStore
 import com.novainc.agt.core.NotifyKind
@@ -261,9 +263,33 @@ class JobEngine(
     private suspend fun execute(kind: String, payload: JsonObject, signer: AgentKey): JsonObject {
         return when (kind) {
             "command" -> {
+                // Arbitrary shell runs as the app UID, so the
+                // command job is MAIN only (remediation P0.1): an
+                // AGENT signer gets no shell at all, because no
+                // confinement inside one UID can be proven.
+                if (!AgentOwnership.canRunCommand(AgentTrust.storedRole(signer))) {
+                    return fail("command requires the main agent")
+                }
                 val command = payload.get("command")?.asString ?: ""
-                val workdir = payload.get("workdir")?.asString ?: "/root"
-                val run = linux.runOneShot(command, workdir, emptyMap(), 120)
+                // Even for MAIN, the working directory is confined
+                // to the main agent's own workspace: a payload
+                // workdir resolves inside that workspace and an
+                // escape is refused, never run.
+                val workspace = store.agentWorkspace(AgentTrust.MAIN_AGENT_ID)
+                val requested = payload.get("workdir")?.asString
+                val resolved = if (requested.isNullOrEmpty() || requested == "/root") {
+                    workspace.home
+                } else {
+                    AgentWorkspace.resolveInside(workspace.root, requested)
+                } ?: return fail("workdir is outside the main agent workspace")
+                val run = linux.runOneShot(
+                    command, resolved.absolutePath,
+                    mapOf(
+                        "HOME" to workspace.home.absolutePath,
+                        "TMPDIR" to workspace.tmp.absolutePath
+                    ),
+                    120
+                )
                 // Command output is a job result, so it passes
                 // the vault redactor before it is written back
                 // (per-agent Vault rule 5): a command that prints
@@ -283,6 +309,12 @@ class JobEngine(
                 // never in a job, they are injected by the
                 // supervisor from the owner's vault at start.
                 val owner = AgentTrust.agentIdOf(signer)
+                // Per-agent deploy quota (P0.9): refuse the new
+                // work for the offending owner only, before any
+                // directory or download is created.
+                if (!AgentQuotas.canDeploy(store.loadDeployments(), owner)) {
+                    return fail("deployment quota reached")
+                }
                 val secretNames = mutableListOf<String>()
                 val secretsEl = payload.get("secrets")
                 if (secretsEl != null && secretsEl.isJsonArray) {
@@ -326,8 +358,19 @@ class JobEngine(
             }
             "restart" -> {
                 val id = payload.get("deploymentId")?.asString ?: return fail("deploymentId missing")
-                val d = store.loadDeployments().firstOrNull { it.id == id } ?: return fail("no such deployment")
-                supervisor.restart(d)
+                // Ownership gate (P0.1, P0.5): a missing deployment
+                // and another agent's deployment answer identically,
+                // so ids are not an oracle.
+                val d = store.loadDeployments().firstOrNull { it.id == id }
+                if (d == null || !AgentOwnership.canAccess(
+                        AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer), d
+                    )
+                ) {
+                    return fail("no such deployment")
+                }
+                supervisor.restart(
+                    d, AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer)
+                ) ?: return fail("no such deployment")
                 JsonObject().apply {
                     addProperty(
                         "status",
@@ -338,15 +381,41 @@ class JobEngine(
             }
             "stop" -> {
                 val id = payload.get("deploymentId")?.asString ?: return fail("deploymentId missing")
-                supervisor.stop(id)
+                val d = store.loadDeployments().firstOrNull { it.id == id }
+                if (d == null || !AgentOwnership.canAccess(
+                        AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer), d
+                    )
+                ) {
+                    return fail("no such deployment")
+                }
+                if (!supervisor.stop(
+                        id, AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer)
+                    )
+                ) {
+                    return fail("no such deployment")
+                }
                 JsonObject().apply { addProperty("status", "stopped") }
             }
             "logs" -> {
                 val id = payload.get("deploymentId")?.asString ?: return fail("deploymentId missing")
+                val d = store.loadDeployments().firstOrNull { it.id == id }
+                if (d == null || !AgentOwnership.canAccess(
+                        AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer), d
+                    )
+                ) {
+                    return fail("no such deployment")
+                }
                 JsonObject().apply { addProperty("logs", supervisor.readLog(id).takeLast(4000)) }
             }
             "remove" -> {
                 val id = payload.get("deploymentId")?.asString ?: return fail("deploymentId missing")
+                val d = store.loadDeployments().firstOrNull { it.id == id }
+                if (d == null || !AgentOwnership.canAccess(
+                        AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer), d
+                    )
+                ) {
+                    return fail("no such deployment")
+                }
                 deployEngine.delete(id)
                 // Instant path (v1.6.20, ghost-row root fix): the
                 // remote row is deleted in the same job, per the

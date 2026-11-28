@@ -26,6 +26,15 @@ interface FeatureTransport {
 
     /** Fetch the newest published spec, or null when unavailable. */
     fun fetchLatest(hostId: String): RemoteSpec?
+
+    /**
+     * Fetch the newest [limit] published specs, newest first.
+     * The default degrades to the single newest spec, so existing
+     * transports keep working; production overrides this over the
+     * Supabase leg's recent-rows fetch.
+     */
+    fun fetchRecent(hostId: String, limit: Int): List<RemoteSpec> =
+        listOfNotNull(fetchLatest(hostId))
 }
 
 /**
@@ -79,15 +88,62 @@ class FeatureFetcher(
         return accept(remote)
     }
 
-    /** Fallback poll: fetch the newest spec when it beats the watermark. */
+    /**
+     * Records rejected during polls, keyed by (version, sha256) with
+     * the rejection reason (P1.6). A poisoned record is verified
+     * once, not on every poll cycle; a later valid record, at the
+     * same version with different content or at any higher version,
+     * has a different key and is still attempted. In memory only:
+     * a process restart re-verifies, which is safe, just slower.
+     * A rejected record never advances the watermark.
+     */
+    private val rejectedRecords = mutableMapOf<Pair<Long, String>, String>()
+
+    /**
+     * Fallback poll: a bounded scan over the newest
+     * [POLL_SCAN_LIMIT] records, newest first (P1.6). Versions at
+     * or below the watermark are skipped; each candidate above the
+     * watermark is attempted in turn until one accepts, so one
+     * invalid high-version record cannot wedge the feed and hide
+     * the latest valid spec below it. No unsigned acceptance and
+     * no rollback: [accept] applies the full verification chain to
+     * every candidate.
+     */
     fun poll(): Outcome {
-        val remote = try {
-            transport.fetchLatest(hostId)
+        val candidates = try {
+            transport.fetchRecent(hostId, POLL_SCAN_LIMIT)
         } catch (e: Exception) {
             null
         } ?: return Outcome.Unavailable("nothing published")
-        if (remote.version <= cache.watermark()) return Outcome.UpToDate
-        return accept(remote)
+        if (candidates.isEmpty()) return Outcome.Unavailable("nothing published")
+        val watermark = cache.watermark()
+        val above = candidates
+            .filter { it.version > watermark }
+            .sortedByDescending { it.version }
+        if (above.isEmpty()) return Outcome.UpToDate
+        var lastRejection: Outcome.Rejected? = null
+        for (candidate in above) {
+            val key = candidate.version to candidate.sha256Hex
+            val remembered = rejectedRecords[key]
+            if (remembered != null) {
+                lastRejection = Outcome.Rejected(remembered)
+                continue
+            }
+            when (val outcome = accept(candidate)) {
+                is Outcome.Accepted -> return outcome
+                is Outcome.Rejected -> {
+                    rejectedRecords[key] = outcome.reason
+                    lastRejection = outcome
+                }
+                else -> Unit
+            }
+        }
+        return lastRejection ?: Outcome.UpToDate
+    }
+
+    companion object {
+        /** How many newest records one poll scans past a bad head. */
+        const val POLL_SCAN_LIMIT = 10
     }
 
     private fun accept(remote: RemoteSpec): Outcome {

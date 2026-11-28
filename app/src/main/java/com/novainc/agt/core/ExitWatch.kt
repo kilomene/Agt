@@ -22,11 +22,20 @@ import com.novainc.agt.features.ExitRecord
  * report; the runtime's telemetry streams its newest records while
  * the Exit Watch feature is enabled by the active spec.
  *
- * The recorder is infrastructure, like the heartbeat itself: it only
- * writes local state. What is shown and what is streamed is the
- * feature's business, controlled by specs. Everything here fails
- * closed: any error is swallowed, because the recorder must never
- * be the reason the host did not start.
+ * Enablement semantics (P2.3, decided 2026-11-28): the exit-watch
+ * feature switch controls collection, local persistence and
+ * telemetry TOGETHER. When the feature is not enabled by the last
+ * known spec state, this recorder does not run at all: no platform
+ * history is collected, nothing is persisted, and no heartbeat
+ * mirror line is written. AgtService consults the persisted
+ * enablement flag (features/ExitWatchGate.kt) before calling
+ * [run]; the runtime rewrites that flag whenever a spec is loaded
+ * or accepted. Before any spec has ever enabled the feature, the
+ * flag is absent and collection stays off. Telemetry keeps its own
+ * gate on the live spec as defense in depth.
+ *
+ * Everything here fails closed: any error is swallowed, because
+ * the recorder must never be the reason the host did not start.
  */
 object ExitWatch {
 
@@ -94,7 +103,11 @@ object ExitWatch {
                         ) info.pss else null,
                         rssKb = if (Build.VERSION.SDK_INT >=
                             Build.VERSION_CODES.S
-                        ) info.rss else null
+                        ) info.rss else null,
+                        // P2.1: the pid identifies the process
+                        // instance that died; dropping it made
+                        // same-timestamp exits indistinguishable.
+                        pid = info.pid
                     )
                 }
         } catch (e: Exception) {

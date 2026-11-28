@@ -1,5 +1,9 @@
 package com.novainc.agt.features
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
 /**
  * The FeatureHost runtime state holder: the currently active validated
  * spec, loaded from the cache at startup and replaced when the fetcher
@@ -21,9 +25,21 @@ class FeatureHost(
     private val cache: FeatureCache,
     private val validator: FeatureValidator
 ) {
-    @Volatile
-    var current: ValidatedSpec? = null
-        private set
+    private val _currentFlow = MutableStateFlow<ValidatedSpec?>(null)
+
+    /**
+     * The active spec as observable state (P2.6). UI collects this
+     * instead of polling [current] on a timer: a newly accepted or
+     * loaded spec reaches open screens as soon as it lands.
+     */
+    val currentFlow: StateFlow<ValidatedSpec?> = _currentFlow.asStateFlow()
+
+    /** The active spec, for non-UI readers. Backed by [currentFlow]. */
+    val current: ValidatedSpec? get() = _currentFlow.value
+
+    private fun setCurrent(spec: ValidatedSpec?) {
+        _currentFlow.value = spec
+    }
 
     /**
      * Load the startup spec from cache. Returns the active spec, or
@@ -35,19 +51,51 @@ class FeatureHost(
                 candidate.body, FeatureValidator.Mode.RECOVERY
             )
             if (outcome is FeatureValidator.Outcome.Accepted) {
-                current = outcome.spec
+                setCurrent(outcome.spec)
                 return outcome.spec
             }
         }
-        current = null
+        setCurrent(null)
         return null
     }
 
     /** Adopt a spec the fetcher just accepted over the network. */
     fun onNetworkAccepted(spec: ValidatedSpec) {
-        current = spec
+        setCurrent(spec)
     }
+
+    /**
+     * The executor owner record for one shell screen of [spec]
+     * (P1.3). Unlike the fabricated record the shell screen used
+     * before, this one carries the real spec version, so a prepared
+     * action from a screen can be revalidated against the active
+     * spec at execution time, and it reflects the envelope's
+     * disabled list for the screen id.
+     */
+    fun screenOwner(spec: ValidatedSpec, screen: ShellScreen): ValidatedFeature =
+        screenOwnerFeature(spec, screen)
 
     /** The network watermark, exposed for fetch decisions and tests. */
     fun watermark(): Long = cache.watermark()
 }
+
+/**
+ * Build the executor owner record for one shell screen of [spec]:
+ * id "screen:<id>", the screen's own nodes, the spec's version as
+ * the record version (never a fabricated 0), and the disabled flag
+ * from the envelope's disabled list. Top-level so UI code can call
+ * it with the spec it already holds.
+ */
+fun screenOwnerFeature(spec: ValidatedSpec, screen: ShellScreen): ValidatedFeature =
+    ValidatedFeature(
+        id = "screen:${screen.id}",
+        title = screen.title,
+        icon = "Squares",
+        iconWasSubstituted = false,
+        version = spec.specVersion,
+        minCoreVersion = null,
+        requires = FeatureRequires(),
+        nodes = screen.nodes,
+        hiddenByCoreVersion = false,
+        disabled = screen.id in spec.disabledIds
+    )

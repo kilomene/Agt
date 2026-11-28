@@ -1,6 +1,8 @@
 package com.novainc.agt.linux
 
 import android.content.Context
+import com.novainc.agt.agent.AgentOwnership
+import com.novainc.agt.core.AgentQuotas
 import com.novainc.agt.core.AgtStore
 import com.novainc.agt.core.Deployment
 import com.novainc.agt.core.ProcessRecord
@@ -52,6 +54,17 @@ class ProcessSupervisor(
      * Wired by AgtRuntime to the phone's alert notifications. */
     var onEvent: ((title: String, text: String) -> Unit)? = null
 
+    /**
+     * The admitted agent ids, consulted by restoreAll only when
+     * set (remediation P0.7): a deployment whose owner is a
+     * non-empty agent id that is no longer admitted is not
+     * restored. Null (the default) preserves the historical
+     * behaviour of restoring everything not deliberately stopped,
+     * so existing call sites and tests are unaffected until the
+     * runtime wires a provider.
+     */
+    var admittedAgentIds: (() -> Set<String>)? = null
+
     /** What one deployment's process actually did, kept by the
      * supervisor (in memory; an app restart starts the account fresh
      * and every status is re-earned). countedStart is the startedAt of
@@ -67,7 +80,7 @@ class ProcessSupervisor(
 
     private val health = ConcurrentHashMap<String, DepHealth>()
 
-    private companion object {
+    companion object {
         /** A process earns "running" by staying alive this long. */
         const val EARNED_RUNNING_MS = 15_000L
 
@@ -76,6 +89,24 @@ class ProcessSupervisor(
 
         /** Consecutive fast exits that make a deployment crash-looping. */
         const val CRASH_LOOP_FAST_EXITS = 3
+
+        /**
+         * The process identity check run before any signal
+         * (remediation P0.6): the live process may be signalled
+         * only when it is the recorded instance, same pid and a
+         * recorded start time. A missing record, or a pid that was
+         * never determined (0 on either side), falls back to the
+         * historical behaviour because there is nothing to verify
+         * against; a positive pid mismatch means the recorded pid
+         * was reused or the record is stale, and the process must
+         * never be signalled.
+         */
+        fun identityVerified(record: ProcessRecord?, actualPid: Long): Boolean {
+            if (record == null) return true
+            if (record.pid == 0L || actualPid == 0L) return true
+            if (record.startedAt <= 0L) return false
+            return record.pid == actualPid
+        }
     }
 
     /** The status a deployment has right now by the supervisor's own
@@ -142,13 +173,18 @@ class ProcessSupervisor(
         // fresh list on every read, which is the path results and
         // uploads actually leave by.
         val redactValues = v?.allValues() ?: emptyList()
+        // The deployment's owner decides the process environment
+        // namespace (per-agent workspace HOME and TMPDIR, P0.2) and
+        // is recorded on the process record (P0.7).
+        val owner = DeploymentEngine.storedOwner(deployment)
         val proc = linux.startBackground(
             deployment.command, hostDir, effectiveEnv, logFile,
             redact = if (v != null) {
                 { line: String -> SecretRedactor.redact(line, redactValues) }
             } else {
                 null
-            }
+            },
+            ownerAgentId = owner.ifEmpty { null }
         )
         val record = ProcessRecord(
             id = deployment.id,
@@ -158,6 +194,7 @@ class ProcessSupervisor(
             pid = pidOf(proc),
             startedAt = System.currentTimeMillis(),
             restarts = 0,
+            owner = owner,
             // Spawned is not running: the record carries the derived
             // status (starting, or crash-looping when the fast-exit
             // count says this deployment is in a loop) until the
@@ -175,6 +212,24 @@ class ProcessSupervisor(
     @Synchronized
     fun stop(deploymentId: String) {
         watchers.remove(deploymentId)?.cancel()
+        val live = running[deploymentId]
+        if (live != null) {
+            // Re-verify the recorded process identity (pid plus
+            // recorded start) before signalling (P0.6): a mismatch
+            // means the pid was reused or the record is stale, and
+            // that process is not ours to kill. The handle is
+            // dropped without a signal in that case.
+            val record = store.loadProcesses()
+                .firstOrNull { it.deploymentId == deploymentId }
+            if (!identityVerified(record, pidOf(live))) {
+                running.remove(deploymentId)
+                appendLog(
+                    deploymentId,
+                    "[agt] stop refused: recorded process identity does not match the live process\n"
+                )
+                return
+            }
+        }
         running.remove(deploymentId)?.let { proc ->
             try {
                 proc.destroy()
@@ -200,6 +255,47 @@ class ProcessSupervisor(
             upsertProcess(record.copy(restarts = old.restarts + 1))
         }
         return record
+    }
+
+    /** The recorded owner of a deployment id: the deployment row
+     * first, then the process record, else the phone owner. */
+    fun ownerFor(deploymentId: String): String {
+        val deployment = store.loadDeployments().firstOrNull { it.id == deploymentId }
+        if (deployment != null) return DeploymentEngine.storedOwner(deployment)
+        val record = store.loadProcesses().firstOrNull { it.deploymentId == deploymentId }
+        if (record != null) return AgentOwnership.ownerOf(record)
+        return ""
+    }
+
+    /**
+     * Owner-checked stop for agent-facing callers (remediation
+     * P0.5): refuses, returning false and sending no signal, when
+     * the caller may not access the deployment's owner. The plain
+     * stop(id) above remains for the phone owner's local UI, where
+     * holding the phone is the authority.
+     */
+    @Synchronized
+    fun stop(deploymentId: String, callerAgentId: String?, callerRole: String?): Boolean {
+        if (!AgentOwnership.canAccess(callerAgentId, callerRole, ownerFor(deploymentId))) {
+            return false
+        }
+        stop(deploymentId)
+        return true
+    }
+
+    /**
+     * Owner-checked restart for agent-facing callers: returns null
+     * and starts nothing when the caller may not access the
+     * deployment's owner.
+     */
+    @Synchronized
+    fun restart(
+        deployment: Deployment, callerAgentId: String?, callerRole: String?
+    ): ProcessRecord? {
+        if (!AgentOwnership.canAccess(callerAgentId, callerRole, deployment)) {
+            return null
+        }
+        return restart(deployment)
     }
 
     fun isRunning(deploymentId: String): Boolean =
@@ -375,7 +471,22 @@ class ProcessSupervisor(
     fun restoreAll() {
         if (!linux.isInstalled()) return
         val deployments = store.loadDeployments()
+        val admitted = admittedAgentIds
         for (d in deployments) {
+            if (admitted != null) {
+                // A revoked agent's deployments are not restored
+                // (P0.7). The main agent and phone owner deployments
+                // always restore; the provider, when set, decides
+                // for admitted agents.
+                val owner = DeploymentEngine.storedOwner(d)
+                if (owner.isNotEmpty() &&
+                    owner != com.novainc.agt.agent.AgentTrust.MAIN_AGENT_ID &&
+                    owner !in admitted()
+                ) {
+                    appendLog(d.id, "[agt] restore skipped: owner $owner is no longer admitted\n")
+                    continue
+                }
+            }
             if (d.status != "stopped") {
                 try {
                     start(d)
@@ -404,7 +515,12 @@ class ProcessSupervisor(
 
     private fun appendLog(deploymentId: String, text: String) {
         try {
-            store.logFileFor(deploymentId).appendText(text)
+            val file = store.logFileFor(deploymentId)
+            // Log rotation (P0.9): a file past the cap is rotated to
+            // a single .1 backup before the next append, so logs
+            // stay bounded instead of growing forever.
+            AgentQuotas.rotateLogIfNeeded(file)
+            file.appendText(text)
         } catch (e: Exception) {
         }
     }

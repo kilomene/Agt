@@ -39,7 +39,9 @@ import androidx.compose.ui.unit.sp
 import com.novainc.agt.core.AgtRuntime
 import com.novainc.agt.core.Deployment
 import com.novainc.agt.core.ProcessRecord
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -47,7 +49,7 @@ import java.util.Locale
 
 /**
  * Deployment detail, as designed: one deployment fully open. Live
- * logs stream every second, secrets stay masked (tap to reveal), and
+ * logs refresh every five seconds, secrets stay masked (tap to reveal), and
  * the recovery actions (restart, snapshot, backups, stop, console)
  * are all real operations on this deployment.
  */
@@ -65,14 +67,26 @@ fun DeploymentDetailScreen(deploymentId: String, onBack: () -> Unit, onOpenConso
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     val listState = rememberLazyListState()
 
+    // P2.6: the deployment, process and log reads run on the IO
+    // dispatcher on a 5 second cadence; the log read in
+    // particular used to re-read the whole log file on the main
+    // thread every second.
     LaunchedEffect(Unit) {
         while (true) {
-            deployment = runtime.store.loadDeployments().firstOrNull { it.id == deploymentId }
-                ?.let { it.copy(status = runtime.supervisor.displayStatus(it)) }
-            process = runtime.store.loadProcesses().firstOrNull { it.deploymentId == deploymentId }
-            logs = runtime.supervisor.readLog(deploymentId).lines().filter { it.isNotBlank() }.takeLast(300)
+            val io = withContext(Dispatchers.IO) {
+                Triple(
+                    runtime.store.loadDeployments().firstOrNull { it.id == deploymentId }
+                        ?.let { it.copy(status = runtime.supervisor.displayStatus(it)) },
+                    runtime.store.loadProcesses().firstOrNull { it.deploymentId == deploymentId },
+                    runtime.supervisor.readLog(deploymentId).lines()
+                        .filter { it.isNotBlank() }.takeLast(300)
+                )
+            }
+            deployment = io.first
+            process = io.second
+            logs = io.third
             nowMs = System.currentTimeMillis()
-            delay(1000)
+            delay(5000)
         }
     }
     LaunchedEffect(logs.size) {

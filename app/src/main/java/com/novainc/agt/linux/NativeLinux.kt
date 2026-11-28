@@ -160,7 +160,30 @@ class NativeLinux(
      * Termux shape (HOME, PREFIX, PATH with the prefix first,
      * TMPDIR inside the prefix, LD_LIBRARY_PATH at the prefix's
      * lib so bash finds its libncurses), plus caller extras. */
-    fun environment(extra: Map<String, String> = emptyMap()): Map<String, String> {
+    fun environment(extra: Map<String, String> = emptyMap()): Map<String, String> =
+        buildEnvironment(null, extra)
+
+    /**
+     * The environment for one owning agent (remediation P0.2): when
+     * [ownerAgentId] names an admitted agent (non-empty and not the
+     * main agent), HOME and TMPDIR point at that agent's own
+     * workspace, so its processes write into its own namespace. The
+     * main agent and the phone owner (null or empty) keep the
+     * shared home and tmp exactly as before.
+     */
+    fun environment(ownerAgentId: String?): Map<String, String> =
+        buildEnvironment(ownerAgentId, emptyMap())
+
+    /** True when an owner id gets a per-agent workspace
+     * environment: a non-empty agent id other than the main agent. */
+    fun usesAgentWorkspace(ownerAgentId: String?): Boolean =
+        !ownerAgentId.isNullOrEmpty() &&
+            ownerAgentId != com.novainc.agt.agent.AgentTrust.MAIN_AGENT_ID
+
+    private fun buildEnvironment(
+        ownerAgentId: String?,
+        extra: Map<String, String>
+    ): Map<String, String> {
         val env = linkedMapOf(
             "HOME" to homeDir.absolutePath,
             "PREFIX" to prefixDir.absolutePath,
@@ -189,6 +212,13 @@ class NativeLinux(
             "CURL_CA_BUNDLE" to "${prefixDir.absolutePath}/etc/tls/cert.pem",
             "GIT_SSL_CAINFO" to "${prefixDir.absolutePath}/etc/tls/cert.pem"
         )
+        if (usesAgentWorkspace(ownerAgentId)) {
+            val workspace = com.novainc.agt.core.AgentWorkspace(
+                File(context.filesDir, "agt")
+            ).dirsFor(ownerAgentId!!)
+            env["HOME"] = workspace.home.absolutePath
+            env["TMPDIR"] = workspace.tmp.absolutePath
+        }
         env.putAll(extra)
         return env
     }
@@ -217,8 +247,14 @@ class NativeLinux(
      * directory, bash validates it by stat, which works, and never
      * calls getcwd: same shell, PWD set, pwd answers and the error
      * is gone. A caller-supplied PWD wins. */
-    private fun environmentFor(dir: File, extra: Map<String, String>): Map<String, String> {
-        val merged = environment(extra)
+    private fun environmentFor(
+        dir: File, extra: Map<String, String>, ownerAgentId: String? = null
+    ): Map<String, String> {
+        val merged = if (ownerAgentId == null) {
+            environment(extra)
+        } else {
+            buildEnvironment(ownerAgentId, extra)
+        }
         return if (merged.containsKey("PWD")) merged else merged + ("PWD" to dir.absolutePath)
     }
 
@@ -273,15 +309,19 @@ class NativeLinux(
         workdir: File,
         env: Map<String, String>,
         logFile: File,
-        redact: ((String) -> String)? = null
+        redact: ((String) -> String)? = null,
+        ownerAgentId: String? = null
     ): Process {
         val pb = ProcessBuilder(bashPath, "-c", command)
         pb.directory(workdir)
         val pbEnv = pb.environment()
         pbEnv.clear()
-        val merged = environmentFor(workdir, env)
+        val merged = environmentFor(workdir, env, ownerAgentId)
         pbEnv.putAll(merged)
-        if (!env.containsKey("HOME")) {
+        // The workdir-as-HOME default yields to the owner workspace
+        // environment: an agent-owned process keeps its workspace
+        // HOME instead of the deployment directory.
+        if (!env.containsKey("HOME") && !usesAgentWorkspace(ownerAgentId)) {
             pbEnv["HOME"] = workdir.absolutePath
         }
         if (redact == null) {

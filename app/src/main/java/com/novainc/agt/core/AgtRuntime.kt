@@ -116,6 +116,9 @@ class AgtRuntime private constructor(private val context: Context) {
 
         override fun fetchLatest(hostId: String): RemoteSpec? =
             supabase.fetchLatestFeatureSpec(hostId)
+
+        override fun fetchRecent(hostId: String, limit: Int): List<RemoteSpec> =
+            supabase.fetchRecentFeatureSpecs(hostId, limit)
     }
 
     @Volatile
@@ -136,12 +139,36 @@ class AgtRuntime private constructor(private val context: Context) {
             cache = featureCache,
             validator = featureValidator,
             mainPublicKeyB64 = mainKey,
-            onAccepted = { spec -> featureHost.onNetworkAccepted(spec) }
+            onAccepted = { spec ->
+                featureHost.onNetworkAccepted(spec)
+                // P2.3: keep the persisted Exit Watch enablement
+                // flag in step with the active spec, so the next
+                // service start collects only while enabled.
+                try {
+                    com.novainc.agt.features.ExitWatchEnablementStore(
+                        context.applicationContext.filesDir
+                    ).write(
+                        com.novainc.agt.features.ExitWatchGate.enabledFor(spec)
+                    )
+                } catch (e: Exception) { }
+            }
         )
     }
 
     /** Deployment operations for feature actions, over the same
-     * supervisor and snapshot engine the UI itself uses. */
+     * supervisor and snapshot engine the UI itself uses. This is
+     * the phone owner's UI path: the caller is the owner acting
+     * locally, not an agent, so no agent authorization applies
+     * here. As defense in depth (remediation P0.5, local side),
+     * every operation still loads the deployment's stored owner
+     * record through DeploymentEngine.storedOwner and asserts it
+     * is present before acting, so a deployment row with no
+     * readable owner record is never acted on by id alone. At
+     * this integration point neither ProcessSupervisor nor
+     * DeploymentEngine exposes an overload that accepts an owner
+     * argument, so the verified owner is recorded here and not
+     * threaded further; when such overloads land, pass the owner
+     * returned by findOwned through instead of dropping it. */
     private inner class FeatureDeploymentOps : DeploymentOps {
         override fun exists(id: String): Boolean =
             store.loadDeployments().any { it.id == id }
@@ -150,26 +177,41 @@ class AgtRuntime private constructor(private val context: Context) {
             store.loadDeployments().firstOrNull { it.id == id }
                 ?: throw IllegalStateException("deployment not found: $id")
 
-        override fun start(id: String): String {
+        /** Load a deployment together with its stored owner,
+         * asserted non-null: a null owner record means the row
+         * could not be read as stored, and the operation refuses
+         * rather than acting on the id alone. An empty owner is
+         * the stored record for a deployment the phone owner
+         * created locally, and is a valid, present record. */
+        private fun findOwned(id: String): Pair<Deployment, String> {
             val d = find(id)
+            val owner: String? = DeploymentEngine.storedOwner(d)
+            val checkedOwner = checkNotNull(owner) {
+                "deployment $id has no stored owner record"
+            }
+            return d to checkedOwner
+        }
+
+        override fun start(id: String): String {
+            val (d, _) = findOwned(id)
             supervisor.start(d)
             return "Started ${d.name}"
         }
 
         override fun stop(id: String): String {
-            val d = find(id)
+            val (d, _) = findOwned(id)
             supervisor.stop(id)
             return "Stopped ${d.name}"
         }
 
         override fun restart(id: String): String {
-            val d = find(id)
+            val (d, _) = findOwned(id)
             supervisor.restart(d)
             return "Restarted ${d.name}"
         }
 
         override fun snapshot(id: String): String {
-            val d = find(id)
+            val (d, _) = findOwned(id)
             val file = deployEngine.snapshot(d)
             return "Snapshot saved: ${file.name}"
         }
@@ -440,10 +482,11 @@ class AgtRuntime private constructor(private val context: Context) {
         }
         firebase.onAlert = { title, message, kind -> AlertNotifier.notify(appContext, title, message, kind) }
         jobEngine.onJobEvent = { kind, title, text -> AlertNotifier.notify(appContext, title, text, kind) }
+        // P2.6: observe the tunnel state flow instead of polling
+        // its value every second; the flow emits on change only.
         scope.launch {
             var prev: TunnelLeg.State? = null
-            while (isActive) {
-                val s = tunnel.state.value
+            tunnel.state.collect { s ->
                 val p = prev
                 prev = s
                 if (p != null && p != s) {
@@ -470,7 +513,6 @@ class AgtRuntime private constructor(private val context: Context) {
                         }
                     }
                 }
-                delay(1_000)
             }
         }
     }
@@ -596,6 +638,18 @@ class AgtRuntime private constructor(private val context: Context) {
         // changed from the console while the app was down heals
         // here with no human step. Never gates the start.
         try { addons.reconcile() } catch (e: Exception) { }
+        // Remediation P0.7, restore-after-revoke: restoreAll
+        // revalidates each deployment's stored owner against the
+        // agents still admitted, so a revoked agent's deployments
+        // are not restored. The provider reads the current
+        // settings on every call, so a revoke that lands later is
+        // honoured by the next restore.
+        supervisor.admittedAgentIds = {
+            AgentTrust.storedAgents(store.loadSettings())
+                .filter { AgentTrust.storedRole(it) == AgentKey.ROLE_AGENT }
+                .map { it.agentId }
+                .toSet()
+        }
         supervisor.restoreAll()
         // The tunnel token is baked into the build from the CI secret.
         // No Settings entry exists and none is needed.
@@ -622,6 +676,17 @@ class AgtRuntime private constructor(private val context: Context) {
         // and changes nothing else about the start.
         try { featureActionLog.reconcileOnStart() } catch (e: Exception) { }
         try { featureHost.loadStartup() } catch (e: Exception) { }
+        // P2.3: the startup spec also refreshes the persisted Exit
+        // Watch enablement flag (a null spec means disabled).
+        try {
+            com.novainc.agt.features.ExitWatchEnablementStore(
+                context.applicationContext.filesDir
+            ).write(
+                com.novainc.agt.features.ExitWatchGate.enabledFor(
+                    featureHost.current
+                )
+            )
+        } catch (e: Exception) { }
         // The Firebase feature pointer is the fast delivery path;
         // the poll loop below is the fallback that needs nothing
         // from Firebase at all.

@@ -5,6 +5,17 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+# Pinned release identity and tool checksums (P3.1, P3.2). The
+# certificate fingerprint is public information (it identifies the
+# signing key; it is not key material). The age checksum is the
+# SHA-256 of the official v1.2.1 linux-amd64 release tarball,
+# cross-checked against the known-good local copy used to open
+# previous builds.
+env:
+  EXPECTED_CERT_SHA256: f8c593919882daea02fa755d59c24e4b02e35ca91b0ecdda4561bab44d603942
+  AGE_VERSION: v1.2.1
+  AGE_TARBALL_SHA256: 7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -54,6 +65,18 @@ jobs:
           cp native-bootstrap/bootstrap-aarch64.zip app/src/main/assets/bootstrap-aarch64.zip
           ls -la app/src/main/jniLibs/arm64-v8a/ app/src/main/assets/
 
+      # P3.2: age is downloaded and checksum-verified BEFORE the
+      # signing keystore exists on this machine, and the verified
+      # binary is the only one the encrypt step may run. A checksum
+      # mismatch fails the job here; nothing unverified executes.
+      - name: Download and verify the age tool
+        run: |
+          set -euo pipefail
+          curl -sL -o "$RUNNER_TEMP/age.tar.gz" "https://github.com/FiloSottile/age/releases/download/${AGE_VERSION}/age-${AGE_VERSION}-linux-amd64.tar.gz"
+          echo "${AGE_TARBALL_SHA256}  $RUNNER_TEMP/age.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/age.tar.gz" -C "$RUNNER_TEMP" --no-same-owner
+          "$RUNNER_TEMP/age/age" --version
+
       - name: Materialize the permanent signing keystore
         env:
           AGT_KEYSTORE_B64: ${{ secrets.AGT_KEYSTORE_B64 }}
@@ -62,13 +85,47 @@ jobs:
           echo "$AGT_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/agt-signing.p12"
           ls -la "$RUNNER_TEMP/agt-signing.p12"
 
-      - name: Run unit tests and build the debug APK
+      # P3.3: tests are their own gate. Publication happens only
+      # after this step, the build step, and the signing
+      # verification below have all passed, in that order.
+      - name: Run unit tests
         env:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           TUNNEL_TOKEN: ${{ secrets.TUNNEL_TOKEN }}
           AGT_KEYSTORE_FILE: ${{ runner.temp }}/agt-signing.p12
           AGT_KEYSTORE_PASSWORD: ${{ secrets.AGT_KEYSTORE_PASSWORD }}
-        run: gradle :app:testDebugUnitTest :app:assembleDebug --console=plain
+        run: gradle :app:testDebugUnitTest --console=plain
+
+      - name: Build the debug APK
+        env:
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          TUNNEL_TOKEN: ${{ secrets.TUNNEL_TOKEN }}
+          AGT_KEYSTORE_FILE: ${{ runner.temp }}/agt-signing.p12
+          AGT_KEYSTORE_PASSWORD: ${{ secrets.AGT_KEYSTORE_PASSWORD }}
+        run: gradle :app:assembleDebug --console=plain
+
+      # P3.1: the built APK must be signed by the pinned stable
+      # identity. Any other signer, or a missing signature, fails
+      # the job before anything is encrypted or published. Only
+      # the fingerprint is printed, never key material.
+      - name: Verify the APK signing identity
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
+          "$APKSIGNER" verify --print-certs "$APK" > "$RUNNER_TEMP/certs.txt"
+          python3 .github/scripts/verify_signing.py "$RUNNER_TEMP/certs.txt" "$EXPECTED_CERT_SHA256"
+          sha256sum "$APK" | awk '{print $1}' > "$RUNNER_TEMP/apk-sha256.txt"
+          echo "apk sha256: $(cat "$RUNNER_TEMP/apk-sha256.txt")"
+
+      # P3.2: signing material is removed as soon as the build no
+      # longer needs it. always() so the keystore is deleted even
+      # when an earlier step failed.
+      - name: Remove the signing keystore
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/agt-signing.p12"
+          ls -la "$RUNNER_TEMP" || true
 
       - name: Encrypt the APK for private delivery
         run: |
@@ -78,9 +135,9 @@ jobs:
           # .github/artifact-recipient.txt. Only the holder of the
           # matching private key (Nova Inc, kept outside this repo) can
           # open the build. Anyone else who gets the file holds an
-          # encrypted blob, not the app.
-          curl -sL -o "$RUNNER_TEMP/age.tar.gz" https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz
-          tar -xzf "$RUNNER_TEMP/age.tar.gz" -C "$RUNNER_TEMP" --no-same-owner
+          # encrypted blob, not the app. The age binary used here is
+          # the checksum-verified one staged before the keystore was
+          # materialized.
           "$RUNNER_TEMP/age/age" -r "$(cat .github/artifact-recipient.txt)" -o app-debug.apk.age app/build/outputs/apk/debug/app-debug.apk
           ls -la app-debug.apk.age
 
@@ -96,8 +153,14 @@ jobs:
           # "builds" branch, which always holds only the latest build,
           # in locked (age encrypted) form. It is not an app anyone can
           # install: only Nova Inc holds the private key that opens it.
+          # build-info.txt records the encrypted file hash, the exact
+          # commit built, the APK hash, the verified signing
+          # fingerprint, and the test gate outcome (P3.3).
           sha256sum app-debug.apk.age | awk '{print $1}' > build-info.txt
           echo "commit ${{ github.sha }}" >> build-info.txt
+          echo "apk-sha256 $(cat "$RUNNER_TEMP/apk-sha256.txt")" >> build-info.txt
+          echo "signer-sha256 $EXPECTED_CERT_SHA256" >> build-info.txt
+          echo "unit-tests passed" >> build-info.txt
           rm -rf publish && mkdir publish
           cp app-debug.apk.age build-info.txt publish/
           cd publish

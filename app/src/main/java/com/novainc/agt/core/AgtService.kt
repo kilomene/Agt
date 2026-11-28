@@ -52,7 +52,16 @@ class AgtService : Service() {
         // First thing, before any heavy init: record how the
         // previous instance died, while Android's exit history is
         // guaranteed fresh. Fail-closed by design (see ExitWatch).
-        ExitWatch.run(applicationContext)
+        // P2.3: collection runs only when the exit-watch feature
+        // was enabled by the last known spec state, persisted by
+        // the runtime in the enablement flag. Disabled means no
+        // collection and no persistence at all.
+        if (com.novainc.agt.features.ExitWatchEnablementStore(
+                applicationContext.filesDir
+            ).read()
+        ) {
+            ExitWatch.run(applicationContext)
+        }
         createChannel()
         ensureExternalHome()
         AlertNotifier.ensureChannel(applicationContext)

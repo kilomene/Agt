@@ -244,7 +244,46 @@ class FeatureValidator(
         } else {
             tabs
         }
-        return ValidatedShell(capped, screens.associateBy { it.id })
+        val withRecovery = ensureNativeRecoveryTabs(capped, notes)
+        return ValidatedShell(withRecovery, screens.associateBy { it.id })
+    }
+
+    /**
+     * The permanent native recovery route (P1.1): a usable shell
+     * must retain a native home tab, because Home is the route back
+     * to Settings and to the compiled app. When the surviving tabs
+     * have no native home dest, the validator appends the native
+     * recovery tabs in fixed positions, home first and settings
+     * last, counting them against MAX_TABS: trailing non-home tabs
+     * are dropped when the bar would otherwise overflow. A shell
+     * that already carries a native home tab is left exactly as
+     * published. The appended tabs are compiled-in tabs, not spec
+     * data, so their labels and icons are the app's own.
+     */
+    private fun ensureNativeRecoveryTabs(
+        tabs: List<ShellTab>,
+        notes: MutableList<String>
+    ): List<ShellTab> {
+        if (tabs.any { it.dest == TabDest.Native("home") }) return tabs
+        val homeTab = ShellTab(TabDest.Native("home"), "Host", "Home", false)
+        val existingSettings = tabs.firstOrNull {
+            it.dest == TabDest.Native("settings")
+        }
+        val settingsTab = existingSettings
+            ?: ShellTab(TabDest.Native("settings"), "Settings", "Gear", false)
+        val middle = tabs.filter { it.dest != TabDest.Native("settings") }
+        val room = FeatureGrammar.MAX_TABS - 2
+        val kept = if (middle.size > room) {
+            notes.add(
+                "shell: no native home tab, recovery tabs appended and " +
+                    "${middle.size - room} trailing tab(s) dropped to fit the bar cap"
+            )
+            middle.take(room)
+        } else {
+            notes.add("shell: no native home tab, recovery tabs appended")
+            middle
+        }
+        return listOf(homeTab) + kept + settingsTab
     }
 
     /** One tab, or null when this element is skipped (note recorded). */

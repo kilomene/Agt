@@ -39,7 +39,9 @@ import com.novainc.agt.core.AgentKey
 import com.novainc.agt.core.AgtRuntime
 import com.novainc.agt.core.AgtService
 import com.novainc.agt.core.JobFeedEntry
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * The Agent screen, as designed: Phoenix, live. The channel is
@@ -52,6 +54,13 @@ import kotlinx.coroutines.delay
  * and device key live in Settings; pairing is optional because the
  * Phoenix key is baked into the build.
  */
+/** One IO read of the agent screen's disk state (P2.6). */
+private data class JobsSnapshot(
+    val jobs: List<JobFeedEntry>,
+    val settings: com.novainc.agt.core.AgtSettings,
+    val vaultNames: List<String>
+)
+
 @Composable
 fun AgentScreen(onOpenConsole: () -> Unit, onSettings: () -> Unit) {
     val context = LocalContext.current
@@ -72,17 +81,24 @@ fun AgentScreen(onOpenConsole: () -> Unit, onSettings: () -> Unit) {
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     val serviceRunning by AgtService.running.collectAsState()
 
+    // P2.6: disk reads on the IO dispatcher, 5 second cadence.
     LaunchedEffect(Unit) {
         while (true) {
-            jobs = runtime.store.loadJobs()
-            val settings = runtime.store.loadSettings()
-            paired = settings.phoenixPublicKey.isNotEmpty()
-            agents = AgentTrust.agentsOf(settings)
-            pairCode = AgentTrust.storedPairingCode(settings)
-            pairLabel = AgentTrust.storedPairingAgentId(settings)
-            vaultNames = runtime.vault.names(vaultAgent)
+            val io = withContext(Dispatchers.IO) {
+                val settings = runtime.store.loadSettings()
+                JobsSnapshot(
+                    runtime.store.loadJobs(), settings,
+                    runtime.vault.names(vaultAgent)
+                )
+            }
+            jobs = io.jobs
+            paired = io.settings.phoenixPublicKey.isNotEmpty()
+            agents = AgentTrust.agentsOf(io.settings)
+            pairCode = AgentTrust.storedPairingCode(io.settings)
+            pairLabel = AgentTrust.storedPairingAgentId(io.settings)
+            vaultNames = io.vaultNames
             nowMs = System.currentTimeMillis()
-            delay(1000)
+            delay(5000)
         }
     }
 

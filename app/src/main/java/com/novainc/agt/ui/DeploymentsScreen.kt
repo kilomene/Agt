@@ -35,13 +35,15 @@ import androidx.compose.ui.unit.sp
 import com.novainc.agt.core.AgtRuntime
 import com.novainc.agt.core.Deployment
 import com.novainc.agt.core.ProcessRecord
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * Deployments, as designed: everything the host runs, each one
  * supervised, reachable, and one tap from control. Cards carry the
  * real port, subdomain, restart count and uptime from the process
- * records, and refresh every second.
+ * records, and refresh every five seconds.
  */
 @Composable
 fun DeploymentsScreen(
@@ -56,12 +58,16 @@ fun DeploymentsScreen(
     var query by remember { mutableStateOf("") }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
 
+    // P2.6: disk reads on the IO dispatcher, 5 second cadence.
     LaunchedEffect(Unit) {
         while (true) {
-            deployments = runtime.store.loadDeployments()
-            processes = runtime.store.loadProcesses()
+            val io = withContext(Dispatchers.IO) {
+                Pair(runtime.store.loadDeployments(), runtime.store.loadProcesses())
+            }
+            deployments = io.first
+            processes = io.second
             nowMs = System.currentTimeMillis()
-            delay(1000)
+            delay(5000)
         }
     }
 
