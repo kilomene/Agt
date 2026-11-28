@@ -136,7 +136,6 @@ import com.novainc.agt.features.ExprEval
 import com.novainc.agt.features.FeatureAction
 import com.novainc.agt.features.FeatureNode
 import com.novainc.agt.features.FormRules
-import com.novainc.agt.features.Gen2Node
 import com.novainc.agt.features.OrderLogic
 import com.novainc.agt.features.Query
 import com.novainc.agt.features.QueryEngine
