@@ -219,6 +219,60 @@ class DeploymentEngine(
         store.logFileFor(deploymentId).delete()
     }
 
+    /**
+     * Grammar generation 2 soft delete: stop the deployment and
+     * mark it deleted with a restore window. The record and its
+     * directory stay exactly where they are; every list, sync and
+     * restore path treats a marked deployment as absent. The hard
+     * [delete] runs only on purge or window expiry. Returns false
+     * when no live deployment has this id.
+     */
+    fun softDelete(deploymentId: String, windowDays: Int): Boolean {
+        AgtStore.requireSafeId(deploymentId)
+        val list = store.loadDeployments()
+        val target = list.firstOrNull { it.id == deploymentId }
+        if (target == null || target.deletedAt != null) return false
+        supervisor.stop(deploymentId)
+        val updated = target.copy(
+            deletedAt = System.currentTimeMillis(),
+            deletedWindowDays = windowDays.coerceIn(1, 30),
+            status = "stopped"
+        )
+        store.saveDeployments(
+            list.map { if (it.id == deploymentId) updated else it }
+        )
+        return true
+    }
+
+    /** Undo a soft delete. The deployment comes back stopped;
+     * starting it is a separate, explicit act. Returns false when
+     * no soft-deleted deployment has this id. */
+    fun restoreDeleted(deploymentId: String): Boolean {
+        AgtStore.requireSafeId(deploymentId)
+        val list = store.loadDeployments()
+        val target = list.firstOrNull { it.id == deploymentId }
+        if (target == null || target.deletedAt == null) return false
+        val updated = target.copy(deletedAt = null, deletedWindowDays = null)
+        store.saveDeployments(
+            list.map { if (it.id == deploymentId) updated else it }
+        )
+        return true
+    }
+
+    /** Hard-delete every soft-deleted deployment whose restore
+     * window has expired. Returns how many were purged. Called
+     * from the service's periodic work, never from a render. */
+    fun purgeExpired(now: Long = System.currentTimeMillis()): Int {
+        val expired = store.loadDeployments().filter { d ->
+            val at = d.deletedAt ?: return@filter false
+            val windowDays = (d.deletedWindowDays ?: DEFAULT_DELETE_WINDOW_DAYS)
+                .coerceIn(1, 30)
+            now - at > windowDays * DAY_MS
+        }
+        for (d in expired) delete(d.id)
+        return expired.size
+    }
+
     /** Snapshot a deployment directory into a dated tar.gz. Returns the file. */
     fun snapshot(deployment: Deployment): File {
         val dir = store.deploymentDir(deployment.id)
@@ -260,6 +314,10 @@ class DeploymentEngine(
         store.snapshotsDir().listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
 
     companion object {
+        /** Soft delete's default restore window, in days. */
+        const val DEFAULT_DELETE_WINDOW_DAYS = 7
+        private const val DAY_MS = 24L * 60 * 60 * 1000
+
         /** The slug actually stored on a row, tolerating rows the
          * JSON loader hydrated without one: Gson does not apply
          * Kotlin default values, so a field added in v1.6.6 reads

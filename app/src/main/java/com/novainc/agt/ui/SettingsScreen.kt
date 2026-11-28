@@ -11,9 +11,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -25,6 +27,12 @@ import androidx.compose.ui.unit.sp
 import com.novainc.agt.BuildConfig
 import com.novainc.agt.core.AgtConfig
 import com.novainc.agt.core.AgtRuntime
+import com.novainc.agt.core.Deployment
+import com.novainc.agt.features.QueueEntry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Settings is a status page, not a setup form. The tunnel token and
@@ -36,8 +44,28 @@ import com.novainc.agt.core.AgtRuntime
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val runtime = remember { AgtRuntime.get(context) }
     var settings by remember { mutableStateOf(runtime.store.loadSettings()) }
+    // Grammar generation 2 housekeeping surfaces: soft-deleted
+    // deployments inside their restore window, and the offline
+    // action queue. Polled on the usual 5 second cadence.
+    var deleted by remember { mutableStateOf<List<Deployment>>(emptyList()) }
+    var queued by remember { mutableStateOf<List<QueueEntry>>(emptyList()) }
+    var confirmPurgeId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val io = withContext(Dispatchers.IO) {
+                Pair(
+                    runtime.store.loadDeployments().filter { it.deletedAt != null },
+                    runtime.featureOfflineQueue.entries()
+                )
+            }
+            deleted = io.first
+            queued = io.second
+            delay(5000)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -118,6 +146,87 @@ fun SettingsScreen(onBack: () -> Unit) {
                 color = AgtColors.TextPrimary, fontSize = 11.sp,
                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
             )
+        }
+        Spacer(Modifier.height(16.dp))
+        AgtCard {
+            Text("DELETED DEPLOYMENTS", color = AgtColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            if (deleted.isEmpty()) {
+                Text(
+                    "Nothing deleted. A deployment deleted from the Deploy list waits here for its restore window before it is removed for good.",
+                    color = AgtColors.TextDim, fontSize = 13.sp
+                )
+            }
+            for (d in deleted) {
+                val deletedAt = d.deletedAt ?: 0L
+                val windowDays = d.deletedWindowDays ?: 7
+                val daysLeft = windowDays - ((System.currentTimeMillis() - deletedAt) / 86_400_000L).toInt()
+                Text(d.name, color = AgtColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (daysLeft > 0) "Restorable for $daysLeft more day${if (daysLeft == 1) "" else "s"}"
+                    else "Restore window over; removal is due",
+                    color = AgtColors.TextDim, fontSize = 12.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+                    GoldIconButton(
+                        IconKind.Refresh, "Restore",
+                        onClick = {
+                            scope.launch(Dispatchers.IO) {
+                                runtime.deployEngine.restoreDeleted(d.id)
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    GhostButton(
+                        if (confirmPurgeId == d.id) "Tap again to confirm" else "Delete forever",
+                        onClick = {
+                            if (confirmPurgeId == d.id) {
+                                confirmPurgeId = null
+                                scope.launch(Dispatchers.IO) {
+                                    runtime.deployEngine.delete(d.id)
+                                }
+                            } else {
+                                confirmPurgeId = d.id
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        AgtCard {
+            Text("QUEUED ACTIONS", color = AgtColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            if (queued.isEmpty()) {
+                Text(
+                    "Nothing queued. An action a feature marked for offline use waits here and runs, revalidated, when the phone is back online.",
+                    color = AgtColors.TextDim, fontSize = 13.sp
+                )
+            }
+            for (entry in queued) {
+                Row(Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text(entry.featureId, color = AgtColors.TextPrimary, fontSize = 13.sp)
+                        Text(
+                            java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.US)
+                                .format(java.util.Date(entry.queuedAt)),
+                            color = AgtColors.TextDim, fontSize = 12.sp
+                        )
+                    }
+                    GhostButton(
+                        "Remove",
+                        onClick = {
+                            scope.launch(Dispatchers.IO) {
+                                runtime.featureOfflineQueue.remove(entry.id)
+                            }
+                        }
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
         }
         Spacer(Modifier.height(16.dp))
         GhostButton("Back", onClick = onBack, modifier = Modifier.fillMaxWidth())

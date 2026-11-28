@@ -46,6 +46,12 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class AgtRuntime private constructor(private val context: Context) {
     val store = AgtStore(context.applicationContext)
+
+    /** Persisted list display orders (grammar generation 2):
+     * spec lists and the native Deploy list share this store. */
+    val orderStore: OrderStore by lazy {
+        OrderStore(java.io.File(context.applicationContext.filesDir, "features"))
+    }
     val linux = NativeLinux(context.applicationContext, store)
     val vault = com.novainc.agt.vault.VaultStore(context.applicationContext)
     val supervisor = ProcessSupervisor(context.applicationContext, store, linux, vault)
@@ -75,8 +81,52 @@ class AgtRuntime private constructor(private val context: Context) {
         ActionLog(File(context.applicationContext.filesDir, "features/action-log.jsonl"))
     }
 
+    /** The generation 2 data layer: spec queries, lists and
+     * bindings read through here. */
+    val dataEnv: com.novainc.agt.features.DataEnv by lazy {
+        AppDataEnv(context.applicationContext, this)
+    }
+
+    /** The generation 2 offline action queue (atomic file). */
+    val featureOfflineQueue: OfflineActionQueue by lazy {
+        OfflineActionQueue(File(context.applicationContext.filesDir, "features"))
+    }
+
+    /** The generation 2 declarative monitor runner. Banners land
+     * on its StateFlow for the shell to show; notifications go
+     * through the alert catalogue. */
+    val featureMonitors: com.novainc.agt.features.MonitorRunner by lazy {
+        com.novainc.agt.features.MonitorRunner(
+            File(context.applicationContext.filesDir, "features"),
+            dataEnv
+        ) { title, text ->
+            AlertNotifier.notify(
+                context.applicationContext, title, text, NotifyKind.ALERT
+            )
+        }
+    }
+
     val featureExecutor: ActionExecutor by lazy {
-        ActionExecutor(featureRegistry, FeatureDeploymentOps(), featureActionLog)
+        ActionExecutor(
+            featureRegistry,
+            FeatureDeploymentOps(),
+            featureActionLog,
+            dataEnv = dataEnv,
+            offlineQueue = featureOfflineQueue,
+            online = {
+                val cm = context.applicationContext.getSystemService(
+                    android.content.Context.CONNECTIVITY_SERVICE
+                ) as android.net.ConnectivityManager
+                cm.activeNetwork != null
+            },
+            monitorToggle = { id, arm ->
+                featureMonitors.toggle(
+                    id, arm,
+                    featureHost.current?.gen2?.monitors
+                        ?.map { it.id }?.toSet() ?: emptySet()
+                )
+            }
+        )
     }
 
     val featureCache: FeatureCache by lazy {
@@ -171,7 +221,7 @@ class AgtRuntime private constructor(private val context: Context) {
      * returned by findOwned through instead of dropping it. */
     private inner class FeatureDeploymentOps : DeploymentOps {
         override fun exists(id: String): Boolean =
-            store.loadDeployments().any { it.id == id }
+            store.loadDeployments().any { it.id == id && it.deletedAt == null }
 
         private fun find(id: String) =
             store.loadDeployments().firstOrNull { it.id == id }
@@ -214,6 +264,44 @@ class AgtRuntime private constructor(private val context: Context) {
             val (d, _) = findOwned(id)
             val file = deployEngine.snapshot(d)
             return "Snapshot saved: ${file.name}"
+        }
+
+        override fun delete(id: String, windowDays: Int): String {
+            val (d, _) = findOwned(id)
+            if (!deployEngine.softDelete(id, windowDays)) {
+                throw IllegalStateException("deployment not found: $id")
+            }
+            return "Deleted ${d.name}. Restorable from Settings " +
+                "for $windowDays days"
+        }
+
+        override fun createFromTemplate(
+            templateId: String,
+            params: Map<String, String>
+        ): String {
+            val template = com.novainc.agt.deploy.Templates.all
+                .firstOrNull { it.id == templateId }
+                ?: throw IllegalStateException("unknown template: $templateId")
+            val taken = store.loadDeployments()
+                .filter { it.deletedAt == null }
+                .map { it.name }
+                .toSet()
+            var name = params["name"]?.takeIf { it.isNotBlank() }
+                ?: template.name
+            if (name in taken) {
+                var suffix = 2
+                while ("$name $suffix" in taken) suffix++
+                name = "$name $suffix"
+            }
+            val port = params["port"]?.toIntOrNull() ?: template.port
+            val env = template.env + params.filterKeys {
+                it != "name" && it != "port"
+            }
+            val created = deployEngine.createFromTemplate(
+                template, name, port = port, env = env
+            )
+            supervisor.start(created)
+            return "Created and started $name from the ${template.name} template"
         }
     }
 
@@ -536,7 +624,14 @@ class AgtRuntime private constructor(private val context: Context) {
             ensureFeatureFetcher(hid)
             supabase.heartbeat(hid, telemetryJson())
             val deployments = store.loadDeployments()
-            for (d in deployments) {
+            // Soft-deleted deployments (grammar generation 2) are
+            // absent for sync purposes: they are not upserted, and
+            // because localIds below is built from the live set,
+            // their remote rows are reconciled away as ghosts and
+            // their routes drop. Restoring one re-upserts it on
+            // the next cycle and its route returns.
+            val liveDeployments = deployments.filter { it.deletedAt == null }
+            for (d in liveDeployments) {
                 try { supabase.upsertDeployment(hid, d.copy(status = supervisor.displayStatus(d))) } catch (e: Exception) { }
                 uploadNewLogLines(d.id)
             }
@@ -550,7 +645,7 @@ class AgtRuntime private constructor(private val context: Context) {
             // delete is retried next cycle; one bad id never fails
             // the sync.
             try {
-                val localIds = deployments.map { it.id }.toSet()
+                val localIds = liveDeployments.map { it.id }.toSet()
                 val remoteIds = supabase.listDeploymentIds(hid)
                 for (ghost in remoteIds - localIds) {
                     try { supabase.deleteDeployment(hid, ghost) } catch (e: Exception) { }
@@ -558,6 +653,18 @@ class AgtRuntime private constructor(private val context: Context) {
             } catch (e: Exception) { }
             _lastSyncOkMs.value = System.currentTimeMillis()
             _syncError.value = null
+            // Grammar generation 2 housekeeping on the same
+            // cadence: purge soft deletes whose restore window
+            // expired, drain the offline action queue (a
+            // successful sync proves connectivity), and evaluate
+            // the active spec's declarative monitors.
+            try { deployEngine.purgeExpired() } catch (e: Exception) { }
+            try {
+                featureExecutor.drainQueue { featureHost.current }
+            } catch (e: Exception) { }
+            try {
+                featureHost.current?.let { featureMonitors.evaluate(it) }
+            } catch (e: Exception) { }
         } catch (e: Exception) {
             // Record the real error where the owner and Phoenix can see
             // it (legs card detail and telemetry), then let the caller

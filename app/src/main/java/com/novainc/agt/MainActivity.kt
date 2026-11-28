@@ -95,11 +95,33 @@ import com.novainc.agt.ui.formatLatency
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
+
+    /** Grammar generation 2 deep links: agt://screen/<linkId>
+     * intents land here; the compose shell collects the flow,
+     * resolves the linkId against the active spec's screens and
+     * navigates. A link that names no screen in the active spec
+     * is dropped silently. */
+    val deepLinks = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    private fun captureDeepLink(intent: android.content.Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "agt" && data.host == "screen") {
+            deepLinks.value = data.pathSegments.firstOrNull() ?: data.lastPathSegment
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        captureDeepLink(intent)
         setContent {
             AgtApp()
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureDeepLink(intent)
     }
 }
 
@@ -140,6 +162,42 @@ private fun AgtApp() {
     LaunchedEffect(Unit) {
         runtime.featureHost.currentFlow.collect { spec ->
             shell = spec?.activeShell ?: ShellSpec.DEFAULT
+        }
+    }
+
+    // Grammar generation 2 navigation: actions inside a screen or
+    // feature can target another screen, a tab, or a deep-link id.
+    fun destForTab(d: TabDest): Dest = when (d) {
+        is TabDest.Native -> when (d.name) {
+            "deployments" -> Dest.Deployments
+            "console" -> Dest.Console
+            "agent" -> Dest.Agent
+            "templates" -> Dest.Templates
+            "settings" -> Dest.Settings
+            else -> Dest.Home
+        }
+        is TabDest.Feature -> Dest.Feature(d.id)
+        is TabDest.Screen -> Dest.SpecScreen(d.id)
+    }
+    fun openLink(linkId: String) {
+        val target = shell.screens.values.firstOrNull { it.linkId == linkId }
+        if (target != null) push(Dest.SpecScreen(target.id))
+    }
+    var pendingLink by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        (context as? MainActivity)?.deepLinks?.collect { link ->
+            if (link != null) {
+                pendingLink = link
+                (context as? MainActivity)?.deepLinks?.value = null
+            }
+        }
+    }
+    LaunchedEffect(shell, pendingLink) {
+        val link = pendingLink ?: return@LaunchedEffect
+        val target = shell.screens.values.firstOrNull { it.linkId == link }
+        if (target != null) {
+            push(Dest.SpecScreen(target.id))
+            pendingLink = null
         }
     }
 
@@ -184,7 +242,10 @@ private fun AgtApp() {
                     current.id,
                     onBack = ::pop,
                     onOpenConsole = { goTab(Dest.Console) },
-                    onOpenDeployment = { push(Dest.Detail(it)) }
+                    onOpenDeployment = { push(Dest.Detail(it)) },
+                    onOpenScreen = { push(Dest.SpecScreen(it)) },
+                    onOpenTab = { goTab(destForTab(it)) },
+                    onOpenLink = { openLink(it) }
                 )
                 is Dest.SpecScreen -> com.novainc.agt.ui.ShellScreen(
                     current.id,
@@ -196,7 +257,11 @@ private fun AgtApp() {
                     onNewDeployment = { push(Dest.New) },
                     onDeployed = { id ->
                         stack = listOf(Dest.Deployments, Dest.Detail(id))
-                    }
+                    },
+                    onOpenScreen = { push(Dest.SpecScreen(it)) },
+                    onOpenTab = { goTab(destForTab(it)) },
+                    onOpenLink = { openLink(it) },
+                    onBack = ::pop
                 )
             }
         }

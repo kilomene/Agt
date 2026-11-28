@@ -473,6 +473,9 @@ class ProcessSupervisor(
         val deployments = store.loadDeployments()
         val admitted = admittedAgentIds
         for (d in deployments) {
+            // A soft-deleted deployment (grammar generation 2) is
+            // absent for every purpose until restored.
+            if (d.deletedAt != null) continue
             if (admitted != null) {
                 // A revoked agent's deployments are not restored
                 // (P0.7). The main agent and phone owner deployments

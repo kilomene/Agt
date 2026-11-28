@@ -52,6 +52,20 @@ object FeatureGrammar {
      */
     const val SPEC_FORMAT_SHELL = 2
 
+    /**
+     * Grammar generation 2 (owner order 2026-11-28): the document
+     * may use the full node, action, field and data grammar in
+     * [GEN2_NODE_TYPES], [GEN2_ACTION_TYPES], [GEN2_FIELD_KINDS] and
+     * [DATA_SOURCES], plus top-level components, dialogs, menus,
+     * monitors and a deployMenu section. The grammar stays closed:
+     * generation 2 is a bigger fixed set, audited the same way, with
+     * the same permanent exclusions (no WebView, no remote HTML, no
+     * arbitrary code or shell from a spec, no raw intents). Format 3
+     * requires a build that carries this grammar; older builds
+     * reject it at Tier 0 and keep their cached spec.
+     */
+    const val SPEC_FORMAT_GEN2 = 3
+
     /** Whole-document size cap, in bytes of the raw body (spec section 4). */
     const val MAX_DOC_BYTES = 256 * 1024
 
@@ -106,6 +120,100 @@ object FeatureGrammar {
         "deployment.start", "deployment.stop", "deployment.restart",
         "deployment.snapshot"
     )
+
+    // ---- Grammar generation 2 (specFormat 3) ----
+
+    /** Generation 2 node types, in addition to [NODE_TYPES]. The
+     * contract is GRAMMAR-GEN2.md; a name outside both sets is a
+     * Tier 2 skip, exactly as in generation 1. */
+    val GEN2_NODE_TYPES = setOf(
+        // Tier 1: display
+        "heading", "caption", "linkText", "monoText", "quote",
+        "bulletList", "numberList", "checkList",
+        "statusDot", "labeledDivider", "spacer",
+        "iconLabel", "avatarGroup", "copyText",
+        "image", "badge", "chipRow",
+        "progressBar", "progressRing", "meter",
+        "banner", "skeleton", "emptyState", "errorState",
+        // Tier 2: layout and richer screens
+        "row", "column", "grid", "card", "collapsible", "screenTabs",
+        "carousel", "stickyFooter", "timeline", "calendar",
+        "fileBrowser", "exportButton",
+        // Tier 3: data and advanced blocks
+        "chart", "list", "table", "logView", "sensitiveValue",
+        "qrCode", "mediaPlayer", "screenshotView",
+        // Structure
+        "form", "flow", "use", "conditional"
+    )
+
+    /** Generation 2 action types, in addition to [ACTION_TYPES]. */
+    val GEN2_ACTION_TYPES = setOf(
+        "deployment.delete", "deployment.createFromTemplate",
+        "nav.screen", "nav.tab", "nav.back", "nav.link",
+        "clipboard.copy", "share.text", "toast.show", "screen.refresh",
+        "form.submit", "action.chain", "dialog.open", "dialog.close",
+        "menu.open", "monitor.arm", "monitor.disarm",
+        "list.moveUp", "list.moveDown"
+    )
+
+    /** Generation 2 actions that always need confirmation. */
+    val GEN2_MUTATING_ACTIONS = setOf(
+        "deployment.delete", "deployment.createFromTemplate"
+    )
+
+    /** Generation 2 field kinds, in addition to [FIELD_KINDS]. */
+    val GEN2_FIELD_KINDS = setOf(
+        "number", "multiline", "password", "otp", "toggle", "checkbox",
+        "radio", "select", "multiSelect", "slider", "stepper",
+        "date", "time", "search", "chips", "autocomplete"
+    )
+
+    /** The compiled-in data sources a generation 2 query, list,
+     * table, chart or binding may read. Rows come from local app
+     * state only; a source outside this set does not exist. */
+    val DATA_SOURCES = setOf(
+        "deployments", "deploymentLogs", "agents", "addons", "jobs",
+        "exitRecords", "hostTelemetry", "actionLog", "files",
+        "screenshots"
+    )
+
+    /** The one-level joins the data layer offers, by source. A join
+     * name outside the set for its source is a validation error;
+     * there are no free joins. */
+    val SOURCE_JOINS: Map<String, Set<String>> = mapOf(
+        "deployments" to setOf("logs", "screenshot"),
+        "agents" to setOf("jobs")
+    )
+
+    /** Query filter operators. */
+    val FILTER_OPS = setOf(
+        "eq", "ne", "gt", "gte", "lt", "lte", "contains", "in",
+        "isEmpty", "notEmpty"
+    )
+
+    /** Aggregate functions for scalar query bindings. */
+    val AGGREGATE_FNS = setOf("count", "sum", "avg", "min", "max")
+
+    /** Chart kinds. */
+    val CHART_KINDS = setOf("line", "bar", "pie", "gauge", "heatmap", "sparkline")
+
+    /** The fixed item set the native Deploy list's spec-driven
+     * long-press menu may name (GRAMMAR-GEN2 section 8). */
+    val DEPLOY_MENU_ITEMS = setOf(
+        "open", "delete", "moveUp", "moveDown",
+        "start", "stop", "restart", "snapshot"
+    )
+
+    // Generation 2 bounds. None of these may be weakened to make a
+    // spec pass; they are part of the closed grammar.
+    const val MAX_NODES_PER_SCREEN = 400
+    const val MAX_LIST_PAGE = 200
+    const val MAX_EXPR_DEPTH = 8
+    const val MAX_CHAIN_STEPS = 8
+    const val MAX_MONITORS = 32
+    const val MAX_COMPONENT_DEPTH = 6
+    const val MAX_QUERY_FILTERS = 16
+    const val MAX_FIELD_OPTIONS = 64
 }
 
 /** A binding to local app state. Bindings never execute anything. */
@@ -116,12 +224,21 @@ sealed class ValueSource {
     data class Static(val text: String) : ValueSource()
     data class Bound(val binding: Binding, val targetAvailable: Boolean) : ValueSource()
     data class FieldRef(val fieldId: String) : ValueSource()
+
+    /** Generation 2: any [Gen2Value], resolved by the gen2 renderer.
+     * Generation 1 validation never produces this. */
+    data class Gen2(val value: Gen2Value) : ValueSource()
 }
 
 /** A capability parameter value: a validated literal or a field binding. */
 sealed class ParamValue {
     data class Literal(val value: String) : ParamValue()
     data class FromField(val fieldId: String) : ParamValue()
+
+    /** Generation 2: the value of one field of the list item whose
+     * menu or row carried the action. Resolved at prepare time from
+     * the item snapshot the UI supplies, exactly like a field. */
+    data class FromItem(val path: String) : ParamValue()
 }
 
 sealed class FeatureAction {
@@ -149,13 +266,21 @@ sealed class FeatureNode {
         val id: String,
         val label: String,
         val kind: String,
-        val initial: String?
+        val initial: String?,
+        /** Generation 2 field extras (options for choice kinds,
+         * numeric bounds, validation rules). Null for generation 1
+         * fields and for kinds that carry no extras. */
+        val extras: FieldExtras? = null
     ) : FeatureNode()
 
     data class Button(
         val label: String,
         val icon: String?,
-        val action: FeatureAction
+        val action: FeatureAction,
+        /** Generation 2 action modifiers (confirm override, device
+         * auth, offline queue, visibility expression). Generation 1
+         * buttons carry [ActionModifiers.NONE]. */
+        val modifiers: ActionModifiers = ActionModifiers.NONE
     ) : FeatureNode()
 
     object Divider : FeatureNode()
@@ -213,7 +338,11 @@ data class ValidatedSpec(
      * document carries no usable shell: the app then renders its
      * built-in default shell, which is the app exactly as compiled.
      * A bad shell can fail to change the app; it can never break it. */
-    val shell: ValidatedShell? = null
+    val shell: ValidatedShell? = null,
+    /** The validated generation 2 sections (specFormat 3):
+     * components, dialogs, menus, monitors, the deploy menu and
+     * the image host allowlist. Null for formats 1 and 2. */
+    val gen2: ValidatedGen2? = null
 ) {
     val visibleFeatures: List<ValidatedFeature> get() = features.filter { it.visible }
 

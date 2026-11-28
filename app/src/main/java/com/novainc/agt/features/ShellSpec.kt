@@ -57,7 +57,11 @@ data class ShellTab(
 data class ShellScreen(
     val id: String,
     val title: String,
-    val nodes: List<FeatureNode>
+    val nodes: List<FeatureNode>,
+    /** Generation 2: the deep-link id that opens this screen
+     * (agt://screen/<linkId>), unique per spec. Null when the
+     * screen is not link-addressable. */
+    val linkId: String? = null
 )
 
 /** A validated shell: tabs in bar order, screens by id. */

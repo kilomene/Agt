@@ -1,5 +1,7 @@
 package com.novainc.agt.features
 
+import java.util.UUID
+
 /**
  * The closed action executor: the only path from a validated feature
  * spec's button to anything happening on the device.
@@ -13,7 +15,7 @@ package com.novainc.agt.features
  *   confirmation every time; the UI asks [requiresConfirmation] and
  *   shows [confirmationText], which is written locally, never taken
  *   from the spec. A url.open whose URL is affected by field values
- *   also confirms, showing the resolved host and full resolved URL.
+ *   also confirms, showing the resolved host and the full resolved URL.
  * - Execution is single-flight per feature: a second execute for a
  *   feature whose action is still running returns [Outcome.Busy]
  *   and does nothing, so duplicate taps cannot duplicate effects.
@@ -27,6 +29,14 @@ package com.novainc.agt.features
  * - Sensitive capability results are returned as [Outcome.Sensitive]
  *   for display only. They are never passed to the action log (not
  *   even hashed), never stored, and never included in any message.
+ *
+ * Generation 2 adds its action types through the same machinery:
+ * the same prepare, fingerprint, revalidation and single-flight
+ * rules, with item snapshots for actions carried by a list row and
+ * modifiers (spec confirmation context, the offline queue) resolved
+ * at prepare time. UI-effect outcomes (clipboard, share, dialogs,
+ * menus, list moves, navigation) are returned to the UI, which is
+ * the only place they can happen; the executor performs no UI work.
  */
 
 /** The deployment operations a spec action may reach, implemented in
@@ -40,18 +50,39 @@ interface DeploymentOps {
     fun stop(id: String): String
     fun restart(id: String): String
     fun snapshot(id: String): String
+
+    /** Generation 2: soft-delete a deployment with a restore
+     * window of [windowDays] days. */
+    fun delete(id: String, windowDays: Int): String =
+        throw UnsupportedOperationException("soft delete is not available")
+
+    /** Generation 2: create a deployment from a named template.
+     * [params] may carry "name" and "port"; every other entry is
+     * an environment override over the template's own env. */
+    fun createFromTemplate(templateId: String, params: Map<String, String>): String =
+        throw UnsupportedOperationException("template creation is not available")
 }
 
 /** Where a nav action points; the UI performs the navigation. */
 sealed class NavTarget {
     object Console : NavTarget()
     data class DeploymentDetail(val deploymentId: String) : NavTarget()
+    data class Screen(val screenId: String) : NavTarget()
+    data class Tab(val dest: TabDest) : NavTarget()
+    data class Link(val linkId: String) : NavTarget()
+    object Back : NavTarget()
 }
 
 class ActionExecutor(
     private val registry: CapabilityRegistry,
     private val deployments: DeploymentOps,
-    private val log: ActionLog
+    private val log: ActionLog,
+    private val dataEnv: DataEnv = EmptyDataEnv,
+    private val offlineQueue: PreparedActionQueue? = null,
+    private val online: () -> Boolean = { true },
+    private val monitorToggle: (String, Boolean) -> String = { _, _ ->
+        "Monitor control is not available"
+    }
 ) {
     sealed class Outcome {
         /** A plain result message to show the user. */
@@ -65,6 +96,31 @@ class ActionExecutor(
 
         /** The UI should open this URL in the system browser. */
         data class OpenUrl(val url: String, val host: String) : Outcome()
+
+        /** The UI should copy this text to the clipboard. */
+        data class CopyText(val text: String) : Outcome()
+
+        /** The UI should offer this text through the share sheet. */
+        data class ShareText(val text: String) : Outcome()
+
+        /** The UI should reload its screen state now. */
+        object Refresh : Outcome()
+
+        /** The UI should open the named dialog from the spec. */
+        data class OpenDialog(val dialogId: String) : Outcome()
+
+        /** The UI should close the open dialog. */
+        object CloseDialog : Outcome()
+
+        /** The UI should open the named menu from the spec. */
+        data class OpenMenu(val menuId: String) : Outcome()
+
+        /** The UI should apply a move to a list's persisted order. */
+        data class MoveInList(
+            val listKey: String,
+            val itemId: String,
+            val direction: Int
+        ) : Outcome()
 
         /** The action was refused or failed; [reason] is safe to show. */
         data class Failed(val reason: String) : Outcome()
@@ -95,6 +151,9 @@ class ActionExecutor(
      * [fieldSnapshot] holds exactly the field values used during
      * resolution, so a candidate action in a newer spec can be
      * resolved the same way and its fingerprint compared.
+     * Generation 2: [itemSnapshot] is the same record for the list
+     * item that carried the action, and [modifiers] the action
+     * occurrence's validated modifiers.
      */
     data class PreparedAction(
         val featureId: String,
@@ -105,7 +164,10 @@ class ActionExecutor(
         val resolvedUrl: String?,
         val resolvedHost: String?,
         val fieldSnapshot: Map<String, String>,
-        val confirmationText: String
+        val confirmationText: String,
+        val modifiers: ActionModifiers = ActionModifiers.NONE,
+        val itemSnapshot: Map<String, String> = emptyMap(),
+        internal val resolvedFull: Resolved = Resolved()
     )
 
     /** Whether this action must be confirmed before it executes.
@@ -116,35 +178,73 @@ class ActionExecutor(
      * before it is produced. */
     fun requiresConfirmation(action: FeatureAction): Boolean = when (action) {
         is FeatureAction.Deployment -> true
+        is DeploymentRefAction -> true
+        is DeploymentCreate -> true
         is FeatureAction.UrlOpen -> UrlTemplate.usesFields(action.template)
         is FeatureAction.CapabilityInvoke ->
             registry.capability(action.capabilityId)?.sensitiveResult == true
+        is FormSubmit -> requiresConfirmation(action.action)
+        is ActionChain -> action.steps.any { requiresConfirmation(it.action) }
         else -> false
     }
 
+    /** Confirmation with the occurrence's modifiers: a spec that
+     * asks for a confirmation (title or body) always gets one. */
+    fun requiresConfirmation(
+        action: FeatureAction,
+        modifiers: ActionModifiers
+    ): Boolean = requiresConfirmation(action) ||
+        modifiers.confirmTitle != null || modifiers.confirmText != null
+
     /**
-     * Resolve [action] once against [fieldValues] and return the
+     * Resolve [action] once against [fieldValues] (and, for an
+     * action carried by a list row, [itemValues]) and return the
      * immutable [PreparedAction], or null when the action cannot
-     * be prepared (a missing field value, an unresolvable URL).
-     * Nothing executes here. Screens must use prepare plus
-     * [executePrepared] for every action; the legacy [execute]
-     * entry point remains only for existing callers and tests.
+     * be prepared (a missing field value, an unresolvable URL, a
+     * form that fails validation). Nothing executes here. Screens
+     * must use prepare plus [executePrepared] for every action;
+     * the legacy [execute] entry point remains only for existing
+     * callers and tests.
      */
     fun prepare(
         feature: ValidatedFeature,
         specVersion: Long,
         action: FeatureAction,
-        fieldValues: Map<String, String>
+        fieldValues: Map<String, String>,
+        modifiers: ActionModifiers = ActionModifiers.NONE,
+        itemValues: Map<String, String> = emptyMap()
+    ): PreparedAction? = prepareCore(
+        featureId = feature.id,
+        specVersion = specVersion,
+        action = action,
+        modifiers = modifiers,
+        fieldValues = fieldValues,
+        itemValues = itemValues,
+        ownerNodes = feature.nodes
+    )
+
+    private fun prepareCore(
+        featureId: String,
+        specVersion: Long,
+        action: FeatureAction,
+        modifiers: ActionModifiers,
+        fieldValues: Map<String, String>,
+        itemValues: Map<String, String>,
+        ownerNodes: List<FeatureNode>
     ): PreparedAction? {
-        val resolved = resolve(action, fieldValues) ?: return null
-        val text = confirmationText(action, fieldValues) ?: when (action) {
-            is FeatureAction.NavConsole -> "Open the console?"
-            is FeatureAction.NavDeployment ->
-                "Open deployment ${action.deploymentId}?"
-            else -> return null
+        if (action is FormSubmit) {
+            val form = ActionWalk.formIn(ownerNodes, action.formId)
+                ?: return null
+            if (FormRules.validate(form, fieldValues).isNotEmpty()) return null
+        }
+        val resolved = resolve(action, fieldValues, itemValues) ?: return null
+        var text = confirmationText(action, fieldValues, itemValues)
+            ?: fallbackText(action, resolved) ?: return null
+        if (modifiers.confirmText != null) {
+            text = text + "\n" + modifiers.confirmText
         }
         return PreparedAction(
-            featureId = feature.id,
+            featureId = featureId,
             specVersion = specVersion,
             action = action,
             fingerprint = fingerprintOf(action, resolved),
@@ -152,9 +252,41 @@ class ActionExecutor(
             resolvedUrl = resolved.url,
             resolvedHost = resolved.host,
             fieldSnapshot = resolved.fieldSnapshot,
-            confirmationText = text
+            confirmationText = text,
+            modifiers = modifiers,
+            itemSnapshot = resolved.itemSnapshot,
+            resolvedFull = resolved
         )
     }
+
+    /** Locally written fallback confirmation text for actions
+     * whose [confirmationText] is null. Only shown when a
+     * confirmation is actually required. */
+    private fun fallbackText(action: FeatureAction, resolved: Resolved): String? =
+        when (action) {
+            is FeatureAction.NavConsole -> "Open the console?"
+            is FeatureAction.NavDeployment ->
+                "Open deployment ${action.deploymentId}?"
+            is NavDeploymentRef ->
+                "Open deployment ${resolved.deploymentId ?: ""}?"
+            is NavBack -> "Go back?"
+            is NavScreen -> "Open ${action.screenId}?"
+            is NavTabAction -> "Switch tabs?"
+            is NavLink -> "Open the linked screen?"
+            is ClipboardCopy -> "Copy to the clipboard?"
+            is ShareText -> "Share this text?"
+            is ToastShow -> "Show this message?"
+            is ScreenRefresh -> "Refresh the screen?"
+            is DialogOpen -> "Open ${action.dialogId}?"
+            is DialogClose -> "Close this dialog?"
+            is MenuOpen -> "Open ${action.menuId}?"
+            is MonitorToggle ->
+                if (action.arm) "Turn monitor ${action.monitorId} on?"
+                else "Turn monitor ${action.monitorId} off?"
+            is ListMove -> "Move this item?"
+            is FormSubmit -> fallbackText(action.action, resolved.inner ?: Resolved())
+            else -> null
+        }
 
     /**
      * Execute a prepared action after revalidating it against the
@@ -165,6 +297,11 @@ class ActionExecutor(
      * fingerprint, resolved against the prepared field snapshot,
      * matches. On any mismatch the outcome is Failed with a
      * revoked message and nothing runs.
+     *
+     * An action carrying the queueWhenOnline modifier, prepared
+     * while the device is offline, is queued instead of run; the
+     * queue drains on reconnect through [drainQueue], which
+     * revalidates each entry again before executing it.
      */
     fun executePrepared(
         prepared: PreparedAction,
@@ -175,77 +312,350 @@ class ActionExecutor(
         if (!isStillAuthorized(prepared, current)) {
             return Outcome.Failed(REVOKED_MESSAGE)
         }
+        if (prepared.modifiers.queueWhenOnline && !online()) {
+            val queue = offlineQueue
+            if (queue != null) {
+                queue.enqueue(
+                    QueueEntry(
+                        id = UUID.randomUUID().toString(),
+                        featureId = prepared.featureId,
+                        fingerprint = prepared.fingerprint,
+                        fieldSnapshot = prepared.fieldSnapshot,
+                        itemSnapshot = prepared.itemSnapshot,
+                        queuedAt = System.currentTimeMillis()
+                    )
+                )
+                log.started(prepared.featureId, "offline.queue", emptyMap())
+                log.completed(prepared.featureId, "offline.queue", "queued")
+                return Outcome.Message(
+                    "Queued: it will run when the connection returns"
+                )
+            }
+        }
         synchronized(inFlight) {
             if (!inFlight.add(prepared.featureId)) return Outcome.Busy
         }
         try {
-            return runPrepared(prepared)
+            return runResolved(prepared.featureId, prepared.action, prepared.resolvedFull)
         } finally {
             synchronized(inFlight) { inFlight.remove(prepared.featureId) }
         }
+    }
+
+    /**
+     * Run every queued action the current spec still authorizes,
+     * in queue order, and drop the rest. Called by the service
+     * when connectivity returns. Returns how many entries ran to
+     * a non-Busy outcome. A queued action whose fingerprint no
+     * longer resolves in the active spec is dropped as revoked:
+     * it is never retried and never run on stale authority.
+     */
+    fun drainQueue(currentSpecProvider: () -> ValidatedSpec?): Int {
+        val queue = offlineQueue ?: return 0
+        val current = currentSpecProvider() ?: return 0
+        var ran = 0
+        for (entry in queue.entries()) {
+            var executed = false
+            val ownerNodes = ownerNodesFor(entry.featureId, current)
+            if (ownerNodes != null) {
+                val candidates = authorizedCandidates(entry.featureId, current)
+                for ((candidate, mods) in candidates) {
+                    val resolved = resolve(
+                        candidate, entry.fieldSnapshot, entry.itemSnapshot
+                    ) ?: continue
+                    if (fingerprintOf(candidate, resolved) != entry.fingerprint) {
+                        continue
+                    }
+                    val prepared = prepareCore(
+                        featureId = entry.featureId,
+                        specVersion = current.specVersion,
+                        action = candidate,
+                        modifiers = mods.copy(queueWhenOnline = false),
+                        fieldValues = entry.fieldSnapshot,
+                        itemValues = entry.itemSnapshot,
+                        ownerNodes = ownerNodes
+                    ) ?: continue
+                    val outcome = executePrepared(prepared, currentSpecProvider)
+                    executed = outcome !is Outcome.Busy
+                    break
+                }
+            }
+            if (!executed) {
+                log.started(entry.featureId, "offline.queue", emptyMap())
+                log.failed(entry.featureId, "offline.queue", "revoked")
+            }
+            queue.remove(entry.id)
+            if (executed) ran++
+        }
+        return ran
+    }
+
+    /** The node list that owns actions prepared under [ownerId]:
+     * a feature, a "screen:<id>" shell screen or a "dialog:<id>"
+     * dialog definition. Null when the owner is gone or disabled. */
+    private fun ownerNodesFor(
+        ownerId: String,
+        current: ValidatedSpec
+    ): List<FeatureNode>? = when {
+        ownerId.startsWith("screen:") -> {
+            val screenId = ownerId.removePrefix("screen:")
+            if (screenId in current.disabledIds) {
+                null
+            } else {
+                current.activeShell.screens[screenId]?.nodes
+            }
+        }
+        ownerId.startsWith("dialog:") -> {
+            current.gen2?.dialogs?.get(ownerId.removePrefix("dialog:"))?.nodes
+        }
+        else -> {
+            val feature = current.features.firstOrNull { it.id == ownerId }
+            if (feature == null || !feature.visible) null else feature.nodes
+        }
+    }
+
+    /** Every action occurrence that could authorize a prepared
+     * action for [ownerId] in [current]: the owner's own actions,
+     * plus every dialog's and menu's actions, because a dialog or
+     * menu opened from this owner executes its own actions under
+     * the owner's id. */
+    private fun authorizedCandidates(
+        ownerId: String,
+        current: ValidatedSpec
+    ): List<Pair<FeatureAction, ActionModifiers>> {
+        val ownerNodes = ownerNodesFor(ownerId, current) ?: return emptyList()
+        val all = mutableListOf<Pair<FeatureAction, ActionModifiers>>()
+        all += ActionWalk.actionsIn(ownerNodes)
+        current.gen2?.dialogs?.values?.forEach {
+            all += ActionWalk.actionsIn(it.nodes)
+        }
+        current.gen2?.menus?.values?.forEach { def ->
+            def.items.forEach { all += it.action to it.modifiers }
+        }
+        return all
     }
 
     private fun isStillAuthorized(
         prepared: PreparedAction,
         current: ValidatedSpec
     ): Boolean {
-        val ownerId = prepared.featureId
-        val candidates: List<FeatureAction> = if (ownerId.startsWith("screen:")) {
-            val screenId = ownerId.removePrefix("screen:")
-            if (screenId in current.disabledIds) return false
-            val screen = current.activeShell.screens[screenId] ?: return false
-            screen.nodes.filterIsInstance<FeatureNode.Button>().map { it.action }
-        } else {
-            val feature = current.features.firstOrNull { it.id == ownerId }
-                ?: return false
-            if (!feature.visible) return false
-            feature.nodes.filterIsInstance<FeatureNode.Button>().map { it.action }
-        }
-        return candidates.any { candidate ->
-            val resolved = resolve(candidate, prepared.fieldSnapshot)
+        val candidates = authorizedCandidates(prepared.featureId, current)
+        if (candidates.isEmpty()) return false
+        return candidates.any { (candidate, _) ->
+            val resolved = resolve(
+                candidate, prepared.fieldSnapshot, prepared.itemSnapshot
+            )
             resolved != null &&
                 fingerprintOf(candidate, resolved) == prepared.fingerprint
         }
     }
 
     /** The resolved form of one action against one field map. */
-    private data class Resolved(
+    data class Resolved(
         val params: Map<String, String> = emptyMap(),
         val url: String? = null,
         val host: String? = null,
-        val fieldSnapshot: Map<String, String> = emptyMap()
+        val fieldSnapshot: Map<String, String> = emptyMap(),
+        val itemSnapshot: Map<String, String> = emptyMap(),
+        /** The resolved target deployment id, for actions whose
+         * target comes from an [IdRef]. */
+        val deploymentId: String? = null,
+        /** The resolved display text, for value-carrying actions. */
+        val value: String? = null,
+        /** FormSubmit: the wrapped action's resolution. */
+        val inner: Resolved? = null,
+        val innerFingerprint: String? = null,
+        /** ActionChain: the steps' resolutions and fingerprints. */
+        val steps: List<Resolved> = emptyList(),
+        val stepFingerprints: List<String> = emptyList()
     )
+
+    private fun resolveIdRef(
+        idRef: IdRef,
+        fieldValues: Map<String, String>,
+        itemValues: Map<String, String>,
+        usedFields: MutableMap<String, String>,
+        usedItems: MutableMap<String, String>
+    ): String? {
+        val id = when (idRef) {
+            is IdRef.Fixed -> idRef.id
+            is IdRef.FromField -> {
+                val v = fieldValues[idRef.fieldId] ?: return null
+                usedFields[idRef.fieldId] = v
+                v
+            }
+            is IdRef.FromItem -> {
+                val v = itemValues[idRef.path] ?: return null
+                usedItems[idRef.path] = v
+                v
+            }
+        }
+        return if (FeatureGrammar.GENERAL_ID.matches(id)) id else null
+    }
+
+    private fun resolveParams(
+        params: Map<String, ParamValue>,
+        fieldValues: Map<String, String>,
+        itemValues: Map<String, String>,
+        usedFields: MutableMap<String, String>,
+        usedItems: MutableMap<String, String>
+    ): Map<String, String>? {
+        val out = mutableMapOf<String, String>()
+        for ((name, pv) in params) {
+            when (pv) {
+                is ParamValue.Literal -> out[name] = pv.value
+                is ParamValue.FromField -> {
+                    val v = fieldValues[pv.fieldId] ?: return null
+                    out[name] = v
+                    usedFields[pv.fieldId] = v
+                }
+                is ParamValue.FromItem -> {
+                    val v = itemValues[pv.path] ?: return null
+                    out[name] = v
+                    usedItems[pv.path] = v
+                }
+            }
+        }
+        return out
+    }
 
     private fun resolve(
         action: FeatureAction,
-        fieldValues: Map<String, String>
-    ): Resolved? = when (action) {
-        is FeatureAction.CapabilityInvoke -> {
-            val params = mutableMapOf<String, String>()
-            val used = mutableMapOf<String, String>()
-            for ((name, pv) in action.params) {
-                when (pv) {
-                    is ParamValue.Literal -> params[name] = pv.value
-                    is ParamValue.FromField -> {
-                        val v = fieldValues[pv.fieldId] ?: return null
-                        params[name] = v
-                        used[pv.fieldId] = v
+        fieldValues: Map<String, String>,
+        itemValues: Map<String, String>
+    ): Resolved? {
+        val usedFields = mutableMapOf<String, String>()
+        val usedItems = mutableMapOf<String, String>()
+        fun base(
+            params: Map<String, String> = emptyMap(),
+            url: String? = null,
+            host: String? = null,
+            deploymentId: String? = null,
+            value: String? = null,
+            inner: Resolved? = null,
+            innerFingerprint: String? = null,
+            steps: List<Resolved> = emptyList(),
+            stepFingerprints: List<String> = emptyList()
+        ) = Resolved(
+            params = params,
+            url = url,
+            host = host,
+            fieldSnapshot = usedFields.toMap(),
+            itemSnapshot = usedItems.toMap(),
+            deploymentId = deploymentId,
+            value = value,
+            inner = inner,
+            innerFingerprint = innerFingerprint,
+            steps = steps,
+            stepFingerprints = stepFingerprints
+        )
+        return when (action) {
+            is FeatureAction.CapabilityInvoke -> {
+                val params = resolveParams(
+                    action.params, fieldValues, itemValues, usedFields, usedItems
+                ) ?: return null
+                base(params = params)
+            }
+            is FeatureAction.UrlOpen -> {
+                val effective = fieldValues +
+                    itemValues.mapKeys { "item.${it.key}" }
+                val r = UrlTemplate.resolve(action.template, effective)
+                    ?: return null
+                for (ph in UrlTemplate.placeholders(action.template)) {
+                    if (ph.startsWith("item.")) {
+                        val path = ph.removePrefix("item.")
+                        itemValues[path]?.let { usedItems[path] = it }
+                    } else {
+                        fieldValues[ph]?.let { usedFields[ph] = it }
                     }
                 }
+                base(url = r.url, host = r.host)
             }
-            Resolved(params = params, fieldSnapshot = used)
+            is FeatureAction.Deployment -> base(deploymentId = action.deploymentId)
+            is DeploymentRefAction -> {
+                val id = resolveIdRef(
+                    action.id, fieldValues, itemValues, usedFields, usedItems
+                ) ?: return null
+                base(deploymentId = id)
+            }
+            is DeploymentCreate -> {
+                val params = resolveParams(
+                    action.params, fieldValues, itemValues, usedFields, usedItems
+                ) ?: return null
+                base(params = params)
+            }
+            is FeatureAction.NavDeployment -> base(deploymentId = action.deploymentId)
+            is NavDeploymentRef -> {
+                val id = resolveIdRef(
+                    action.id, fieldValues, itemValues, usedFields, usedItems
+                ) ?: return null
+                base(deploymentId = id)
+            }
+            is ClipboardCopy, is ShareText, is ToastShow -> {
+                val value = when (action) {
+                    is ClipboardCopy -> action.value
+                    is ShareText -> action.value
+                    else -> (action as ToastShow).text
+                }
+                val scope = EvalScope(
+                    fields = fieldValues,
+                    item = itemValues.mapValues { it.value as Any? }
+                )
+                base(value = ValueResolve.resolveText(value, scope, dataEnv))
+            }
+            is ListMove -> {
+                val itemId = itemValues["id"] ?: return null
+                usedItems["id"] = itemId
+                base(params = mapOf("itemId" to itemId))
+            }
+            is FormSubmit -> {
+                val innerResolved = resolve(action.action, fieldValues, itemValues)
+                    ?: return null
+                // The inner resolution already recorded its used
+                // fields and items into its own snapshot; the
+                // wrapper's snapshot is the full field map, because
+                // the form gate reads every form field.
+                val innerFingerprint = fingerprintOf(action.action, innerResolved)
+                Resolved(
+                    params = innerResolved.params,
+                    url = innerResolved.url,
+                    host = innerResolved.host,
+                    // The wrapper's snapshot is the full field map:
+                    // the form gate reads every form field, so a
+                    // candidate in a newer spec must be resolved
+                    // against all of them to compare fingerprints.
+                    fieldSnapshot = fieldValues,
+                    itemSnapshot = innerResolved.itemSnapshot,
+                    deploymentId = innerResolved.deploymentId,
+                    value = innerResolved.value,
+                    inner = innerResolved,
+                    innerFingerprint = innerFingerprint
+                )
+            }
+            is ActionChain -> {
+                val stepResolved = mutableListOf<Resolved>()
+                val stepFingerprints = mutableListOf<String>()
+                for (step in action.steps) {
+                    val r = resolve(step.action, fieldValues, itemValues)
+                        ?: return null
+                    stepResolved.add(r)
+                    stepFingerprints.add(fingerprintOf(step.action, r))
+                    usedFields.putAll(r.fieldSnapshot)
+                    usedItems.putAll(r.itemSnapshot)
+                }
+                base(steps = stepResolved, stepFingerprints = stepFingerprints)
+            }
+            is FeatureAction.NavConsole, is NavBack, is ScreenRefresh,
+            is DialogClose -> base()
+            is NavScreen, is NavTabAction, is NavLink,
+            is DialogOpen, is MenuOpen, is MonitorToggle -> base()
         }
-        is FeatureAction.UrlOpen -> {
-            val r = UrlTemplate.resolve(action.template, fieldValues)
-                ?: return null
-            val used = UrlTemplate.placeholders(action.template)
-                .mapNotNull { ph -> fieldValues[ph]?.let { ph to it } }
-                .toMap()
-            Resolved(url = r.url, host = r.host, fieldSnapshot = used)
-        }
-        is FeatureAction.Deployment -> Resolved()
-        is FeatureAction.NavConsole -> Resolved()
-        is FeatureAction.NavDeployment -> Resolved()
+    }
+
+    private fun destString(dest: TabDest): String = when (dest) {
+        is TabDest.Native -> dest.name
+        is TabDest.Feature -> "feature:${dest.id}"
+        is TabDest.Screen -> "screen:${dest.id}"
     }
 
     private fun fingerprintOf(action: FeatureAction, resolved: Resolved): String {
@@ -259,11 +669,53 @@ class ActionExecutor(
             }
             is FeatureAction.Deployment ->
                 canonical.append(action.type).append('|').append(action.deploymentId)
+            is DeploymentRefAction ->
+                canonical.append("ref|").append(action.type).append('|')
+                    .append(resolved.deploymentId ?: "").append('|')
+                    .append(action.windowDays)
+            is DeploymentCreate -> {
+                canonical.append("deployment.createFromTemplate|")
+                    .append(action.templateId)
+                for ((name, value) in resolved.params.toSortedMap()) {
+                    canonical.append('|').append(name).append('=').append(value)
+                }
+            }
             is FeatureAction.UrlOpen ->
                 canonical.append("url.open|").append(resolved.url ?: "")
             is FeatureAction.NavConsole -> canonical.append("nav.console")
             is FeatureAction.NavDeployment ->
                 canonical.append("nav.deployment|").append(action.deploymentId)
+            is NavDeploymentRef ->
+                canonical.append("nav.deployment|")
+                    .append(resolved.deploymentId ?: "")
+            is NavBack -> canonical.append("nav.back")
+            is NavScreen -> canonical.append("nav.screen|").append(action.screenId)
+            is NavTabAction ->
+                canonical.append("nav.tab|").append(destString(action.dest))
+            is NavLink -> canonical.append("nav.link|").append(action.linkId)
+            is ClipboardCopy ->
+                canonical.append("clipboard.copy|").append(resolved.value ?: "")
+            is ShareText ->
+                canonical.append("share.text|").append(resolved.value ?: "")
+            is ToastShow ->
+                canonical.append("toast.show|").append(resolved.value ?: "")
+            is ScreenRefresh -> canonical.append("screen.refresh")
+            is FormSubmit ->
+                canonical.append("form.submit|").append(action.formId).append('|')
+                    .append(resolved.innerFingerprint ?: "")
+            is ActionChain ->
+                canonical.append("action.chain|")
+                    .append(resolved.stepFingerprints.joinToString(","))
+            is DialogOpen -> canonical.append("dialog.open|").append(action.dialogId)
+            is DialogClose -> canonical.append("dialog.close")
+            is MenuOpen -> canonical.append("menu.open|").append(action.menuId)
+            is MonitorToggle ->
+                canonical.append(if (action.arm) "monitor.arm|" else "monitor.disarm|")
+                    .append(action.monitorId)
+            is ListMove ->
+                canonical.append("list.move|").append(action.listKey).append('|')
+                    .append(action.direction).append('|')
+                    .append(resolved.params["itemId"] ?: "")
         }
         return ActionLog.sha256Hex(canonical.toString())
     }
@@ -279,21 +731,36 @@ class ActionExecutor(
     fun confirmationText(
         action: FeatureAction,
         fieldValues: Map<String, String>
+    ): String? = confirmationText(action, fieldValues, emptyMap())
+
+    private fun confirmationText(
+        action: FeatureAction,
+        fieldValues: Map<String, String>,
+        itemValues: Map<String, String>
     ): String? = when (action) {
-        is FeatureAction.Deployment -> when (action.type) {
-            "deployment.start" -> "Start deployment ${action.deploymentId}?"
-            "deployment.stop" -> "Stop deployment ${action.deploymentId}?"
-            "deployment.restart" -> "Restart deployment ${action.deploymentId}?"
-            "deployment.snapshot" -> "Snapshot deployment ${action.deploymentId}?"
-            else -> null
+        is FeatureAction.Deployment -> deploymentText(action.type, action.deploymentId)
+        is DeploymentRefAction -> {
+            val usedFields = mutableMapOf<String, String>()
+            val usedItems = mutableMapOf<String, String>()
+            val id = resolveIdRef(action.id, fieldValues, itemValues, usedFields, usedItems)
+            if (id == null) {
+                null
+            } else if (action.type == "deployment.delete") {
+                "Delete deployment $id? It stays restorable from " +
+                    "Settings for ${action.windowDays} days."
+            } else {
+                deploymentText(action.type, id)
+            }
         }
+        is DeploymentCreate -> "Create a deployment from the ${action.templateId} template?"
         is FeatureAction.UrlOpen -> {
-            val resolved = UrlTemplate.resolve(action.template, fieldValues)
+            val effective = fieldValues + itemValues.mapKeys { "item.${it.key}" }
+            val resolved = UrlTemplate.resolve(action.template, effective)
             if (resolved == null) null
             else "Open ${resolved.url} in your browser? Host: ${resolved.host}"
         }
         is FeatureAction.CapabilityInvoke -> {
-            val resolved = resolve(action, fieldValues)
+            val resolved = resolve(action, fieldValues, itemValues)
             if (resolved == null) null
             else {
                 val desc = registry.description(action.capabilityId)
@@ -303,8 +770,26 @@ class ActionExecutor(
                     .joinToString(", ") { "${it.key}: ${it.value}" } + ")"
             }
         }
+        is FormSubmit -> confirmationText(action.action, fieldValues, itemValues)
+        is ActionChain -> {
+            val first = action.steps.firstOrNull()?.let {
+                confirmationText(it.action, fieldValues, itemValues)
+            }
+            if (first == null) null
+            else if (action.steps.size == 1) first
+            else "$first (step 1 of ${action.steps.size})"
+        }
         else -> null
     }
+
+    private fun deploymentText(type: String, deploymentId: String): String? =
+        when (type) {
+            "deployment.start" -> "Start deployment $deploymentId?"
+            "deployment.stop" -> "Stop deployment $deploymentId?"
+            "deployment.restart" -> "Restart deployment $deploymentId?"
+            "deployment.snapshot" -> "Snapshot deployment $deploymentId?"
+            else -> null
+        }
 
     /**
      * The locally written description of what a capability.invoke
@@ -343,60 +828,153 @@ class ActionExecutor(
 
     /** Execute a prepared action from its resolved snapshot only.
      * Live field state is never consulted here. */
-    private fun runPrepared(prepared: PreparedAction): Outcome =
-        when (val action = prepared.action) {
-            is FeatureAction.CapabilityInvoke -> {
-                log.started(
-                    prepared.featureId, "capability.invoke", prepared.resolvedParams
-                )
-                when (val r = registry.invoke(
-                    action.capabilityId, prepared.resolvedParams
-                )) {
-                    is CapabilityResult.Value -> {
-                        log.completed(prepared.featureId, "capability.invoke")
-                        if (r.sensitive) Outcome.Sensitive(r.text)
-                        else Outcome.Message(r.text)
-                    }
-                    is CapabilityResult.Unavailable -> {
-                        log.completed(
-                            prepared.featureId, "capability.invoke", "unavailable"
-                        )
-                        Outcome.Message(r.reason)
-                    }
-                    is CapabilityResult.Failure -> {
-                        log.failed(prepared.featureId, "capability.invoke", r.reason)
-                        Outcome.Failed(r.reason)
-                    }
+    private fun runResolved(
+        featureId: String,
+        action: FeatureAction,
+        resolved: Resolved
+    ): Outcome = when (action) {
+        is FeatureAction.CapabilityInvoke -> {
+            log.started(featureId, "capability.invoke", resolved.params)
+            when (val r = registry.invoke(action.capabilityId, resolved.params)) {
+                is CapabilityResult.Value -> {
+                    log.completed(featureId, "capability.invoke")
+                    if (r.sensitive) Outcome.Sensitive(r.text)
+                    else Outcome.Message(r.text)
                 }
-            }
-            is FeatureAction.Deployment -> runDeployment(prepared.featureId, action)
-            is FeatureAction.NavConsole -> {
-                log.started(prepared.featureId, "nav.console", emptyMap())
-                log.completed(prepared.featureId, "nav.console")
-                Outcome.Navigate(NavTarget.Console)
-            }
-            is FeatureAction.NavDeployment -> {
-                log.started(
-                    prepared.featureId, "nav.deployment",
-                    mapOf("deploymentId" to action.deploymentId)
-                )
-                log.completed(prepared.featureId, "nav.deployment")
-                Outcome.Navigate(NavTarget.DeploymentDetail(action.deploymentId))
-            }
-            is FeatureAction.UrlOpen -> {
-                log.started(prepared.featureId, "url.open", emptyMap())
-                val url = prepared.resolvedUrl
-                val host = prepared.resolvedHost
-                if (url == null || host == null) {
-                    val reason = "url could not be resolved safely"
-                    log.failed(prepared.featureId, "url.open", reason)
-                    Outcome.Failed(reason)
-                } else {
-                    log.completed(prepared.featureId, "url.open")
-                    Outcome.OpenUrl(url, host)
+                is CapabilityResult.Unavailable -> {
+                    log.completed(featureId, "capability.invoke", "unavailable")
+                    Outcome.Message(r.reason)
+                }
+                is CapabilityResult.Failure -> {
+                    log.failed(featureId, "capability.invoke", r.reason)
+                    Outcome.Failed(r.reason)
                 }
             }
         }
+        is FeatureAction.Deployment ->
+            runDeployment(featureId, action.type, action.deploymentId, 7)
+        is DeploymentRefAction -> {
+            val id = resolved.deploymentId
+            if (id == null) {
+                Outcome.Failed("deployment could not be resolved")
+            } else {
+                runDeployment(featureId, action.type, id, action.windowDays)
+            }
+        }
+        is DeploymentCreate -> {
+            log.started(
+                featureId, "deployment.createFromTemplate",
+                mapOf("template" to action.templateId) + resolved.params
+            )
+            try {
+                val message = deployments.createFromTemplate(
+                    action.templateId, resolved.params
+                )
+                log.completed(featureId, "deployment.createFromTemplate")
+                Outcome.Message(message)
+            } catch (e: Exception) {
+                val reason = e.message ?: "template creation failed"
+                log.failed(featureId, "deployment.createFromTemplate", reason)
+                Outcome.Failed(reason)
+            }
+        }
+        is FeatureAction.NavConsole -> {
+            log.started(featureId, "nav.console", emptyMap())
+            log.completed(featureId, "nav.console")
+            Outcome.Navigate(NavTarget.Console)
+        }
+        is FeatureAction.NavDeployment -> {
+            log.started(
+                featureId, "nav.deployment",
+                mapOf("deploymentId" to action.deploymentId)
+            )
+            log.completed(featureId, "nav.deployment")
+            Outcome.Navigate(NavTarget.DeploymentDetail(action.deploymentId))
+        }
+        is NavDeploymentRef -> {
+            val id = resolved.deploymentId
+            if (id == null) {
+                Outcome.Failed("deployment could not be resolved")
+            } else {
+                log.started(featureId, "nav.deployment", mapOf("deploymentId" to id))
+                log.completed(featureId, "nav.deployment")
+                Outcome.Navigate(NavTarget.DeploymentDetail(id))
+            }
+        }
+        is NavScreen -> Outcome.Navigate(NavTarget.Screen(action.screenId))
+        is NavTabAction -> Outcome.Navigate(NavTarget.Tab(action.dest))
+        is NavLink -> Outcome.Navigate(NavTarget.Link(action.linkId))
+        is NavBack -> Outcome.Navigate(NavTarget.Back)
+        is FeatureAction.UrlOpen -> {
+            log.started(featureId, "url.open", emptyMap())
+            val url = resolved.url
+            val host = resolved.host
+            if (url == null || host == null) {
+                val reason = "url could not be resolved safely"
+                log.failed(featureId, "url.open", reason)
+                Outcome.Failed(reason)
+            } else {
+                log.completed(featureId, "url.open")
+                Outcome.OpenUrl(url, host)
+            }
+        }
+        is ClipboardCopy -> Outcome.CopyText(resolved.value ?: "")
+        is ShareText -> Outcome.ShareText(resolved.value ?: "")
+        is ToastShow -> Outcome.Message(resolved.value ?: "")
+        is ScreenRefresh -> Outcome.Refresh
+        is DialogOpen -> Outcome.OpenDialog(action.dialogId)
+        is DialogClose -> Outcome.CloseDialog
+        is MenuOpen -> Outcome.OpenMenu(action.menuId)
+        is MonitorToggle -> {
+            val type = if (action.arm) "monitor.arm" else "monitor.disarm"
+            log.started(featureId, type, mapOf("monitor" to action.monitorId))
+            try {
+                val message = monitorToggle(action.monitorId, action.arm)
+                log.completed(featureId, type)
+                Outcome.Message(message)
+            } catch (e: Exception) {
+                val reason = e.message ?: "monitor control failed"
+                log.failed(featureId, type, reason)
+                Outcome.Failed(reason)
+            }
+        }
+        is ListMove -> {
+            val itemId = resolved.params["itemId"]
+            if (itemId == null) {
+                Outcome.Failed("the item is gone")
+            } else {
+                Outcome.MoveInList(action.listKey, itemId, action.direction)
+            }
+        }
+        is FormSubmit -> {
+            val inner = resolved.inner
+            if (inner == null) {
+                Outcome.Failed("the form action could not be resolved")
+            } else {
+                runResolved(featureId, action.action, inner)
+            }
+        }
+        is ActionChain -> {
+            // Steps run in order; a failure or a sensitive result
+            // stops the chain and becomes its outcome.
+            var last: Outcome = Outcome.Message("Done")
+            var stop: Outcome? = null
+            for ((index, step) in action.steps.withIndex()) {
+                if (stop != null) break
+                val stepResolved = resolved.steps.getOrNull(index)
+                if (stepResolved == null) {
+                    stop = Outcome.Failed("a step could not be resolved")
+                    break
+                }
+                val outcome = runResolved(featureId, step.action, stepResolved)
+                last = outcome
+                if (outcome is Outcome.Failed || outcome is Outcome.Sensitive) {
+                    stop = outcome
+                }
+            }
+            stop ?: last
+        }
+    }
 
     private fun run(
         feature: ValidatedFeature,
@@ -404,7 +982,8 @@ class ActionExecutor(
         fieldValues: Map<String, String>
     ): Outcome = when (action) {
         is FeatureAction.CapabilityInvoke -> runCapability(feature, action, fieldValues)
-        is FeatureAction.Deployment -> runDeployment(feature.id, action)
+        is FeatureAction.Deployment ->
+            runDeployment(feature.id, action.type, action.deploymentId, 7)
         is FeatureAction.NavConsole -> {
             log.started(feature.id, "nav.console", emptyMap())
             log.completed(feature.id, "nav.console")
@@ -419,6 +998,14 @@ class ActionExecutor(
             Outcome.Navigate(NavTarget.DeploymentDetail(action.deploymentId))
         }
         is FeatureAction.UrlOpen -> runUrlOpen(feature, action, fieldValues)
+        else -> {
+            val resolved = resolve(action, fieldValues, emptyMap())
+            if (resolved == null) {
+                Outcome.Failed("action could not be resolved")
+            } else {
+                runResolved(feature.id, action, resolved)
+            }
+        }
     }
 
     private fun runCapability(
@@ -426,19 +1013,10 @@ class ActionExecutor(
         action: FeatureAction.CapabilityInvoke,
         fieldValues: Map<String, String>
     ): Outcome {
-        val resolved = mutableMapOf<String, String>()
-        for ((name, pv) in action.params) {
-            when (pv) {
-                is ParamValue.Literal -> resolved[name] = pv.value
-                is ParamValue.FromField -> {
-                    val v = fieldValues[pv.fieldId]
-                        ?: return Outcome.Failed("field ${pv.fieldId} has no value")
-                    resolved[name] = v
-                }
-            }
-        }
-        log.started(feature.id, "capability.invoke", resolved)
-        return when (val r = registry.invoke(action.capabilityId, resolved)) {
+        val resolved = resolve(action, fieldValues, emptyMap())
+            ?: return Outcome.Failed("action could not be resolved")
+        log.started(feature.id, "capability.invoke", resolved.params)
+        return when (val r = registry.invoke(action.capabilityId, resolved.params)) {
             is CapabilityResult.Value -> {
                 // The result itself is never logged, hashed or not.
                 log.completed(feature.id, "capability.invoke")
@@ -457,33 +1035,34 @@ class ActionExecutor(
 
     private fun runDeployment(
         featureId: String,
-        action: FeatureAction.Deployment
+        type: String,
+        deploymentId: String,
+        windowDays: Int
     ): Outcome {
-        log.started(
-            featureId, action.type, mapOf("deploymentId" to action.deploymentId)
-        )
-        if (!deployments.exists(action.deploymentId)) {
-            val reason = "deployment not found: ${action.deploymentId}"
-            log.failed(featureId, action.type, reason)
+        log.started(featureId, type, mapOf("deploymentId" to deploymentId))
+        if (!deployments.exists(deploymentId)) {
+            val reason = "deployment not found: $deploymentId"
+            log.failed(featureId, type, reason)
             return Outcome.Failed(reason)
         }
         return try {
-            val message = when (action.type) {
-                "deployment.start" -> deployments.start(action.deploymentId)
-                "deployment.stop" -> deployments.stop(action.deploymentId)
-                "deployment.restart" -> deployments.restart(action.deploymentId)
-                "deployment.snapshot" -> deployments.snapshot(action.deploymentId)
+            val message = when (type) {
+                "deployment.start" -> deployments.start(deploymentId)
+                "deployment.stop" -> deployments.stop(deploymentId)
+                "deployment.restart" -> deployments.restart(deploymentId)
+                "deployment.snapshot" -> deployments.snapshot(deploymentId)
+                "deployment.delete" -> deployments.delete(deploymentId, windowDays)
                 else -> {
-                    val reason = "unknown deployment action: ${action.type}"
-                    log.failed(featureId, action.type, reason)
+                    val reason = "unknown deployment action: $type"
+                    log.failed(featureId, type, reason)
                     return Outcome.Failed(reason)
                 }
             }
-            log.completed(featureId, action.type)
+            log.completed(featureId, type)
             Outcome.Message(message)
         } catch (e: Exception) {
             val reason = e.message ?: "deployment action failed"
-            log.failed(featureId, action.type, reason)
+            log.failed(featureId, type, reason)
             Outcome.Failed(reason)
         }
     }

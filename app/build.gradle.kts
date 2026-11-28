@@ -20,7 +20,7 @@ android {
         // app (Termux included) targets 28 for this reason.
         // compileSdk stays 34; only the target is pinned.
         targetSdk = 28
-        versionCode = 31
+        versionCode = 32
         versionName = "1.7.0"
         // Client config injected at build time from CI secrets (GitHub
         // repo secrets SUPABASE_ANON_KEY and TUNNEL_TOKEN). Local builds
@@ -113,6 +113,9 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    // QR code rendering for the grammar generation 2 qrCode node
+    // (encoding only; no camera or scanning anywhere in the app).
+    implementation("com.google.zxing:core:3.5.3")
 
     // HTTP for the Supabase and Firebase legs and rootfs download.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

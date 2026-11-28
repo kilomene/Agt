@@ -79,10 +79,12 @@ class FeatureValidator(
         val specFormat = body.long("specFormat")
             ?: return Outcome.Rejected("missing or non-integer specFormat")
         if (specFormat != FeatureGrammar.SPEC_FORMAT.toLong() &&
-            specFormat != FeatureGrammar.SPEC_FORMAT_SHELL.toLong()
+            specFormat != FeatureGrammar.SPEC_FORMAT_SHELL.toLong() &&
+            specFormat != FeatureGrammar.SPEC_FORMAT_GEN2.toLong()
         ) {
             return Outcome.Rejected("unsupported specFormat: $specFormat")
         }
+        val gen2Mode = specFormat == FeatureGrammar.SPEC_FORMAT_GEN2.toLong()
         val specVersion = body.long("specVersion")
             ?: return Outcome.Rejected("missing or non-integer specVersion")
         if (specVersion < 1) return Outcome.Rejected("specVersion below 1")
@@ -135,22 +137,46 @@ class FeatureValidator(
         val rejections = mutableListOf<FeatureRejection>()
         val notes = mutableListOf<String>()
         val seenIds = mutableSetOf<String>()
+        // Generation 2: the raw component table comes first,
+        // because features and screens expand their use nodes
+        // against it during parsing.
+        val components = if (gen2Mode) {
+            gen2Parser.rawComponents(body, notes)
+        } else {
+            emptyMap()
+        }
         featuresEl.asJsonArray.forEachIndexed { index, el ->
             val ref = el.asObjectOrNull()?.string("id") ?: "features[$index]"
             try {
-                val f = validateFeature(el, ref, seenIds, disabledIds, notes)
+                val f = if (gen2Mode) {
+                    gen2Parser.parseFeature(
+                        el, ref, seenIds, disabledIds, notes, components
+                    )
+                } else {
+                    validateFeature(el, ref, seenIds, disabledIds, notes)
+                }
                 seenIds.add(f.id)
                 features.add(f)
             } catch (t: Tier1) {
                 rejections.add(FeatureRejection(ref, t.reason))
+            } catch (t: Gen2Reject) {
+                rejections.add(FeatureRejection(ref, t.message ?: "rejected"))
             }
         }
-        // ---- The shell section (specFormat 2 only) ----
+        // ---- The shell section (specFormat 2 and 3) ----
         // Shell problems degrade the shell, never the document: the
         // worst outcome is the built-in default shell, which is the
         // app exactly as compiled. Nothing in this section throws.
-        val shell = if (specFormat == FeatureGrammar.SPEC_FORMAT_SHELL.toLong()) {
-            validateShell(body, features, notes)
+        val shell = if (specFormat == FeatureGrammar.SPEC_FORMAT_SHELL.toLong() ||
+            gen2Mode
+        ) {
+            validateShell(body, features, notes, gen2Mode, components)
+        } else {
+            null
+        }
+        // ---- Generation 2 top-level sections ----
+        val gen2 = if (gen2Mode) {
+            gen2Parser.parseTopLevel(body, notes, components)
         } else {
             null
         }
@@ -166,8 +192,23 @@ class FeatureValidator(
                 features = features,
                 rejectedFeatures = rejections,
                 nodeNotes = notes,
-                shell = shell
+                shell = shell,
+                gen2 = gen2
             )
+        )
+    }
+
+    /** The generation 2 parser, built from the same inputs this
+     * validator was constructed with. Used only for specFormat 3
+     * documents; formats 1 and 2 never touch it. */
+    private val gen2Parser: Gen2Parse by lazy {
+        Gen2Parse(
+            capabilities = capabilities,
+            iconNames = iconNames,
+            defaultIcon = defaultIcon,
+            appVersionCode = appVersionCode,
+            deploymentExists = deploymentExists,
+            addonExists = addonExists
         )
     }
 
@@ -182,7 +223,9 @@ class FeatureValidator(
     private fun validateShell(
         body: JsonObject,
         features: List<ValidatedFeature>,
-        notes: MutableList<String>
+        notes: MutableList<String>,
+        gen2: Boolean = false,
+        components: Map<String, JsonArray> = emptyMap()
     ): ValidatedShell? {
         val shellEl = body.get("shell") ?: return null
         val shellObj = shellEl.asObjectOrNull()
@@ -202,7 +245,15 @@ class FeatureValidator(
                 screensEl.asJsonArray.forEachIndexed { index, el ->
                     val ref = el.asObjectOrNull()?.string("id") ?: "screens[$index]"
                     try {
-                        val s = validateScreen(el, ref, notes)
+                        val s = if (gen2) {
+                            try {
+                                gen2Parser.parseScreen(el, ref, notes, components)
+                            } catch (t: Gen2Reject) {
+                                throw Tier1(t.message ?: "rejected")
+                            }
+                        } else {
+                            validateScreen(el, ref, notes)
+                        }
                         if (s.id in screenIds) {
                             notes.add("shell: duplicate screen id ${s.id}, dropped")
                         } else {

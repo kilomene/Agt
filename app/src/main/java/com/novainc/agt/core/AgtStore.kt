@@ -45,7 +45,21 @@ data class Deployment(
     // supervisor at start. Null on rows written before the vault
     // existed; every read goes through
     // DeploymentEngine.storedSecrets.
-    val secrets: List<String>? = emptyList()
+    val secrets: List<String>? = emptyList(),
+    // Grammar generation 2 soft delete: the epoch millis at which
+    // this deployment was soft-deleted, or null when it is live.
+    // A soft-deleted deployment is stopped, hidden from every
+    // list and excluded from sync and restore; it is purged for
+    // real (the pre-gen2 delete path) when its restore window
+    // expires or the owner purges it from Settings. Null on rows
+    // written before soft delete existed, which reads correctly
+    // through Gson because the field is nullable.
+    val deletedAt: Long? = null,
+    // The restore window in days chosen when this deployment was
+    // soft-deleted (1 to 30, grammar generation 2). Nullable for
+    // the same Gson reason as deletedAt; null reads as the
+    // default window of 7 days.
+    val deletedWindowDays: Int? = null
 )
 
 data class ProcessRecord(

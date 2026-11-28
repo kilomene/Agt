@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,7 +81,10 @@ fun FeatureScreen(
     featureId: String,
     onBack: () -> Unit,
     onOpenConsole: () -> Unit,
-    onOpenDeployment: (String) -> Unit
+    onOpenDeployment: (String) -> Unit,
+    onOpenScreen: (String) -> Unit = {},
+    onOpenTab: (com.novainc.agt.features.TabDest) -> Unit = {},
+    onOpenLink: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -98,6 +102,12 @@ fun FeatureScreen(
     }
     var running by remember { mutableStateOf(false) }
     var activeSpecVersion by remember { mutableStateOf(0L) }
+    // Generation 2 screen state: dialogs, menus, list orders and
+    // the refresh tick outcomes bump.
+    val uiState = remember { Gen2UiState() }
+    var tick by remember { mutableStateOf(0) }
+    var activeSpec by remember { mutableStateOf<com.novainc.agt.features.ValidatedSpec?>(null) }
+    val monitorBanner by runtime.featureMonitors.banner.collectAsState()
 
     // Screen state lifecycle (P1.4, P2.4): the holder keys state
     // by (feature id, spec version). A key change rebuilds fields
@@ -122,7 +132,9 @@ fun FeatureScreen(
             val spec = runtime.featureHost.current
             val f = spec?.features?.firstOrNull { it.id == featureId }
             feature = f
+            activeSpec = spec
             activeSpecVersion = spec?.specVersion ?: 0L
+            tick++
             deployments = withContext(Dispatchers.IO) {
                 runtime.store.loadDeployments().map {
                     it.copy(status = runtime.supervisor.displayStatus(it))
@@ -134,7 +146,7 @@ fun FeatureScreen(
                 sensitive = null
                 pendingConfirm = null
             } else {
-                val initials = f.nodes.filterIsInstance<FeatureNode.Field>()
+                val initials = com.novainc.agt.features.ActionWalk.fieldsIn(f.nodes)
                     .associate { it.id to (it.initial ?: "") }
                 if (holder.bind(f.id, spec?.specVersion ?: 0L, initials)) {
                     fieldValues = holder.fieldValues
@@ -163,6 +175,60 @@ fun FeatureScreen(
             is ActionExecutor.Outcome.Navigate -> when (val t = outcome.target) {
                 is NavTarget.Console -> onOpenConsole()
                 is NavTarget.DeploymentDetail -> onOpenDeployment(t.deploymentId)
+                is NavTarget.Screen -> onOpenScreen(t.screenId)
+                is NavTarget.Tab -> onOpenTab(t.dest)
+                is NavTarget.Link -> onOpenLink(t.linkId)
+                is NavTarget.Back -> onBack()
+            }
+            is ActionExecutor.Outcome.CopyText -> {
+                val cm = context.getSystemService(
+                    Context.CLIPBOARD_SERVICE
+                ) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("AGT", outcome.text))
+                message = "Copied"
+                messageIsError = false
+            }
+            is ActionExecutor.Outcome.ShareText -> {
+                try {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, outcome.text)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(
+                        Intent.createChooser(intent, "Share")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (e: Exception) {
+                    message = "Nothing could share that"
+                    messageIsError = true
+                }
+            }
+            is ActionExecutor.Outcome.Refresh -> {
+                uiState.refreshTick++
+            }
+            is ActionExecutor.Outcome.OpenDialog -> {
+                uiState.openDialogId = outcome.dialogId
+            }
+            is ActionExecutor.Outcome.CloseDialog -> {
+                uiState.openDialogId = null
+            }
+            is ActionExecutor.Outcome.OpenMenu -> {
+                uiState.openMenuId = outcome.menuId
+            }
+            is ActionExecutor.Outcome.MoveInList -> {
+                val displayIds = uiState.listDisplayIds[outcome.listKey] ?: emptyList()
+                val stored = runtime.orderStore.order(outcome.listKey)
+                val next = com.novainc.agt.features.OrderLogic.moved(
+                    stored, displayIds, outcome.itemId, outcome.direction
+                )
+                if (next != stored) {
+                    scope.launch(Dispatchers.IO) {
+                        runtime.orderStore.setOrder(outcome.listKey, next)
+                    }
+                    uiState.listDisplayIds[outcome.listKey] = next
+                    uiState.refreshTick++
+                }
             }
             is ActionExecutor.Outcome.OpenUrl -> {
                 try {
@@ -207,26 +273,66 @@ fun FeatureScreen(
         }
     }
 
-    fun onButtonTap(f: ValidatedFeature, action: FeatureAction) {
+    /** The device-auth gate: a prepared action whose modifiers
+     * demand it runs only after the OS credential prompt
+     * succeeds. The executor never sees the prompt or its result. */
+    fun runPreparedGated(prepared: ActionExecutor.PreparedAction) {
+        if (prepared.modifiers.authDevice) {
+            authenticateWithDevice(
+                context,
+                onSuccess = { runPrepared(prepared) },
+                onError = { reason ->
+                    message = reason
+                    messageIsError = true
+                }
+            )
+        } else {
+            runPrepared(prepared)
+        }
+    }
+
+    /** Every gen2 action entry point (buttons, list rows, menus,
+     * form submits, chains) funnels through here: the renderer's
+     * visibility expression gates first, then prepare, then the
+     * confirmation rule, then the device-auth gate. */
+    fun runAction(
+        f: ValidatedFeature,
+        action: FeatureAction,
+        modifiers: com.novainc.agt.features.ActionModifiers,
+        itemValues: Map<String, String>
+    ) {
+        val whenExpr = modifiers.whenExpr
+        if (whenExpr != null) {
+            val scope = com.novainc.agt.features.EvalScope(
+                fieldValues,
+                itemValues.mapValues { it.value as Any? }
+            )
+            if (!com.novainc.agt.features.ExprEval.evalBool(whenExpr, scope)) {
+                message = "That is not available right now."
+                messageIsError = true
+                return
+            }
+        }
         val executor = runtime.featureExecutor
-        val prepared = executor.prepare(f, activeSpecVersion, action, fieldValues)
+        val prepared = executor.prepare(
+            f, activeSpecVersion, action, fieldValues, modifiers, itemValues
+        )
         if (prepared == null) {
             message = "This action cannot be prepared. Check the fields above."
             messageIsError = true
             return
         }
-        if (executor.requiresConfirmation(action)) {
+        if (executor.requiresConfirmation(action, modifiers)) {
             pendingConfirm = prepared
             holder.pending = prepared
         } else {
-            runPrepared(prepared)
+            runPreparedGated(prepared)
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 24.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -315,7 +421,7 @@ fun FeatureScreen(
                         onClick = {
                             pendingConfirm = null
                             holder.pending = null
-                            runPrepared(prepared)
+                            runPreparedGated(prepared)
                         },
                         modifier = Modifier.weight(1f),
                         enabled = !running
@@ -383,65 +489,53 @@ fun FeatureScreen(
             Spacer(Modifier.height(14.dp))
         }
 
-        for (node in f.nodes) {
-            when (node) {
-                is FeatureNode.Section -> {
-                    Spacer(Modifier.height(10.dp))
-                    SectionTitle(node.title.uppercase())
-                    Spacer(Modifier.height(8.dp))
+        // A monitor banner addressed to this screen (or to every
+        // screen) shows until dismissed.
+        monitorBanner?.let { banner ->
+            if (banner.screenId == null || banner.screenId == featureId) {
+                AgtCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            banner.text,
+                            color = AgtColors.TextPrimary,
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GhostButton(
+                            "Dismiss",
+                            onClick = { runtime.featureMonitors.clearBanner() }
+                        )
+                    }
                 }
-                is FeatureNode.Text -> {
-                    Text(
-                        node.text,
-                        color = AgtColors.TextPrimary,
-                        fontSize = 14.sp
-                    )
-                    Spacer(Modifier.height(10.dp))
-                }
-                is FeatureNode.Divider -> {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp)
-                            .height(1.dp)
-                            .background(AgtColors.Stroke)
-                    )
-                }
-                is FeatureNode.Status -> {
-                    StatusRow(node.binding, deployments, addons)
-                    Spacer(Modifier.height(10.dp))
-                }
-                is FeatureNode.KeyValue -> {
-                    KeyValueRow(node, fieldValues, deployments, addons)
-                    Spacer(Modifier.height(10.dp))
-                }
-                is FeatureNode.Field -> {
-                    AgtField(
-                        value = fieldValues[node.id] ?: "",
-                        onChange = { v ->
-                            fieldValues = fieldValues + (node.id to v)
-                            holder.setField(node.id, v)
-                        },
-                        label = node.label,
-                        placeholder = node.initial ?: ""
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-                is FeatureNode.Button -> {
-                    ButtonRow(
-                        node = node,
-                        enabled = !running,
-                        description = (node.action as? FeatureAction.CapabilityInvoke)
-                            ?.let { runtime.featureExecutor.capabilityDescription(it.capabilityId) },
-                        onTap = { onButtonTap(f, node.action) }
-                    )
-                    Spacer(Modifier.height(10.dp))
-                }
-                // Embeds are a shell-screen node; the validator
-                // never lets one into a feature. This branch exists
-                // only so the when stays exhaustive.
-                is FeatureNode.Embed -> Unit
+                Spacer(Modifier.height(14.dp))
             }
+        }
+
+        // The node tree renders through the shared gen2 body:
+        // generation 1 nodes and generation 2 nodes alike.
+        Box(Modifier.weight(1f)) {
+            SpecScreenBody(
+                nodes = f.nodes,
+                env = RenderEnv(
+                    runtime = runtime,
+                    owner = f,
+                    spec = activeSpec,
+                    fields = fieldValues,
+                    onField = { id, v ->
+                        fieldValues = fieldValues + (id to v)
+                        holder.setField(id, v)
+                    },
+                    data = runtime.dataEnv,
+                    deployments = deployments,
+                    addons = addons,
+                    ui = uiState,
+                    tick = tick,
+                    runAction = { action, modifiers, itemValues ->
+                        runAction(f, action, modifiers, itemValues)
+                    },
+                    embed = { }
+                )
+            )
         }
 
         message?.let { m ->
@@ -523,12 +617,18 @@ internal fun KeyValueRow(
     node: FeatureNode.KeyValue,
     fieldValues: Map<String, String>,
     deployments: List<Deployment>,
-    addons: List<AddonManifest.Installed>
+    addons: List<AddonManifest.Installed>,
+    gen2Text: String? = null
 ) {
     val value = when (val v = node.value) {
         is ValueSource.Static -> v.text to AgtColors.TextPrimary
         is ValueSource.FieldRef -> (fieldValues[v.fieldId] ?: "") to AgtColors.TextPrimary
         is ValueSource.Bound -> bindingStatus(v.binding, deployments, addons)
+        // Generation 2 values resolve through the data layer,
+        // which this row does not hold; the gen2 renderer passes
+        // the resolved text in. A gen2 value reaching this row
+        // without one renders empty rather than wrong.
+        is ValueSource.Gen2 -> (gen2Text ?: "") to AgtColors.TextPrimary
     }
     Row(
         modifier = Modifier.fillMaxWidth(),
