@@ -319,9 +319,14 @@ class Gen2Parse(
             val fid = obj.string("id") ?: return
             val kind = obj.string("kind") ?: return
             if (!FeatureGrammar.SLUG.matches(fid)) return
+            // An unknown or deferred field kind (for example
+            // qrScan, which has no backing capture stack) rejects
+            // the feature rather than silently dropping the field.
             if (kind !in FeatureGrammar.FIELD_KINDS &&
                 kind !in FeatureGrammar.GEN2_FIELD_KINDS
-            ) return
+            ) {
+                throw Gen2Reject("$ownerRef field $fid has unknown kind: $kind")
+            }
             if (fields.containsKey(fid)) {
                 throw Gen2Reject("$ownerRef declares field $fid twice")
             }
@@ -451,7 +456,13 @@ class Gen2Parse(
         val obj = el.asObjectOrNull() ?: return skip("node is not an object")
         val type = obj.string("type") ?: return skip("node has no type")
         val allTypes = FeatureGrammar.NODE_TYPES + FeatureGrammar.GEN2_NODE_TYPES
-        if (type !in allTypes) return skip("unknown node type: $type")
+        // The grammar is closed: an unknown node type rejects the
+        // feature (Tier 1), it is never silently skipped. A spec
+        // that names a node this build does not know is a spec
+        // error, and rendering half of it would hide that.
+        if (type !in allTypes) {
+            throw Gen2Reject("${ctx.ownerRef} has unknown node type: $type")
+        }
         return when (type) {
             // Generation 1 nodes, gen2 semantics for actions/fields.
             "section" -> {
@@ -946,7 +957,13 @@ class Gen2Parse(
 
     private fun parseQuery(obj: JsonObject, ctx: Ctx): Query? {
         val source = obj.string("source") ?: return null
-        if (source !in FeatureGrammar.DATA_SOURCES) return null
+        // An unknown or deferred data source rejects the feature:
+        // a query against data that does not exist must never
+        // degrade into an empty list the user cannot tell apart
+        // from real emptiness.
+        if (source !in FeatureGrammar.DATA_SOURCES) {
+            throw Gen2Reject("${ctx.ownerRef} query names unknown source: $source")
+        }
         val filter = mutableListOf<FilterCond>()
         obj.get("filter")?.let { el ->
             if (!el.isJsonArray) return null

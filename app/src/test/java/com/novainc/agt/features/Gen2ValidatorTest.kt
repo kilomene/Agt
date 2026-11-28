@@ -133,16 +133,25 @@ class Gen2ValidatorTest {
 
     @Test
     fun format3NeedsCore32() {
-        // The same document under a core-29 validator: the
-        // feature is hidden by its minCoreVersion, never rendered
-        // half-supported.
+        // A feature that declares minCoreVersion 32, validated
+        // under a core-29 validator: the document is accepted
+        // (its envelope floor is low) but the feature itself is
+        // hidden by its core requirement, never rendered
+        // half-supported. The envelope-level floor is a separate,
+        // older gate: envelope3 documents carry minCoreVersion 32
+        // at the envelope, which a core-29 validator rejects whole
+        // at Tier 0, as tier0EnvelopeViolations pins for 999.
         val f = FeatureTestSupport.feature(
-            nodes = """[{"type":"heading","text":"Hi","level":1}]"""
+            nodes = """[{"type":"heading","text":"Hi","level":1}]""",
+            extra = ""","minCoreVersion":32"""
         )
-        val spec = validate(envelope3("[$f]"), FeatureTestSupport.validator())
-        assertTrue(
-            spec.features.isEmpty() || spec.features.all { it.hiddenByCoreVersion }
+        val doc = FeatureTestSupport.envelope(
+            1, "[$f]", minCoreVersion = 1, specFormat = 3
         )
+        val spec = validate(doc, FeatureTestSupport.validator())
+        assertEquals(1, spec.features.size)
+        assertTrue(spec.features[0].hiddenByCoreVersion)
+        assertTrue(spec.visibleFeatures.isEmpty())
     }
 
     @Test
