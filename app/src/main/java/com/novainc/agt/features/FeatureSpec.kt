@@ -39,8 +39,18 @@ package com.novainc.agt.features
  *   {"type":"url.open","url":template}
  */
 object FeatureGrammar {
-    /** The only specFormat this build understands. */
+    /** The original specFormat: features only, no shell section. */
     const val SPEC_FORMAT = 1
+
+    /**
+     * The shell specFormat: the document may also carry a "shell"
+     * section describing the app's own structure (bottom navigation
+     * tabs and spec-defined screens) so the structure is data, not
+     * compiled code. Builds that predate the shell reject format 2
+     * at Tier 0 and keep their cached format 1 spec, so publishing
+     * a shell spec can never break an older app.
+     */
+    const val SPEC_FORMAT_SHELL = 2
 
     /** Whole-document size cap, in bytes of the raw body (spec section 4). */
     const val MAX_DOC_BYTES = 256 * 1024
@@ -57,8 +67,27 @@ object FeatureGrammar {
     val GENERAL_ID = Regex("^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 
     val NODE_TYPES = setOf(
-        "section", "text", "status", "keyValue", "field", "button", "divider"
+        "section", "text", "status", "keyValue", "field", "button", "divider",
+        "embed"
     )
+
+    /**
+     * The native app surfaces an embed node may place inside a spec
+     * screen. Each target is an existing compiled screen used as a
+     * block; the spec arranges blocks and nodes, it does not invent
+     * surfaces. A target outside this set is a Tier 2 skip.
+     */
+    val EMBED_TARGETS = setOf(
+        "home", "deployments", "console", "agent", "templates"
+    )
+
+    /** The native destinations a shell tab may name directly. */
+    val NATIVE_TABS = setOf(
+        "home", "deployments", "console", "agent", "templates", "settings"
+    )
+
+    /** Bottom bar sanity cap: more tabs than this is a bad shell. */
+    const val MAX_TABS = 7
 
     val BINDING_SOURCES = setOf("deployment", "addon")
 
@@ -130,6 +159,10 @@ sealed class FeatureNode {
     ) : FeatureNode()
 
     object Divider : FeatureNode()
+
+    /** A native app surface placed as a block inside a spec screen.
+     * [target] is one of [FeatureGrammar.EMBED_TARGETS]. */
+    data class Embed(val target: String) : FeatureNode()
 }
 
 data class FeatureRequires(
@@ -175,7 +208,15 @@ data class ValidatedSpec(
     val disabledIds: Set<String>,
     val features: List<ValidatedFeature>,
     val rejectedFeatures: List<FeatureRejection>,
-    val nodeNotes: List<String>
+    val nodeNotes: List<String>,
+    /** The validated shell section (specFormat 2), or null when the
+     * document carries no usable shell: the app then renders its
+     * built-in default shell, which is the app exactly as compiled.
+     * A bad shell can fail to change the app; it can never break it. */
+    val shell: ValidatedShell? = null
 ) {
     val visibleFeatures: List<ValidatedFeature> get() = features.filter { it.visible }
+
+    /** The shell the app renders: the spec's, or the default. */
+    val activeShell: ValidatedShell get() = shell ?: ShellSpec.DEFAULT
 }

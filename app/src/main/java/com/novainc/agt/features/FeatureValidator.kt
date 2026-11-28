@@ -78,7 +78,9 @@ class FeatureValidator(
         // ---- Tier 0: envelope ----
         val specFormat = body.long("specFormat")
             ?: return Outcome.Rejected("missing or non-integer specFormat")
-        if (specFormat != FeatureGrammar.SPEC_FORMAT.toLong()) {
+        if (specFormat != FeatureGrammar.SPEC_FORMAT.toLong() &&
+            specFormat != FeatureGrammar.SPEC_FORMAT_SHELL.toLong()
+        ) {
             return Outcome.Rejected("unsupported specFormat: $specFormat")
         }
         val specVersion = body.long("specVersion")
@@ -143,6 +145,15 @@ class FeatureValidator(
                 rejections.add(FeatureRejection(ref, t.reason))
             }
         }
+        // ---- The shell section (specFormat 2 only) ----
+        // Shell problems degrade the shell, never the document: the
+        // worst outcome is the built-in default shell, which is the
+        // app exactly as compiled. Nothing in this section throws.
+        val shell = if (specFormat == FeatureGrammar.SPEC_FORMAT_SHELL.toLong()) {
+            validateShell(body, features, notes)
+        } else {
+            null
+        }
         return Outcome.Accepted(
             ValidatedSpec(
                 specFormat = specFormat,
@@ -154,9 +165,178 @@ class FeatureValidator(
                 disabledIds = disabledIds,
                 features = features,
                 rejectedFeatures = rejections,
-                nodeNotes = notes
+                nodeNotes = notes,
+                shell = shell
             )
         )
+    }
+
+    /**
+     * Validate the shell section of a format 2 document. Per-element
+     * degradation throughout: a bad screen is dropped, a bad tab is
+     * skipped, and a shell with no surviving tabs is no shell at all
+     * (null: the default shell applies). Problems are recorded in
+     * [notes]; this function never throws and never rejects the
+     * document.
+     */
+    private fun validateShell(
+        body: JsonObject,
+        features: List<ValidatedFeature>,
+        notes: MutableList<String>
+    ): ValidatedShell? {
+        val shellEl = body.get("shell") ?: return null
+        val shellObj = shellEl.asObjectOrNull()
+        if (shellObj == null) {
+            notes.add("shell: section is not an object, default shell applies")
+            return null
+        }
+
+        // Screens first: tabs may point at them.
+        val screens = mutableListOf<ShellScreen>()
+        val screenIds = mutableSetOf<String>()
+        val screensEl = shellObj.get("screens")
+        if (screensEl != null) {
+            if (!screensEl.isJsonArray) {
+                notes.add("shell: screens is not an array, ignored")
+            } else {
+                screensEl.asJsonArray.forEachIndexed { index, el ->
+                    val ref = el.asObjectOrNull()?.string("id") ?: "screens[$index]"
+                    try {
+                        val s = validateScreen(el, ref, notes)
+                        if (s.id in screenIds) {
+                            notes.add("shell: duplicate screen id ${s.id}, dropped")
+                        } else {
+                            screenIds.add(s.id)
+                            screens.add(s)
+                        }
+                    } catch (t: Tier1) {
+                        notes.add("shell: screen $ref dropped: ${t.reason}")
+                    }
+                }
+            }
+        }
+
+        val tabsEl = shellObj.get("tabs")
+        if (tabsEl == null || !tabsEl.isJsonArray) {
+            notes.add("shell: no tabs array, default shell applies")
+            return null
+        }
+        val featureIds = features.map { it.id }.toSet()
+        val tabs = mutableListOf<ShellTab>()
+        val seenDests = mutableSetOf<TabDest>()
+        tabsEl.asJsonArray.forEachIndexed { index, el ->
+            val tab = validateTab(
+                el, index, featureIds, screenIds, seenDests, notes
+            ) ?: return@forEachIndexed
+            seenDests.add(tab.dest)
+            tabs.add(tab)
+        }
+        if (tabs.isEmpty()) {
+            notes.add("shell: no valid tabs, default shell applies")
+            return null
+        }
+        val capped = if (tabs.size > FeatureGrammar.MAX_TABS) {
+            notes.add(
+                "shell: ${tabs.size} tabs exceeds the bar cap, " +
+                    "only the first ${FeatureGrammar.MAX_TABS} kept"
+            )
+            tabs.take(FeatureGrammar.MAX_TABS)
+        } else {
+            tabs
+        }
+        return ValidatedShell(capped, screens.associateBy { it.id })
+    }
+
+    /** One tab, or null when this element is skipped (note recorded). */
+    private fun validateTab(
+        el: JsonElement,
+        index: Int,
+        featureIds: Set<String>,
+        screenIds: Set<String>,
+        seenDests: Set<TabDest>,
+        notes: MutableList<String>
+    ): ShellTab? {
+        fun skip(reason: String): ShellTab? {
+            notes.add("shell: skipped tab $index: $reason")
+            return null
+        }
+        val obj = el.asObjectOrNull() ?: return skip("tab is not an object")
+        val destRaw = obj.string("dest") ?: return skip("tab has no dest")
+        val dest = ShellSpec.parseDest(destRaw)
+            ?: return skip("tab dest is malformed: $destRaw")
+        when (dest) {
+            is TabDest.Feature ->
+                if (dest.id !in featureIds) {
+                    return skip("tab points at unknown feature: ${dest.id}")
+                }
+            is TabDest.Screen ->
+                if (dest.id !in screenIds) {
+                    return skip("tab points at unknown screen: ${dest.id}")
+                }
+            is TabDest.Native -> Unit
+        }
+        if (dest in seenDests) return skip("duplicate tab dest: $destRaw")
+        val label = obj.string("label")?.takeIf { it.isNotEmpty() }
+            ?: return skip("tab $destRaw has no label")
+        if (label.length > 24) return skip("tab label is too long: $label")
+        val iconRaw = obj.string("icon") ?: return skip("tab $destRaw has no icon")
+        val substituted = iconRaw !in iconNames
+        return ShellTab(
+            dest = dest,
+            label = label,
+            icon = if (substituted) defaultIcon else iconRaw,
+            iconWasSubstituted = substituted
+        )
+    }
+
+    /**
+     * One spec screen. Node validation is the feature machinery
+     * unchanged (same tiers, same closed grammar, embed blocks
+     * included); a Tier 1 problem drops the whole screen, exactly
+     * as it drops a whole feature.
+     */
+    private fun validateScreen(
+        el: JsonElement,
+        ref: String,
+        notes: MutableList<String>
+    ): ShellScreen {
+        val obj = el.asObjectOrNull() ?: throw Tier1("screen is not an object")
+        val id = obj.string("id") ?: throw Tier1("screen has no id")
+        if (!FeatureGrammar.SLUG.matches(id)) {
+            throw Tier1("screen id is not a slug: $id")
+        }
+        val title = obj.string("title")?.takeIf { it.isNotEmpty() }
+            ?: throw Tier1("screen $id has no title")
+        val nodesEl = obj.get("nodes")
+        if (nodesEl == null || !nodesEl.isJsonArray) {
+            throw Tier1("screen $id has no nodes array")
+        }
+        val nodeArr = nodesEl.asJsonArray
+        val screenRef = "screen $id"
+
+        // Field declarations first, exactly as for features.
+        val fields = mutableMapOf<String, FeatureNode.Field>()
+        for (n in nodeArr) {
+            val no = n.asObjectOrNull() ?: continue
+            if (no.string("type") != "field") continue
+            val fid = no.string("id") ?: continue
+            val kind = no.string("kind") ?: continue
+            if (!FeatureGrammar.SLUG.matches(fid)) continue
+            if (kind !in FeatureGrammar.FIELD_KINDS) continue
+            if (fields.containsKey(fid)) {
+                throw Tier1("screen $id declares field $fid twice")
+            }
+            fields[fid] = FeatureNode.Field(
+                fid, no.string("label") ?: "", kind, no.string("initial")
+            )
+        }
+
+        val nodes = mutableListOf<FeatureNode>()
+        nodeArr.forEachIndexed { ni, n ->
+            val node = validateNode(n, screenRef, fields, notes, ni, allowEmbed = true)
+            if (node != null) nodes.add(node)
+        }
+        return ShellScreen(id, title, nodes)
     }
 
     private fun validateFeature(
@@ -252,13 +432,16 @@ class FeatureValidator(
         )
     }
 
-    /** Returns the surviving node, or null when Tier 2 skips it. */
+    /** Returns the surviving node, or null when Tier 2 skips it.
+     * Embed blocks are a shell-screen node: [allowEmbed] is true
+     * only when validating a screen, never a feature. */
     private fun validateNode(
         el: JsonElement,
         featureId: String,
         fields: Map<String, FeatureNode.Field>,
         notes: MutableList<String>,
-        index: Int
+        index: Int,
+        allowEmbed: Boolean = false
     ): FeatureNode? {
         fun skip(reason: String): FeatureNode? {
             notes.add("feature $featureId: skipped node $index: $reason")
@@ -277,6 +460,17 @@ class FeatureValidator(
                 FeatureNode.Text(t)
             }
             "divider" -> FeatureNode.Divider
+            "embed" -> {
+                if (!allowEmbed) {
+                    return skip("embed is only valid in shell screens")
+                }
+                val t = obj.string("target")
+                    ?: return skip("embed node has no target")
+                if (t !in FeatureGrammar.EMBED_TARGETS) {
+                    return skip("unknown embed target: $t")
+                }
+                FeatureNode.Embed(t)
+            }
             "status" -> {
                 val b = parseBinding(obj.get("binding"))
                     ?: return skip("status node has a bad binding")
