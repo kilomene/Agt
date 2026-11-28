@@ -64,8 +64,9 @@ class AgtRuntime private constructor(private val context: Context) {
     // the host's Supabase id is known (first sync cycle).
 
     val featureRegistry: CapabilityRegistry by lazy {
-        CapabilityRegistry.v1(
+        CapabilityRegistry.v2(
             addons.addonsDir,
+            context.applicationContext.filesDir,
             addonInstalled = { id -> addons.list().any { it.manifest.id == id } }
         )
     }
@@ -307,6 +308,15 @@ class AgtRuntime private constructor(private val context: Context) {
             // network watermark (the highest version ever accepted).
             addProperty("featureSpecVersion", featureHost.current?.specVersion ?: 0)
             addProperty("featureWatermark", featureHost.watermark())
+            // Exit Watch streams only while its feature is enabled
+            // by the active spec: a kill-switch spec (the feature
+            // disabled or absent) stops the stream with no rebuild.
+            if (featureHost.current?.visibleFeatures
+                    ?.any { it.id == "exit-watch" } == true
+            ) {
+                add("exitWatch", ExitWatch.recentJson(context))
+                addProperty("lastExitReason", ExitWatch.lastReasonName(context))
+            }
             addProperty("running", store.loadDeployments().count { supervisor.displayStatus(it) == "running" })
         }
     }

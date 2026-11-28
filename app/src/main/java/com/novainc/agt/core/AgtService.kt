@@ -49,6 +49,10 @@ class AgtService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // First thing, before any heavy init: record how the
+        // previous instance died, while Android's exit history is
+        // guaranteed fresh. Fail-closed by design (see ExitWatch).
+        ExitWatch.run(applicationContext)
         createChannel()
         ensureExternalHome()
         AlertNotifier.ensureChannel(applicationContext)

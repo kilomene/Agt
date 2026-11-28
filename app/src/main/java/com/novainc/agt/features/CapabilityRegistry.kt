@@ -276,5 +276,27 @@ class CapabilityRegistry(
             ),
             addonInstalled
         )
+
+        /**
+         * v2: the v1 set plus exit.info, the app's own exit record
+         * (ExitInfo.kt). Added by the one registry-extending build
+         * the owner approved on 2026-11-28; from that build on,
+         * production wiring uses v2 and the Exit Watch feature is
+         * delivered and controlled purely by specs, like every
+         * other feature. v1 remains untouched above.
+         */
+        fun v2(
+            addonsDir: File,
+            filesDir: File,
+            pidAlive: PidAlive = ProcPidAlive,
+            addonInstalled: (String) -> Boolean
+        ): CapabilityRegistry = CapabilityRegistry(
+            listOf(
+                WatchLinkCapability(addonsDir, pidAlive),
+                XfceLinkCapability(addonsDir, pidAlive),
+                ExitInfoCapability(ExitInfoStore(filesDir))
+            ),
+            addonInstalled
+        )
     }
 }
