@@ -80,6 +80,20 @@ object FeatureGrammar {
      */
     const val SPEC_FORMAT_GEN3 = 4
 
+    /**
+     * Grammar generation 4 (owner order 2026-11-28): every screen
+     * in the app is a spec screen; there are no native screens.
+     * Format 5 adds the deployment creation actions, the envRows
+     * and file field kinds, the terminal node, the templates data
+     * source and formal screen params, and removes the native tab
+     * destinations and the embed node (GRAMMAR-GEN4.md). The app
+     * ships a built-in default spec in this format that defines
+     * the entire surface. Format 5 requires a build that carries
+     * this grammar; older builds reject it at Tier 0 and keep
+     * their cached spec.
+     */
+    const val SPEC_FORMAT_GEN4 = 5
+
     /** Whole-document size cap, in bytes of the raw body (spec section 4). */
     const val MAX_DOC_BYTES = 256 * 1024
 
@@ -190,6 +204,33 @@ object FeatureGrammar {
         "exitRecords", "hostTelemetry", "actionLog", "files",
         "screenshots"
     )
+
+    // ---- Grammar generation 4 (specFormat 5) ----
+
+    /** Generation 4 node types, in addition to [NODE_TYPES] and
+     * [GEN2_NODE_TYPES]. The terminal node places the live shell
+     * console component inside a spec screen; it is the only
+     * component that replaces a former embed target. */
+    val GEN4_NODE_TYPES = setOf("terminal")
+
+    /** Generation 4 action types, in addition to [ACTION_TYPES]
+     * and [GEN2_ACTION_TYPES]. */
+    val GEN4_ACTION_TYPES = setOf(
+        "deployment.createFromGit", "deployment.createFromBundle",
+        "nav.diagnostics"
+    )
+
+    /** Generation 4 actions that always need confirmation. */
+    val GEN4_MUTATING_ACTIONS = setOf(
+        "deployment.createFromGit", "deployment.createFromBundle"
+    )
+
+    /** Generation 4 field kinds, in addition to [FIELD_KINDS] and
+     * [GEN2_FIELD_KINDS]. */
+    val GEN4_FIELD_KINDS = setOf("envRows", "file")
+
+    /** Generation 4 data sources, in addition to [DATA_SOURCES]. */
+    val GEN4_DATA_SOURCES = setOf("templates")
 
     /** The one-level joins the data layer offers, by source. A join
      * name outside the set for its source is a validation error;
@@ -304,6 +345,12 @@ sealed class ParamValue {
      * menu or row carried the action. Resolved at prepare time from
      * the item snapshot the UI supplies, exactly like a field. */
     data class FromItem(val path: String) : ParamValue()
+
+    /** Grammar generation 4: the value of one of the screen's
+     * declared params, supplied by the navigation that opened the
+     * screen. Resolved at prepare time from the param snapshot
+     * the UI supplies, exactly like a field. */
+    data class FromParam(val name: String) : ParamValue()
 }
 
 sealed class FeatureAction {

@@ -79,8 +79,10 @@ import com.novainc.agt.features.FeatureAction
 import com.novainc.agt.features.Gen2Value
 import com.novainc.agt.features.NavScreen
 import com.novainc.agt.features.NavTabAction
+import com.novainc.agt.features.FeatureValidator
 import com.novainc.agt.features.NavTarget
 import com.novainc.agt.features.ShellSpec
+import com.novainc.agt.features.StrictJson
 import com.novainc.agt.features.ShellTab
 import com.novainc.agt.features.SpecIcon
 import com.novainc.agt.features.TabBadge
@@ -97,24 +99,18 @@ import com.novainc.agt.core.Telemetry
 import com.novainc.agt.core.TelemetrySnapshot
 import com.novainc.agt.legs.FirebaseLeg
 import com.novainc.agt.legs.TunnelLeg
-import com.novainc.agt.ui.AgentScreen
 import com.novainc.agt.ui.AgtCard
 import com.novainc.agt.ui.AgtIcon
 import com.novainc.agt.ui.BadgePill
-import com.novainc.agt.ui.ConsoleScreen
-import com.novainc.agt.ui.DeploymentDetailScreen
-import com.novainc.agt.ui.DeploymentsScreen
 import com.novainc.agt.ui.GhostButton
 import com.novainc.agt.ui.AgtColors
 import com.novainc.agt.ui.IconKind
 import com.novainc.agt.ui.LineIcon
 import com.novainc.agt.ui.Gen2Overlays
 import com.novainc.agt.ui.Gen2UiState
-import com.novainc.agt.ui.NewDeploymentScreen
 import com.novainc.agt.ui.RenderEnv
-import com.novainc.agt.ui.SettingsScreen
 import com.novainc.agt.ui.StatusPill
-import com.novainc.agt.ui.TemplatesScreen
+import com.novainc.agt.ui.TerminalConsole
 import com.novainc.agt.ui.authenticateWithDevice
 import com.novainc.agt.ui.evaluateBoundBadge
 import com.novainc.agt.ui.formatDuration
@@ -158,15 +154,127 @@ class MainActivity : ComponentActivity() {
 
 private sealed class Dest {
     data object Home : Dest()
-    data object Deployments : Dest()
-    data object Console : Dest()
-    data object Agent : Dest()
-    data class Detail(val id: String) : Dest()
-    data object New : Dest()
-    data object Templates : Dest()
-    data object Settings : Dest()
+    /** The terminal component on its own: the route a native
+     * console tab from an older published spec still takes. */
+    data object ConsoleTerminal : Dest()
+    /** The compiled diagnostics surface: the self-test verdict
+     * and the diagnostic ladder report. Reached from the spec
+     * settings screen through nav.diagnostics. */
+    data object Diagnostics : Dest()
     data class Feature(val id: String) : Dest()
-    data class SpecScreen(val id: String) : Dest()
+    data class SpecScreen(
+        val id: String,
+        val params: Map<String, String> = emptyMap()
+    ) : Dest()
+    /** A screen of the built-in spec, rendered from that
+     * document even while an older published spec is active:
+     * the route native tab names from formats 1 to 4 take now
+     * that their compiled screens are gone. */
+    data class NativeFallback(val screenId: String) : Dest()
+}
+
+/** Grammar generation 4: load the built-in default spec from
+ * assets and run it through the app's own validator, exactly as
+ * a published document is validated. A document that does not
+ * validate cleanly is refused whole: the app then runs on the
+ * compiled recovery routes alone rather than a half surface. */
+private fun loadBuiltinSpec(
+    context: Context,
+    runtime: AgtRuntime
+): ValidatedSpec? {
+    return try {
+        val text = context.assets.open("default-spec.json")
+            .bufferedReader().use { it.readText() }
+        val body = StrictJson.parseObject(text)
+        when (
+            val outcome = runtime.featureValidator.validate(
+                body, FeatureValidator.Mode.RECOVERY
+            )
+        ) {
+            is FeatureValidator.Outcome.Accepted -> outcome.spec
+            is FeatureValidator.Outcome.Rejected -> null
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/** The diagnostics surface: the Linux self-test verdict and the
+ * diagnostic ladder report, shown live. The ladder itself lives
+ * in the runtime and runs on its own loop; this screen only
+ * displays its state, which is why it stays compiled: it is the
+ * one surface that must work even when no spec does. Reached
+ * from the spec settings screen through nav.diagnostics. */
+@Composable
+private fun DiagnosticsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val runtime = remember { AgtRuntime.get(context) }
+    val linuxReady by runtime.linuxReady.collectAsState()
+    val linuxDetail by runtime.linuxDetail.collectAsState()
+    val linuxLadder by runtime.linuxLadder.collectAsState()
+    val installStatus by runtime.installStatus.collectAsState()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 24.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Diagnostics",
+                color = AgtColors.TextPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            GhostButton("Back", onBack)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "The self-test and its ladder, as the runtime sees them.",
+            color = AgtColors.TextDim, fontSize = 13.sp
+        )
+        Spacer(Modifier.height(18.dp))
+        AgtCard {
+            Text(
+                "SELF-TEST",
+                color = AgtColors.Gold,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(10.dp))
+            StatusPill(
+                if (linuxReady) "Shell ready" else "Shell not ready",
+                if (linuxReady) AgtColors.Emerald else AgtColors.Danger
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                linuxDetail,
+                color = AgtColors.TextPrimary, fontSize = 13.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                installStatus,
+                color = AgtColors.TextDim, fontSize = 12.sp
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        AgtCard {
+            Text(
+                "DIAGNOSTIC LADDER",
+                color = AgtColors.Gold,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                linuxLadder.ifBlank { "The ladder has not reported yet." },
+                color = AgtColors.TextPrimary,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+    }
 }
 
 @Composable
@@ -191,10 +299,28 @@ private fun AgtApp() {
     // P2.6: the shell follows the host's observable spec state.
     // A newly accepted spec re-renders the bar the moment it lands;
     // there is no polling loop here anymore.
+    // Grammar generation 4: the effective spec is the published
+    // one when one is active, and the built-in default spec
+    // otherwise. The built-in document is loaded from assets and
+    // validated by the same validator a published document goes
+    // through; there is no native fallback behind it.
     LaunchedEffect(Unit) {
         runtime.featureHost.currentFlow.collect { spec ->
-            shell = spec?.activeShell ?: ShellSpec.DEFAULT
-            activeSpec = spec
+            val effective = spec ?: runtime.featureHost.builtinSpec
+            shell = effective?.activeShell ?: ShellSpec.DEFAULT
+            activeSpec = effective
+        }
+    }
+    LaunchedEffect(Unit) {
+        val builtin = withContext(Dispatchers.IO) {
+            loadBuiltinSpec(context, runtime)
+        }
+        if (builtin != null) {
+            runtime.featureHost.installBuiltin(builtin)
+            if (runtime.featureHost.current == null) {
+                shell = builtin.activeShell
+                activeSpec = builtin
+            }
         }
     }
     // Grammar generation 3: bound tab and drawer badges re-render
@@ -212,11 +338,17 @@ private fun AgtApp() {
     // feature can target another screen, a tab, or a deep-link id.
     fun destForTab(d: TabDest): Dest = when (d) {
         is TabDest.Native -> when (d.name) {
-            "deployments" -> Dest.Deployments
-            "console" -> Dest.Console
-            "agent" -> Dest.Agent
-            "templates" -> Dest.Templates
-            "settings" -> Dest.Settings
+            // Grammar generation 4: the native screens behind
+            // these names are deleted. A native tab from an older
+            // published spec routes to the built-in spec's screen
+            // for the same surface; console renders the terminal
+            // component directly; home keeps its compiled surface
+            // as the recovery route.
+            "deployments" -> Dest.NativeFallback("deployments")
+            "console" -> Dest.ConsoleTerminal
+            "agent" -> Dest.NativeFallback("agent")
+            "templates" -> Dest.NativeFallback("templates")
+            "settings" -> Dest.NativeFallback("settings")
             else -> Dest.Home
         }
         is TabDest.Feature -> Dest.Feature(d.id)
@@ -225,6 +357,64 @@ private fun AgtApp() {
     fun openLink(linkId: String) {
         val target = shell.screens.values.firstOrNull { it.linkId == linkId }
         if (target != null) push(Dest.SpecScreen(target.id))
+    }
+
+    // Grammar generation 4 navigation helpers: every surface the
+    // compiled screens used to own is a spec screen now, opened
+    // by id (with its params) whenever the active shell defines
+    // it, with the compiled fallbacks kept only where a route
+    // must exist regardless of the document.
+    fun openConsole() {
+        if (shell.screens.containsKey("console")) {
+            push(Dest.SpecScreen("console"))
+        } else {
+            goTab(Dest.ConsoleTerminal)
+        }
+    }
+    fun openDeployment(id: String) {
+        if (shell.screens.containsKey("deployment-detail")) {
+            push(
+                Dest.SpecScreen(
+                    "deployment-detail", mapOf("deployment" to id)
+                )
+            )
+        }
+    }
+    fun openSettings() {
+        if (shell.screens.containsKey("settings")) {
+            push(Dest.SpecScreen("settings"))
+        } else {
+            goTab(Dest.NativeFallback("settings"))
+        }
+    }
+    fun deploymentsRoot(): Dest {
+        val tab = shell.tabs.firstOrNull {
+            it.dest == TabDest.Screen("deployments") ||
+                it.dest == TabDest.Native("deployments")
+        }
+        return when {
+            tab != null -> destForTab(tab.dest)
+            shell.screens.containsKey("deployments") ->
+                Dest.SpecScreen("deployments")
+            else -> Dest.Home
+        }
+    }
+    fun openNewDeployment() {
+        if (shell.screens.containsKey("deployment-new")) {
+            push(Dest.SpecScreen("deployment-new"))
+        }
+    }
+    fun openDeployed(id: String) {
+        stack = if (shell.screens.containsKey("deployment-detail")) {
+            listOf(
+                deploymentsRoot(),
+                Dest.SpecScreen(
+                    "deployment-detail", mapOf("deployment" to id)
+                )
+            )
+        } else {
+            listOf(deploymentsRoot())
+        }
     }
     var pendingLink by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
@@ -273,12 +463,13 @@ private fun AgtApp() {
                 frameMessage = null
             }
             is ActionExecutor.Outcome.Navigate -> when (val t = outcome.target) {
-                is NavTarget.Console -> goTab(Dest.Console)
-                is NavTarget.DeploymentDetail -> push(Dest.Detail(t.deploymentId))
-                is NavTarget.Screen -> push(Dest.SpecScreen(t.screenId))
+                is NavTarget.Console -> openConsole()
+                is NavTarget.DeploymentDetail -> openDeployment(t.deploymentId)
+                is NavTarget.Screen -> push(Dest.SpecScreen(t.screenId, t.params))
                 is NavTarget.Tab -> goTab(destForTab(t.dest))
                 is NavTarget.Link -> openLink(t.linkId)
                 is NavTarget.Back -> pop()
+                is NavTarget.Diagnostics -> push(Dest.Diagnostics)
             }
             is ActionExecutor.Outcome.CopyText -> {
                 val cm = context.getSystemService(
@@ -349,7 +540,7 @@ private fun AgtApp() {
         frameRunning = true
         frameScope.launch(Dispatchers.IO) {
             val outcome = runtime.featureExecutor.executePrepared(prepared) {
-                runtime.featureHost.current
+                runtime.featureHost.currentOrBuiltin
             }
             withContext(Dispatchers.Main) {
                 frameRunning = false
@@ -399,8 +590,10 @@ private fun AgtApp() {
         }
     }
 
-    fun currentTabRoot(): Dest = when (current) {
-        is Dest.Detail, is Dest.New -> Dest.Deployments
+    fun currentTabRoot(): Dest = when {
+        current is Dest.SpecScreen &&
+            (current.id == "deployment-detail" ||
+                current.id == "deployment-new") -> deploymentsRoot()
         else -> current
     }
 
@@ -408,7 +601,8 @@ private fun AgtApp() {
         when (val a = entry.action) {
             is NavTabAction -> destForTab(a.dest) == currentTabRoot()
             is NavScreen -> (current as? Dest.SpecScreen)?.id == a.screenId
-            is FeatureAction.NavConsole -> current is Dest.Console
+            is FeatureAction.NavConsole -> current is Dest.ConsoleTerminal ||
+                (current as? Dest.SpecScreen)?.id == "console"
             else -> false
         }
 
@@ -451,59 +645,60 @@ private fun AgtApp() {
         Box(Modifier.weight(1f)) {
             when (current) {
                 is Dest.Home -> HomeScreen(
-                    onOpenConsole = { goTab(Dest.Console) },
-                    onSettings = { push(Dest.Settings) },
-                    onOpenDeploy = { goTab(Dest.Deployments) },
+                    onOpenConsole = { openConsole() },
+                    onSettings = { openSettings() },
+                    onOpenDeploy = { goTab(deploymentsRoot()) },
                     onOpenFeature = { push(Dest.Feature(it)) }
                 )
-                is Dest.Deployments -> DeploymentsScreen(
-                    onOpenDetail = { push(Dest.Detail(it)) },
-                    onNew = { push(Dest.New) }
-                )
-                is Dest.Console -> ConsoleScreen()
-                is Dest.Agent -> AgentScreen(
-                    onOpenConsole = { goTab(Dest.Console) },
-                    onSettings = { push(Dest.Settings) }
-                )
-                is Dest.Detail -> DeploymentDetailScreen(
-                    current.id,
-                    onBack = ::pop,
-                    onOpenConsole = { goTab(Dest.Console) }
-                )
-                is Dest.New -> NewDeploymentScreen(
-                    onCreated = { id -> stack = listOf(Dest.Deployments, Dest.Detail(id)) },
-                    onBack = ::pop
-                )
-                is Dest.Templates -> TemplatesScreen(
-                    onDeployed = { id -> stack = listOf(Dest.Deployments, Dest.Detail(id)) }
-                )
-                is Dest.Settings -> SettingsScreen(
-                    onBack = { if (stack.size > 1) pop() else goTab(Dest.Home) }
-                )
+                is Dest.ConsoleTerminal -> TerminalConsole()
+                is Dest.Diagnostics -> DiagnosticsScreen(onBack = ::pop)
                 is Dest.Feature -> com.novainc.agt.ui.FeatureScreen(
                     current.id,
                     onBack = ::pop,
-                    onOpenConsole = { goTab(Dest.Console) },
-                    onOpenDeployment = { push(Dest.Detail(it)) },
-                    onOpenScreen = { push(Dest.SpecScreen(it)) },
+                    onOpenConsole = { openConsole() },
+                    onOpenDeployment = { openDeployment(it) },
+                    onOpenScreen = { id, params ->
+                        push(Dest.SpecScreen(id, params))
+                    },
                     onOpenTab = { goTab(destForTab(it)) },
-                    onOpenLink = { openLink(it) }
+                    onOpenLink = { openLink(it) },
+                    onOpenDiagnostics = { push(Dest.Diagnostics) }
                 )
                 is Dest.SpecScreen -> com.novainc.agt.ui.ShellScreen(
                     current.id,
-                    onOpenConsole = { goTab(Dest.Console) },
-                    onOpenDeployment = { push(Dest.Detail(it)) },
+                    onOpenConsole = { openConsole() },
+                    onOpenDeployment = { openDeployment(it) },
                     onOpenFeature = { push(Dest.Feature(it)) },
-                    onOpenDeploy = { goTab(Dest.Deployments) },
-                    onSettings = { push(Dest.Settings) },
-                    onNewDeployment = { push(Dest.New) },
-                    onDeployed = { id ->
-                        stack = listOf(Dest.Deployments, Dest.Detail(id))
+                    onOpenDeploy = { goTab(deploymentsRoot()) },
+                    onSettings = { openSettings() },
+                    onNewDeployment = { openNewDeployment() },
+                    onDeployed = { id -> openDeployed(id) },
+                    onOpenScreen = { id, params ->
+                        push(Dest.SpecScreen(id, params))
                     },
-                    onOpenScreen = { push(Dest.SpecScreen(it)) },
                     onOpenTab = { goTab(destForTab(it)) },
                     onOpenLink = { openLink(it) },
-                    onBack = ::pop
+                    onBack = ::pop,
+                    onOpenDiagnostics = { push(Dest.Diagnostics) },
+                    params = current.params
+                )
+                is Dest.NativeFallback -> com.novainc.agt.ui.ShellScreen(
+                    current.screenId,
+                    onOpenConsole = { openConsole() },
+                    onOpenDeployment = { openDeployment(it) },
+                    onOpenFeature = { push(Dest.Feature(it)) },
+                    onOpenDeploy = { goTab(deploymentsRoot()) },
+                    onSettings = { openSettings() },
+                    onNewDeployment = { openNewDeployment() },
+                    onDeployed = { id -> openDeployed(id) },
+                    onOpenScreen = { id, params ->
+                        push(Dest.SpecScreen(id, params))
+                    },
+                    onOpenTab = { goTab(destForTab(it)) },
+                    onOpenLink = { openLink(it) },
+                    onBack = ::pop,
+                    onOpenDiagnostics = { push(Dest.Diagnostics) },
+                    specOverride = runtime.featureHost.builtinSpec
                 )
             }
         }
@@ -825,11 +1020,11 @@ private fun BottomBar(
 ) {
     fun destOf(tab: ShellTab): Dest = when (val d = tab.dest) {
         is TabDest.Native -> when (d.name) {
-            "deployments" -> Dest.Deployments
-            "console" -> Dest.Console
-            "agent" -> Dest.Agent
-            "templates" -> Dest.Templates
-            "settings" -> Dest.Settings
+            "deployments" -> Dest.NativeFallback("deployments")
+            "console" -> Dest.ConsoleTerminal
+            "agent" -> Dest.NativeFallback("agent")
+            "templates" -> Dest.NativeFallback("templates")
+            "settings" -> Dest.NativeFallback("settings")
             else -> Dest.Home
         }
         is TabDest.Feature -> Dest.Feature(d.id)
@@ -842,21 +1037,32 @@ private fun BottomBar(
     }
     val currentKey = when (current) {
         is Dest.Home -> "native:home"
-        is Dest.Deployments, is Dest.Detail, is Dest.New -> "native:deployments"
-        is Dest.Console -> "native:console"
-        is Dest.Agent -> "native:agent"
-        is Dest.Templates -> "native:templates"
-        is Dest.Settings -> "native:settings"
+        is Dest.ConsoleTerminal -> "native:console"
+        is Dest.Diagnostics -> "diagnostics"
         is Dest.Feature -> "feature:${current.id}"
-        is Dest.SpecScreen -> "screen:${current.id}"
+        is Dest.NativeFallback -> "native:${current.screenId}"
+        is Dest.SpecScreen -> when (current.id) {
+            // The detail and create screens belong to the
+            // deployments tab family.
+            "deployment-detail", "deployment-new" ->
+                if (shell.tabs.any {
+                        it.dest == TabDest.Screen("deployments")
+                    }
+                ) {
+                    "screen:deployments"
+                } else {
+                    "native:deployments"
+                }
+            else -> "screen:${current.id}"
+        }
     }
     // The compiled app's highlight families survive as fallbacks: a
     // feature with no tab of its own still lights the Host tab, and
-    // so does Settings when the bar carries no Settings tab.
+    // so does the diagnostics surface.
     val selectedKey = when {
         shell.tabs.any { tabKey(it) == currentKey } -> currentKey
         current is Dest.Feature -> "native:home"
-        current is Dest.Settings -> "native:home"
+        current is Dest.Diagnostics -> "native:home"
         else -> currentKey
     }
     // Responsive bar (P2.5): every tab takes an equal weighted

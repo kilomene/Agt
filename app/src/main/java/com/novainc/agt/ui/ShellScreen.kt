@@ -90,10 +90,20 @@ fun ShellScreen(
     onSettings: () -> Unit,
     onNewDeployment: () -> Unit,
     onDeployed: (String) -> Unit,
-    onOpenScreen: (String) -> Unit = {},
+    onOpenScreen: (String, Map<String, String>) -> Unit = { _, _ -> },
     onOpenTab: (com.novainc.agt.features.TabDest) -> Unit = {},
     onOpenLink: (String) -> Unit = {},
-    onBack: () -> Unit = {}
+    onBack: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
+    /** Grammar generation 4: the params this screen was opened
+     * with. They resolve as param.<name> in every scope the
+     * screen builds and are handed to the executor at prepare
+     * time. */
+    params: Map<String, String> = emptyMap(),
+    /** Render one fixed spec instead of following the active
+     * one: the route legacy native tabs take to the built-in
+     * spec's screens when an older published spec is active. */
+    specOverride: ValidatedSpec? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -138,7 +148,7 @@ fun ShellScreen(
     // execute an action.
     LaunchedEffect(screenId) {
         while (true) {
-            val spec = runtime.featureHost.current
+            val spec = specOverride ?: runtime.featureHost.currentOrBuiltin
             val s = spec?.activeShell?.screens?.get(screenId)
             screen = s
             activeSpec = spec
@@ -202,10 +212,11 @@ fun ShellScreen(
             is ActionExecutor.Outcome.Navigate -> when (val t = outcome.target) {
                 is NavTarget.Console -> onOpenConsole()
                 is NavTarget.DeploymentDetail -> onOpenDeployment(t.deploymentId)
-                is NavTarget.Screen -> onOpenScreen(t.screenId)
+                is NavTarget.Screen -> onOpenScreen(t.screenId, t.params)
                 is NavTarget.Tab -> onOpenTab(t.dest)
                 is NavTarget.Link -> onOpenLink(t.linkId)
                 is NavTarget.Back -> onBack()
+                is NavTarget.Diagnostics -> onOpenDiagnostics()
             }
             is ActionExecutor.Outcome.CopyText -> {
                 val cm = context.getSystemService(
@@ -290,7 +301,7 @@ fun ShellScreen(
         running = true
         scope.launch(Dispatchers.IO) {
             val outcome = runtime.featureExecutor.executePrepared(prepared) {
-                runtime.featureHost.current
+                specOverride ?: runtime.featureHost.currentOrBuiltin
             }
             withContext(Dispatchers.Main) {
                 running = false
@@ -328,7 +339,8 @@ fun ShellScreen(
         if (whenExpr != null) {
             val scope = com.novainc.agt.features.EvalScope(
                 fieldValues,
-                itemValues.mapValues { it.value as Any? }
+                itemValues.mapValues { it.value as Any? },
+                params
             )
             if (!com.novainc.agt.features.ExprEval.evalBool(whenExpr, scope)) {
                 message = "That is not available right now."
@@ -339,7 +351,8 @@ fun ShellScreen(
         val executor = runtime.featureExecutor
         val owner = ownerOf(s)
         val prepared = executor.prepare(
-            owner, owner.version, action, fieldValues, modifiers, itemValues
+            owner, owner.version, action, fieldValues, modifiers, itemValues,
+            screenParams = params
         )
         if (prepared == null) {
             message = "This action cannot be prepared. Check the fields above."
@@ -373,6 +386,31 @@ fun ShellScreen(
         return
     }
 
+    // Grammar generation 4: a screen opened without one of its
+    // declared required params shows the missing-param notice,
+    // never a crash and never a half-bound screen.
+    val missingParams = s.requiredParams.filter { it !in params }
+    if (missingParams.isNotEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 24.dp)
+        ) {
+            Text(
+                s.title,
+                color = AgtColors.TextPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(18.dp))
+            EmptyState(
+                "This screen needs more information to open. " +
+                    "Missing: ${missingParams.joinToString(", ")}."
+            )
+        }
+        return
+    }
+
     // A lone embed is the whole screen, full-size: this is how a
     // spec screen becomes, for example, the console with nothing
     // compiled around it.
@@ -386,8 +424,20 @@ fun ShellScreen(
             onOpenDeploy = onOpenDeploy,
             onSettings = onSettings,
             onNewDeployment = onNewDeployment,
-            onDeployed = onDeployed
+            onDeployed = onDeployed,
+            onOpenScreen = onOpenScreen,
+            onOpenTab = onOpenTab,
+            onOpenLink = onOpenLink,
+            onBack = onBack,
+            onOpenDiagnostics = onOpenDiagnostics
         )
+        return
+    }
+
+    // Grammar generation 4: a lone terminal node is the whole
+    // screen, full-size, the way the console embed used to be.
+    if (only is com.novainc.agt.features.TerminalNode) {
+        TerminalConsole()
         return
     }
 
@@ -554,9 +604,15 @@ fun ShellScreen(
                             onOpenDeploy = onOpenDeploy,
                             onSettings = onSettings,
                             onNewDeployment = onNewDeployment,
-                            onDeployed = onDeployed
+                            onDeployed = onDeployed,
+                            onOpenScreen = onOpenScreen,
+                            onOpenTab = onOpenTab,
+                            onOpenLink = onOpenLink,
+                            onBack = onBack,
+                            onOpenDiagnostics = onOpenDiagnostics
                         )
-                    }
+                    },
+                    params = params
                 )
             )
             // Grammar generation 3: the floating action button.
@@ -567,7 +623,7 @@ fun ShellScreen(
             val activeShell = activeSpec?.activeShell
             val fab = s.fab ?: activeShell?.fab
             if (fab != null && activeSpec != null) {
-                val fabScope = EvalScope(fieldValues, null)
+                val fabScope = EvalScope(fieldValues, null, params)
                 val fabHidden = fab.hiddenWhen?.let {
                     !ExprEval.evalBool(it, fabScope)
                 } ?: false
@@ -602,7 +658,14 @@ fun ShellScreen(
     }
 }
 
-/** A native app surface placed as a block inside a spec screen. */
+/** A surface placed as a block inside a spec screen by an embed
+ * node (spec formats 1 to 4 only; format 5 rejects embeds).
+ * Grammar generation 4 removed the native screens the targets
+ * named, so each target now resolves to the built-in spec's
+ * screen of the same surface, rendered from the built-in
+ * document itself. The console target renders the terminal
+ * component directly, and home falls back to the compiled home
+ * surface only when no built-in spec is available. */
 @Composable
 private fun EmbedBlock(
     target: String,
@@ -612,26 +675,43 @@ private fun EmbedBlock(
     onOpenDeploy: () -> Unit,
     onSettings: () -> Unit,
     onNewDeployment: () -> Unit,
-    onDeployed: (String) -> Unit
+    onDeployed: (String) -> Unit,
+    onOpenScreen: (String, Map<String, String>) -> Unit = { _, _ -> },
+    onOpenTab: (com.novainc.agt.features.TabDest) -> Unit = {},
+    onOpenLink: (String) -> Unit = {},
+    onBack: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {}
 ) {
-    when (target) {
-        "home" -> HomeScreen(
+    val context = LocalContext.current
+    val runtime = remember { AgtRuntime.get(context) }
+    val builtin = runtime.featureHost.builtinSpec
+    val screenId = if (target == "home") "host" else target
+    when {
+        target == "console" -> TerminalConsole()
+        builtin != null &&
+            builtin.activeShell.screens.containsKey(screenId) -> ShellScreen(
+            screenId = screenId,
+            onOpenConsole = onOpenConsole,
+            onOpenDeployment = onOpenDeployment,
+            onOpenFeature = onOpenFeature,
+            onOpenDeploy = onOpenDeploy,
+            onSettings = onSettings,
+            onNewDeployment = onNewDeployment,
+            onDeployed = onDeployed,
+            onOpenScreen = onOpenScreen,
+            onOpenTab = onOpenTab,
+            onOpenLink = onOpenLink,
+            onBack = onBack,
+            onOpenDiagnostics = onOpenDiagnostics,
+            specOverride = builtin
+        )
+        target == "home" -> HomeScreen(
             onOpenConsole = onOpenConsole,
             onSettings = onSettings,
             onOpenDeploy = onOpenDeploy,
             onOpenFeature = onOpenFeature
         )
-        "deployments" -> DeploymentsScreen(
-            onOpenDetail = onOpenDeployment,
-            onNew = onNewDeployment
-        )
-        "console" -> ConsoleScreen()
-        "agent" -> AgentScreen(
-            onOpenConsole = onOpenConsole,
-            onSettings = onSettings
-        )
-        "templates" -> TemplatesScreen(onDeployed = onDeployed)
-        else -> Unit
+        else -> EmptyState("This surface is not available.")
     }
 }
 

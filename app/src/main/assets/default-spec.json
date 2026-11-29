@@ -1,0 +1,1207 @@
+{
+ "specFormat": 5,
+ "specVersion": 1,
+ "deviceId": "agt-3f177cf6",
+ "issuedAt": 1796000000,
+ "minCoreVersion": 34,
+ "disabled": [],
+ "features": [],
+ "shell": {
+  "tabs": [
+   {
+    "dest": "screen:host",
+    "label": "Host",
+    "icon": "Home"
+   },
+   {
+    "dest": "screen:deployments",
+    "label": "Deploy",
+    "icon": "Layers",
+    "badge": {
+     "bind": {
+      "aggregate": "count",
+      "source": "deployments"
+     }
+    }
+   },
+   {
+    "dest": "screen:console",
+    "label": "Console",
+    "icon": "Console"
+   },
+   {
+    "dest": "screen:agent",
+    "label": "Agent",
+    "icon": "Flame"
+   }
+  ],
+  "drawer": {
+   "items": [
+    {
+     "label": "Templates",
+     "icon": "Grid",
+     "action": {
+      "type": "nav.screen",
+      "screen": "templates"
+     }
+    }
+   ]
+  },
+  "deployMenu": {
+   "dragReorder": true,
+   "items": [
+    "open",
+    "delete",
+    "moveUp",
+    "moveDown"
+   ]
+  },
+  "screens": [
+   {
+    "id": "host",
+    "title": "Host",
+    "nodes": [
+     {
+      "type": "section",
+      "title": "Host"
+     },
+     {
+      "type": "keyValue",
+      "label": "Device id",
+      "value": {
+       "binding": {
+        "source": "hostTelemetry",
+        "field": "deviceId",
+        "id": "host"
+       }
+      }
+     },
+     {
+      "type": "section",
+      "title": "Connection legs"
+     },
+     {
+      "type": "keyValue",
+      "label": "Cloudflare Tunnel",
+      "value": "Inbound reach, no open ports"
+     },
+     {
+      "type": "keyValue",
+      "label": "Firebase",
+      "value": "Realtime doorbell for agent jobs"
+     },
+     {
+      "type": "keyValue",
+      "label": "Supabase",
+      "value": "Registry, jobs and history"
+     },
+     {
+      "type": "section",
+      "title": "Telemetry"
+     },
+     {
+      "type": "keyValue",
+      "label": "Deployments",
+      "value": {
+       "binding": {
+        "source": "hostTelemetry",
+        "field": "deploymentsTotal",
+        "id": "host"
+       }
+      }
+     },
+     {
+      "type": "keyValue",
+      "label": "Deployments running",
+      "value": {
+       "binding": {
+        "source": "hostTelemetry",
+        "field": "deploymentsRunning",
+        "id": "host"
+       }
+      }
+     },
+     {
+      "type": "keyValue",
+      "label": "Jobs",
+      "value": {
+       "binding": {
+        "source": "hostTelemetry",
+        "field": "jobsTotal",
+        "id": "host"
+       }
+      }
+     },
+     {
+      "type": "keyValue",
+      "label": "Add-ons",
+      "value": {
+       "binding": {
+        "source": "hostTelemetry",
+        "field": "addonsTotal",
+        "id": "host"
+       }
+      }
+     },
+     {
+      "type": "keyValue",
+      "label": "Spec version",
+      "value": {
+       "binding": {
+        "source": "hostTelemetry",
+        "field": "specVersion",
+        "id": "host"
+       }
+      }
+     },
+     {
+      "type": "section",
+      "title": "Quick actions"
+     },
+     {
+      "type": "button",
+      "label": "Deploy",
+      "icon": "Plus",
+      "action": {
+       "type": "nav.tab",
+       "dest": "screen:deployments"
+      }
+     },
+     {
+      "type": "button",
+      "label": "Console",
+      "icon": "Console",
+      "action": {
+       "type": "nav.console"
+      }
+     },
+     {
+      "type": "button",
+      "label": "Settings",
+      "icon": "Gear",
+      "action": {
+       "type": "nav.screen",
+       "screen": "settings"
+      }
+     },
+     {
+      "type": "button",
+      "label": "Templates",
+      "icon": "Grid",
+      "action": {
+       "type": "nav.screen",
+       "screen": "templates"
+      }
+     }
+    ]
+   },
+   {
+    "id": "deployments",
+    "title": "Deployments",
+    "fab": {
+     "icon": "Plus",
+     "label": "New",
+     "action": {
+      "type": "nav.screen",
+      "screen": "deployment-new"
+     }
+    },
+    "nodes": [
+     {
+      "type": "list",
+      "id": "deployments",
+      "query": {
+       "source": "deployments",
+       "sort": [
+        {
+         "field": "createdAt",
+         "dir": "desc"
+        }
+       ]
+      },
+      "itemTemplate": [
+       {
+        "type": "heading",
+        "text": {
+         "item": "name"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Status",
+        "value": {
+         "item": "status"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Port",
+        "value": {
+         "item": "port"
+        }
+       },
+       {
+        "type": "caption",
+        "text": {
+         "template": "{item.slug}-agt.novamail.store"
+        }
+       }
+      ],
+      "emptyText": "No deployments yet",
+      "tapAction": {
+       "type": "nav.screen",
+       "screen": "deployment-detail",
+       "params": {
+        "deployment": {
+         "item": "id"
+        }
+       }
+      },
+      "menu": [
+       {
+        "label": "Open",
+        "icon": "ChevronRight",
+        "action": {
+         "type": "nav.screen",
+         "screen": "deployment-detail",
+         "params": {
+          "deployment": {
+           "item": "id"
+          }
+         }
+        }
+       },
+       {
+        "label": "Delete",
+        "icon": "Close",
+        "action": {
+         "type": "deployment.delete",
+         "deploymentId": {
+          "item": "id"
+         },
+         "confirm": {
+          "title": "Delete deployment",
+          "text": "It stops now and leaves the Deploy list. Its files stay on the phone and it can be restored from Settings within 7 days; after that it is removed for good."
+         }
+        }
+       },
+       {
+        "label": "Move up",
+        "icon": "ChevronUp",
+        "action": {
+         "type": "list.moveUp"
+        }
+       },
+       {
+        "label": "Move down",
+        "icon": "ChevronDown",
+        "action": {
+         "type": "list.moveDown"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "deployment-detail",
+    "title": "Deployment",
+    "requiredParams": [
+     "deployment"
+    ],
+    "nodes": [
+     {
+      "type": "list",
+      "id": "deployment",
+      "query": {
+       "source": "deployments",
+       "filter": [
+        {
+         "field": "id",
+         "op": "eq",
+         "value": {
+          "param": "deployment"
+         }
+        }
+       ],
+       "limit": 1
+      },
+      "itemTemplate": [
+       {
+        "type": "heading",
+        "text": {
+         "item": "name"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Name",
+        "value": {
+         "item": "name"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Kind",
+        "value": {
+         "item": "kind"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Source",
+        "value": {
+         "item": "source"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Runtime",
+        "value": {
+         "item": "runtime"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Port",
+        "value": {
+         "item": "port"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Public address",
+        "value": {
+         "template": "{item.slug}-agt.novamail.store"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Status",
+        "value": {
+         "item": "status"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Auto restart",
+        "value": {
+         "item": "autoRestart"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Battery guard",
+        "value": {
+         "item": "batteryGuard"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Environment",
+        "value": {
+         "item": "envSummary"
+        }
+       }
+      ],
+      "emptyText": "This deployment no longer exists.",
+      "menu": [
+       {
+        "label": "Start",
+        "icon": "Play",
+        "action": {
+         "type": "deployment.start",
+         "deploymentId": {
+          "item": "id"
+         }
+        }
+       },
+       {
+        "label": "Stop",
+        "icon": "Square",
+        "action": {
+         "type": "deployment.stop",
+         "deploymentId": {
+          "item": "id"
+         }
+        }
+       },
+       {
+        "label": "Restart",
+        "icon": "Refresh",
+        "action": {
+         "type": "deployment.restart",
+         "deploymentId": {
+          "item": "id"
+         }
+        }
+       },
+       {
+        "label": "Snapshot",
+        "icon": "Download",
+        "action": {
+         "type": "deployment.snapshot",
+         "deploymentId": {
+          "item": "id"
+         }
+        }
+       },
+       {
+        "label": "Delete",
+        "icon": "Close",
+        "action": {
+         "type": "deployment.delete",
+         "deploymentId": {
+          "item": "id"
+         },
+         "confirm": {
+          "title": "Delete deployment",
+          "text": "It stops now and leaves the Deploy list. Its files stay on the phone and it can be restored from Settings within 7 days; after that it is removed for good."
+         }
+        },
+        "destructive": true
+       }
+      ]
+     },
+     {
+      "type": "section",
+      "title": "Live logs"
+     },
+     {
+      "type": "logView",
+      "query": {
+       "source": "deploymentLogs",
+       "filter": [
+        {
+         "field": "deploymentId",
+         "op": "eq",
+         "value": {
+          "param": "deployment"
+         }
+        }
+       ]
+      },
+      "lines": 50,
+      "textField": "text"
+     }
+    ]
+   },
+   {
+    "id": "deployment-new",
+    "title": "New Deployment",
+    "nodes": [
+     {
+      "type": "text",
+      "text": "Supervised from the first second"
+     },
+     {
+      "type": "section",
+      "title": "Source"
+     },
+     {
+      "type": "field",
+      "id": "source",
+      "kind": "radio",
+      "label": "Source",
+      "initial": "Git URL",
+      "options": [
+       "Git URL",
+       "Upload bundle",
+       "Agent job"
+      ]
+     },
+     {
+      "type": "conditional",
+      "when": {
+       "op": "eq",
+       "args": [
+        {
+         "field": "source"
+        },
+        {
+         "lit": "Git URL"
+        }
+       ]
+      },
+      "children": [
+       {
+        "type": "text",
+        "text": "A public GitHub repo. The app fetches it as a tarball and extracts it into the deployment."
+       },
+       {
+        "type": "form",
+        "id": "new-git",
+        "children": [
+         {
+          "type": "field",
+          "id": "name",
+          "kind": "text",
+          "label": "Name",
+          "required": true
+         },
+         {
+          "type": "field",
+          "id": "git-url",
+          "kind": "text",
+          "label": "Repository URL",
+          "placeholder": "github.com/owner/repo"
+         },
+         {
+          "type": "field",
+          "id": "runtime",
+          "kind": "select",
+          "label": "Runtime",
+          "initial": "node18",
+          "options": [
+           "node18",
+           "python3",
+           "shell"
+          ]
+         },
+         {
+          "type": "field",
+          "id": "command",
+          "kind": "text",
+          "label": "Start command",
+          "initial": "npm start"
+         },
+         {
+          "type": "field",
+          "id": "port",
+          "kind": "number",
+          "label": "Port",
+          "initial": "0"
+         },
+         {
+          "type": "field",
+          "id": "env",
+          "kind": "envRows",
+          "label": "Environment"
+         },
+         {
+          "type": "field",
+          "id": "auto-restart",
+          "kind": "toggle",
+          "label": "Auto restart on crash",
+          "initial": "true"
+         },
+         {
+          "type": "field",
+          "id": "battery-guard",
+          "kind": "toggle",
+          "label": "Battery guard for heavy work",
+          "initial": "true"
+         }
+        ],
+        "submitLabel": "Deploy to this phone",
+        "submitAction": {
+         "type": "deployment.createFromGit",
+         "params": {
+          "name": {
+           "field": "name"
+          },
+          "gitUrl": {
+           "field": "git-url"
+          },
+          "runtime": {
+           "field": "runtime"
+          },
+          "command": {
+           "field": "command"
+          },
+          "port": {
+           "field": "port"
+          },
+          "env": {
+           "field": "env"
+          },
+          "autoRestart": {
+           "field": "auto-restart"
+          },
+          "batteryGuard": {
+           "field": "battery-guard"
+          }
+         },
+         "auth": "device"
+        }
+       }
+      ]
+     },
+     {
+      "type": "conditional",
+      "when": {
+       "op": "eq",
+       "args": [
+        {
+         "field": "source"
+        },
+        {
+         "lit": "Upload bundle"
+        }
+       ]
+      },
+      "children": [
+       {
+        "type": "form",
+        "id": "new-bundle",
+        "children": [
+         {
+          "type": "field",
+          "id": "bundle-name",
+          "kind": "text",
+          "label": "Name",
+          "required": true
+         },
+         {
+          "type": "field",
+          "id": "bundle",
+          "kind": "file",
+          "label": "Bundle"
+         },
+         {
+          "type": "field",
+          "id": "bundle-runtime",
+          "kind": "select",
+          "label": "Runtime",
+          "initial": "node18",
+          "options": [
+           "node18",
+           "python3",
+           "shell"
+          ]
+         },
+         {
+          "type": "field",
+          "id": "bundle-command",
+          "kind": "text",
+          "label": "Start command",
+          "initial": "npm start"
+         },
+         {
+          "type": "field",
+          "id": "bundle-port",
+          "kind": "number",
+          "label": "Port",
+          "initial": "0"
+         },
+         {
+          "type": "field",
+          "id": "bundle-env",
+          "kind": "envRows",
+          "label": "Environment"
+         },
+         {
+          "type": "field",
+          "id": "bundle-auto-restart",
+          "kind": "toggle",
+          "label": "Auto restart on crash",
+          "initial": "true"
+         },
+         {
+          "type": "field",
+          "id": "bundle-battery-guard",
+          "kind": "toggle",
+          "label": "Battery guard for heavy work",
+          "initial": "true"
+         }
+        ],
+        "submitLabel": "Deploy to this phone",
+        "submitAction": {
+         "type": "deployment.createFromBundle",
+         "params": {
+          "name": {
+           "field": "bundle-name"
+          },
+          "bundle": {
+           "field": "bundle"
+          },
+          "runtime": {
+           "field": "bundle-runtime"
+          },
+          "command": {
+           "field": "bundle-command"
+          },
+          "port": {
+           "field": "bundle-port"
+          },
+          "env": {
+           "field": "bundle-env"
+          },
+          "autoRestart": {
+           "field": "bundle-auto-restart"
+          },
+          "batteryGuard": {
+           "field": "bundle-battery-guard"
+          }
+         },
+         "auth": "device"
+        }
+       }
+      ]
+     },
+     {
+      "type": "conditional",
+      "when": {
+       "op": "eq",
+       "args": [
+        {
+         "field": "source"
+        },
+        {
+         "lit": "Agent job"
+        }
+       ]
+      },
+      "children": [
+       {
+        "type": "card",
+        "children": [
+         {
+          "type": "heading",
+          "text": "Phoenix deploys to this phone with signed agent jobs."
+         },
+         {
+          "type": "text",
+          "text": "They arrive on their own, verify against the baked Phoenix key, and start supervised. Nothing to fill in here."
+         },
+         {
+          "type": "text",
+          "text": "Job signing: Ed25519 · verified"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "caption",
+      "text": {
+       "template": "Public address: {field.name}-agt.novamail.store"
+      }
+     },
+     {
+      "type": "caption",
+      "text": "Gets its own subdomain and secrets vault on deploy."
+     }
+    ]
+   },
+   {
+    "id": "templates",
+    "title": "Templates",
+    "nodes": [
+     {
+      "type": "list",
+      "id": "templates",
+      "query": {
+       "source": "templates"
+      },
+      "itemTemplate": [
+       {
+        "type": "heading",
+        "text": {
+         "item": "name"
+        }
+       },
+       {
+        "type": "caption",
+        "text": {
+         "item": "description"
+        }
+       }
+      ],
+      "emptyText": "No templates",
+      "tapAction": {
+       "type": "nav.screen",
+       "screen": "template-detail",
+       "params": {
+        "template": {
+         "item": "id"
+        }
+       }
+      }
+     }
+    ]
+   },
+   {
+    "id": "template-detail",
+    "title": "Configure",
+    "requiredParams": [
+     "template"
+    ],
+    "nodes": [
+     {
+      "type": "list",
+      "id": "template",
+      "query": {
+       "source": "templates",
+       "filter": [
+        {
+         "field": "id",
+         "op": "eq",
+         "value": {
+          "param": "template"
+         }
+        }
+       ],
+       "limit": 1
+      },
+      "itemTemplate": [
+       {
+        "type": "heading",
+        "text": {
+         "item": "name"
+        }
+       },
+       {
+        "type": "caption",
+        "text": {
+         "item": "description"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Start command",
+        "value": {
+         "item": "command"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Port",
+        "value": {
+         "item": "port"
+        }
+       },
+       {
+        "type": "caption",
+        "text": {
+         "template": "Environment: {item.envDefaults}"
+        }
+       },
+       {
+        "type": "caption",
+        "text": {
+         "template": "Files: {item.fileNames}"
+        }
+       }
+      ],
+      "emptyText": "This template no longer exists."
+     },
+     {
+      "type": "form",
+      "id": "template-deploy",
+      "children": [
+       {
+        "type": "field",
+        "id": "name",
+        "kind": "text",
+        "label": "Name"
+       },
+       {
+        "type": "field",
+        "id": "port",
+        "kind": "number",
+        "label": "Port"
+       },
+       {
+        "type": "field",
+        "id": "command",
+        "kind": "text",
+        "label": "Start command"
+       },
+       {
+        "type": "field",
+        "id": "env",
+        "kind": "envRows",
+        "label": "Environment"
+       },
+       {
+        "type": "field",
+        "id": "auto-restart",
+        "kind": "toggle",
+        "label": "Auto restart on crash",
+        "initial": "true"
+       },
+       {
+        "type": "field",
+        "id": "battery-guard",
+        "kind": "toggle",
+        "label": "Battery guard for heavy work",
+        "initial": "true"
+       }
+      ],
+      "submitLabel": "Deploy to this phone",
+      "submitAction": {
+       "type": "deployment.createFromTemplate",
+       "template": {
+        "param": "template"
+       },
+       "params": {
+        "name": {
+         "field": "name"
+        },
+        "port": {
+         "field": "port"
+        },
+        "command": {
+         "field": "command"
+        },
+        "env": {
+         "field": "env"
+        },
+        "autoRestart": {
+         "field": "auto-restart"
+        },
+        "batteryGuard": {
+         "field": "battery-guard"
+        }
+       },
+       "auth": "device"
+      }
+     },
+     {
+      "type": "caption",
+      "text": {
+       "template": "Public address: {field.name}-agt.novamail.store"
+      }
+     }
+    ]
+   },
+   {
+    "id": "console",
+    "title": "Console",
+    "nodes": [
+     {
+      "type": "terminal"
+     }
+    ]
+   },
+   {
+    "id": "agent",
+    "title": "Agent",
+    "nodes": [
+     {
+      "type": "section",
+      "title": "Phoenix"
+     },
+     {
+      "type": "keyValue",
+      "label": "Channel",
+      "value": "Outbound realtime · Firebase + Supabase"
+     },
+     {
+      "type": "keyValue",
+      "label": "Job signing",
+      "value": "Ed25519 · verified"
+     },
+     {
+      "type": "keyValue",
+      "label": "Inbound ports",
+      "value": "None open, ever"
+     },
+     {
+      "type": "section",
+      "title": "Permission scopes"
+     },
+     {
+      "type": "bulletList",
+      "items": [
+       "Deploy, restart and stop services",
+       "Read logs and telemetry",
+       "Run console commands",
+       "Manage snapshots and backups"
+      ]
+     },
+     {
+      "type": "section",
+      "title": "Trusted agents"
+     },
+     {
+      "type": "list",
+      "id": "agents",
+      "query": {
+       "source": "agents"
+      },
+      "itemTemplate": [
+       {
+        "type": "heading",
+        "text": {
+         "item": "id"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Role",
+        "value": {
+         "item": "role"
+        }
+       }
+      ],
+      "emptyText": "No agents admitted yet",
+      "menu": [
+       {
+        "label": "Get watch link",
+        "icon": "Globe",
+        "action": {
+         "type": "capability.invoke",
+         "capability": "watch.link",
+         "params": {
+          "agent": {
+           "item": "id"
+          }
+         }
+        }
+       },
+       {
+        "label": "Get desktop link",
+        "icon": "Layers",
+        "action": {
+         "type": "capability.invoke",
+         "capability": "xfce.link",
+         "params": {
+          "agent": {
+           "item": "id"
+          }
+         }
+        }
+       }
+      ]
+     },
+     {
+      "type": "section",
+      "title": "Admit an agent"
+     },
+     {
+      "type": "text",
+      "text": "Phoenix is the main agent. Any other agent here was admitted by you or by Phoenix, signs with its own key, and every job it sends is stamped with its name. Revoking an agent ends its access at once; the main agent cannot be revoked."
+     }
+    ]
+   },
+   {
+    "id": "settings",
+    "title": "Settings",
+    "nodes": [
+     {
+      "type": "text",
+      "text": "Status only. This app sets itself up."
+     },
+     {
+      "type": "section",
+      "title": "Connection"
+     },
+     {
+      "type": "text",
+      "text": "The tunnel token and the Supabase anon key live in the repo's GitHub secrets and are baked into the build. No pasting, no typing, nothing to set up."
+     },
+     {
+      "type": "keyValue",
+      "label": "Cloudflare tunnel token",
+      "value": "Baked into this build"
+     },
+     {
+      "type": "keyValue",
+      "label": "Supabase anon key",
+      "value": "Baked into this build"
+     },
+     {
+      "type": "keyValue",
+      "label": "Phoenix trust key",
+      "value": "Baked into this build"
+     },
+     {
+      "type": "keyValue",
+      "label": "Realtime key",
+      "value": "Delivered by Phoenix"
+     },
+     {
+      "type": "keyValue",
+      "label": "FCM push",
+      "value": "Registered, token on file with Phoenix"
+     },
+     {
+      "type": "section",
+      "title": "Host"
+     },
+     {
+      "type": "keyValue",
+      "label": "Device id",
+      "value": {
+       "binding": {
+        "source": "hostTelemetry",
+        "field": "deviceId",
+        "id": "host"
+       }
+      }
+     },
+     {
+      "type": "keyValue",
+      "label": "App version",
+      "value": "1.7.0"
+     },
+     {
+      "type": "section",
+      "title": "Add-ons"
+     },
+     {
+      "type": "list",
+      "id": "addons",
+      "query": {
+       "source": "addons"
+      },
+      "itemTemplate": [
+       {
+        "type": "heading",
+        "text": {
+         "item": "name"
+        }
+       },
+       {
+        "type": "keyValue",
+        "label": "Version",
+        "value": {
+         "item": "version"
+        }
+       }
+      ],
+      "emptyText": "No add-ons installed"
+     },
+     {
+      "type": "section",
+      "title": "Diagnostics"
+     },
+     {
+      "type": "button",
+      "label": "Diagnostics",
+      "icon": "Pulse",
+      "action": {
+       "type": "nav.diagnostics"
+      }
+     },
+     {
+      "type": "button",
+      "label": "Show latest exit",
+      "icon": "Pulse",
+      "action": {
+       "type": "capability.invoke",
+       "capability": "exit.info",
+       "params": {}
+      }
+     },
+     {
+      "type": "section",
+      "title": "About"
+     },
+     {
+      "type": "keyValue",
+      "label": "App",
+      "value": "AGT"
+     },
+     {
+      "type": "keyValue",
+      "label": "App version",
+      "value": "1.7.0"
+     }
+    ]
+   }
+  ]
+ }
+}

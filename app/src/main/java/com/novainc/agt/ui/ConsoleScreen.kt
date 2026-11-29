@@ -116,7 +116,7 @@ import kotlinx.coroutines.delay
  * focuses the input and raises the soft keyboard.
  */
 @Composable
-fun ConsoleScreen() {
+fun TerminalConsole() {
     val context = LocalContext.current
     val runtime = remember { AgtRuntime.get(context) }
     val clipboard = LocalClipboardManager.current

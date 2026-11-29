@@ -29,15 +29,20 @@ sealed class Expr {
     data class Lit(val value: Any?) : Expr()
     data class Field(val id: String) : Expr()
     data class Item(val path: String) : Expr()
+
+    /** Grammar generation 4: one of the screen's declared params. */
+    data class Param(val name: String) : Expr()
     data class Op(val op: String, val args: List<Expr>) : Expr()
     data class Fn(val fn: String, val args: List<Expr>) : Expr()
 }
 
-/** What an expression can see: the screen's field values and, in
- * an item template, the current row. Nothing else exists. */
+/** What an expression can see: the screen's field values, in
+ * an item template the current row, and (generation 4) the
+ * screen's declared params. Nothing else exists. */
 data class EvalScope(
     val fields: Map<String, String> = emptyMap(),
-    val item: Map<String, Any?>? = null
+    val item: Map<String, Any?>? = null,
+    val params: Map<String, String> = emptyMap()
 ) {
     fun withItem(row: Map<String, Any?>): EvalScope = copy(item = row)
 }
@@ -74,6 +79,11 @@ object ExprParser {
                 val path = obj.str("item") ?: return null
                 if (!isPath(path)) return null
                 Expr.Item(path)
+            }
+            obj.has("param") -> {
+                val name = obj.str("param") ?: return null
+                if (!FeatureGrammar.SLUG.matches(name)) return null
+                Expr.Param(name)
             }
             obj.has("op") -> {
                 val op = obj.str("op") ?: return null
@@ -134,6 +144,7 @@ object ExprEval {
         is Expr.Lit -> expr.value
         is Expr.Field -> scope.fields[expr.id]
         is Expr.Item -> scope.item?.let { rowValue(it, expr.path) }
+        is Expr.Param -> scope.params[expr.name]
         is Expr.Op -> evalOp(expr, scope)
         is Expr.Fn -> evalFn(expr, scope)
     }
@@ -301,7 +312,8 @@ object ExprEval {
 
 /** {placeholder} resolution for generation 2 display text:
  * {fieldId} resolves from fields, {item.path} from the current
- * row. Unknown placeholders are left exactly as written. */
+ * row and (generation 4) {param.name} from the screen's params.
+ * Unknown placeholders are left exactly as written. */
 object TemplateText {
     private val PLACEHOLDER = Regex("""\{([A-Za-z0-9_.-]+)\}""")
 
@@ -313,6 +325,8 @@ object TemplateText {
                     scope.item?.let {
                         ExprEval.asText(ExprEval.rowValue(it, key.removePrefix("item.")))
                     } ?: m.value
+                key.startsWith("param.") ->
+                    scope.params[key.removePrefix("param.")] ?: m.value
                 scope.fields.containsKey(key) -> scope.fields.getValue(key)
                 else -> m.value
             }

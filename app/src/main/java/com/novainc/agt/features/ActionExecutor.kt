@@ -61,16 +61,38 @@ interface DeploymentOps {
      * an environment override over the template's own env. */
     fun createFromTemplate(templateId: String, params: Map<String, String>): String =
         throw UnsupportedOperationException("template creation is not available")
+
+    /** Grammar generation 4: create a deployment from a git URL.
+     * [params] carries every form field: name, gitUrl, runtime,
+     * command, port, env (a JSON object string), autoRestart and
+     * batteryGuard ("true" or "false"). */
+    fun createFromGit(params: Map<String, String>): String =
+        throw UnsupportedOperationException("git creation is not available")
+
+    /** Grammar generation 4: create a deployment from an uploaded
+     * bundle. [params] is the createFromGit set with "bundle" (the
+     * staged bundle file's path) in place of "gitUrl". */
+    fun createFromBundle(params: Map<String, String>): String =
+        throw UnsupportedOperationException("bundle creation is not available")
 }
 
 /** Where a nav action points; the UI performs the navigation. */
 sealed class NavTarget {
     object Console : NavTarget()
     data class DeploymentDetail(val deploymentId: String) : NavTarget()
-    data class Screen(val screenId: String) : NavTarget()
+
+    /** A spec screen, with (generation 4) the params it is
+     * opened with. */
+    data class Screen(
+        val screenId: String,
+        val params: Map<String, String> = emptyMap()
+    ) : NavTarget()
     data class Tab(val dest: TabDest) : NavTarget()
     data class Link(val linkId: String) : NavTarget()
     object Back : NavTarget()
+
+    /** Grammar generation 4: the compiled diagnostic ladder. */
+    object Diagnostics : NavTarget()
 }
 
 class ActionExecutor(
@@ -167,6 +189,10 @@ class ActionExecutor(
         val confirmationText: String,
         val modifiers: ActionModifiers = ActionModifiers.NONE,
         val itemSnapshot: Map<String, String> = emptyMap(),
+        /** Grammar generation 4: the screen params the action was
+         * prepared under, so execution-time revalidation resolves
+         * param references against the same values. */
+        val paramSnapshot: Map<String, String> = emptyMap(),
         internal val resolvedFull: Resolved = Resolved()
     )
 
@@ -180,6 +206,7 @@ class ActionExecutor(
         is FeatureAction.Deployment -> true
         is DeploymentRefAction -> true
         is DeploymentCreate -> true
+        is DeploymentCreateFull -> true
         is FeatureAction.UrlOpen -> UrlTemplate.usesFields(action.template)
         is FeatureAction.CapabilityInvoke ->
             registry.capability(action.capabilityId)?.sensitiveResult == true
@@ -212,7 +239,8 @@ class ActionExecutor(
         action: FeatureAction,
         fieldValues: Map<String, String>,
         modifiers: ActionModifiers = ActionModifiers.NONE,
-        itemValues: Map<String, String> = emptyMap()
+        itemValues: Map<String, String> = emptyMap(),
+        screenParams: Map<String, String> = emptyMap()
     ): PreparedAction? = prepareCore(
         featureId = feature.id,
         specVersion = specVersion,
@@ -220,7 +248,8 @@ class ActionExecutor(
         modifiers = modifiers,
         fieldValues = fieldValues,
         itemValues = itemValues,
-        ownerNodes = feature.nodes
+        ownerNodes = feature.nodes,
+        screenParams = screenParams
     )
 
     private fun prepareCore(
@@ -230,15 +259,17 @@ class ActionExecutor(
         modifiers: ActionModifiers,
         fieldValues: Map<String, String>,
         itemValues: Map<String, String>,
-        ownerNodes: List<FeatureNode>
+        ownerNodes: List<FeatureNode>,
+        screenParams: Map<String, String> = emptyMap()
     ): PreparedAction? {
         if (action is FormSubmit) {
             val form = ActionWalk.formIn(ownerNodes, action.formId)
                 ?: return null
             if (FormRules.validate(form, fieldValues).isNotEmpty()) return null
         }
-        val resolved = resolve(action, fieldValues, itemValues) ?: return null
-        var text = confirmationText(action, fieldValues, itemValues)
+        val resolved = resolve(action, fieldValues, itemValues, screenParams)
+            ?: return null
+        var text = confirmationText(action, fieldValues, itemValues, screenParams)
             ?: fallbackText(action, resolved) ?: return null
         if (modifiers.confirmText != null) {
             text = text + "\n" + modifiers.confirmText
@@ -255,6 +286,7 @@ class ActionExecutor(
             confirmationText = text,
             modifiers = modifiers,
             itemSnapshot = resolved.itemSnapshot,
+            paramSnapshot = resolved.paramSnapshot,
             resolvedFull = resolved
         )
     }
@@ -271,6 +303,7 @@ class ActionExecutor(
                 "Open deployment ${resolved.deploymentId ?: ""}?"
             is NavBack -> "Go back?"
             is NavScreen -> "Open ${action.screenId}?"
+            is NavDiagnostics -> "Open diagnostics?"
             is NavTabAction -> "Switch tabs?"
             is NavLink -> "Open the linked screen?"
             is ClipboardCopy -> "Copy to the clipboard?"
@@ -462,7 +495,8 @@ class ActionExecutor(
         if (candidates.isEmpty()) return false
         return candidates.any { (candidate, _) ->
             val resolved = resolve(
-                candidate, prepared.fieldSnapshot, prepared.itemSnapshot
+                candidate, prepared.fieldSnapshot, prepared.itemSnapshot,
+                prepared.paramSnapshot
             )
             resolved != null &&
                 fingerprintOf(candidate, resolved) == prepared.fingerprint
@@ -476,6 +510,9 @@ class ActionExecutor(
         val host: String? = null,
         val fieldSnapshot: Map<String, String> = emptyMap(),
         val itemSnapshot: Map<String, String> = emptyMap(),
+        /** Grammar generation 4: the screen params used during
+         * resolution, recorded like the field snapshot. */
+        val paramSnapshot: Map<String, String> = emptyMap(),
         /** The resolved target deployment id, for actions whose
          * target comes from an [IdRef]. */
         val deploymentId: String? = null,
@@ -516,8 +553,10 @@ class ActionExecutor(
         params: Map<String, ParamValue>,
         fieldValues: Map<String, String>,
         itemValues: Map<String, String>,
+        screenParams: Map<String, String>,
         usedFields: MutableMap<String, String>,
-        usedItems: MutableMap<String, String>
+        usedItems: MutableMap<String, String>,
+        usedParams: MutableMap<String, String>
     ): Map<String, String>? {
         val out = mutableMapOf<String, String>()
         for ((name, pv) in params) {
@@ -533,6 +572,11 @@ class ActionExecutor(
                     out[name] = v
                     usedItems[pv.path] = v
                 }
+                is ParamValue.FromParam -> {
+                    val v = screenParams[pv.name] ?: return null
+                    out[name] = v
+                    usedParams[pv.name] = v
+                }
             }
         }
         return out
@@ -541,10 +585,12 @@ class ActionExecutor(
     private fun resolve(
         action: FeatureAction,
         fieldValues: Map<String, String>,
-        itemValues: Map<String, String>
+        itemValues: Map<String, String>,
+        screenParams: Map<String, String> = emptyMap()
     ): Resolved? {
         val usedFields = mutableMapOf<String, String>()
         val usedItems = mutableMapOf<String, String>()
+        val usedParams = mutableMapOf<String, String>()
         fun base(
             params: Map<String, String> = emptyMap(),
             url: String? = null,
@@ -561,6 +607,7 @@ class ActionExecutor(
             host = host,
             fieldSnapshot = usedFields.toMap(),
             itemSnapshot = usedItems.toMap(),
+            paramSnapshot = usedParams.toMap(),
             deploymentId = deploymentId,
             value = value,
             inner = inner,
@@ -571,7 +618,8 @@ class ActionExecutor(
         return when (action) {
             is FeatureAction.CapabilityInvoke -> {
                 val params = resolveParams(
-                    action.params, fieldValues, itemValues, usedFields, usedItems
+                    action.params, fieldValues, itemValues, screenParams,
+                    usedFields, usedItems, usedParams
                 ) ?: return null
                 base(params = params)
             }
@@ -599,7 +647,26 @@ class ActionExecutor(
             }
             is DeploymentCreate -> {
                 val params = resolveParams(
-                    action.params, fieldValues, itemValues, usedFields, usedItems
+                    action.params, fieldValues, itemValues, screenParams,
+                    usedFields, usedItems, usedParams
+                ) ?: return null
+                // Grammar generation 4: the template may be named
+                // by a screen param; the effective id is what the
+                // fingerprint and the ops call both use.
+                val effectiveTemplate = if (action.templateParam != null) {
+                    val v = screenParams[action.templateParam] ?: return null
+                    usedParams[action.templateParam] = v
+                    v
+                } else {
+                    action.templateId
+                }
+                if (effectiveTemplate.isBlank()) return null
+                base(params = params, deploymentId = effectiveTemplate)
+            }
+            is DeploymentCreateFull -> {
+                val params = resolveParams(
+                    action.params, fieldValues, itemValues, screenParams,
+                    usedFields, usedItems, usedParams
                 ) ?: return null
                 base(params = params)
             }
@@ -618,9 +685,28 @@ class ActionExecutor(
                 }
                 val scope = EvalScope(
                     fields = fieldValues,
-                    item = itemValues.mapValues { it.value as Any? }
+                    item = itemValues.mapValues { it.value as Any? },
+                    params = screenParams
                 )
                 base(value = ValueResolve.resolveText(value, scope, dataEnv))
+            }
+            is NavScreen -> {
+                // Grammar generation 4: resolve the params the
+                // target screen is opened with, against the same
+                // scope a display value would see.
+                val scope = EvalScope(
+                    fields = fieldValues,
+                    item = itemValues.mapValues { it.value as Any? },
+                    params = screenParams
+                )
+                val resolved = mutableMapOf<String, String>()
+                for ((name, v) in action.params) {
+                    resolved[name] = ValueResolve.resolveText(v, scope, dataEnv)
+                    if (v is Gen2Value.ParamRef) {
+                        screenParams[v.name]?.let { usedParams[v.name] = it }
+                    }
+                }
+                base(params = resolved)
             }
             is ListMove -> {
                 val itemId = itemValues["id"] ?: return null
@@ -628,8 +714,9 @@ class ActionExecutor(
                 base(params = mapOf("itemId" to itemId))
             }
             is FormSubmit -> {
-                val innerResolved = resolve(action.action, fieldValues, itemValues)
-                    ?: return null
+                val innerResolved = resolve(
+                    action.action, fieldValues, itemValues, screenParams
+                ) ?: return null
                 // The inner resolution already recorded its used
                 // fields and items into its own snapshot; the
                 // wrapper's snapshot is the full field map, because
@@ -645,6 +732,7 @@ class ActionExecutor(
                     // against all of them to compare fingerprints.
                     fieldSnapshot = fieldValues,
                     itemSnapshot = innerResolved.itemSnapshot,
+                    paramSnapshot = innerResolved.paramSnapshot,
                     deploymentId = innerResolved.deploymentId,
                     value = innerResolved.value,
                     inner = innerResolved,
@@ -655,18 +743,20 @@ class ActionExecutor(
                 val stepResolved = mutableListOf<Resolved>()
                 val stepFingerprints = mutableListOf<String>()
                 for (step in action.steps) {
-                    val r = resolve(step.action, fieldValues, itemValues)
-                        ?: return null
+                    val r = resolve(
+                        step.action, fieldValues, itemValues, screenParams
+                    ) ?: return null
                     stepResolved.add(r)
                     stepFingerprints.add(fingerprintOf(step.action, r))
                     usedFields.putAll(r.fieldSnapshot)
                     usedItems.putAll(r.itemSnapshot)
+                    usedParams.putAll(r.paramSnapshot)
                 }
                 base(steps = stepResolved, stepFingerprints = stepFingerprints)
             }
             is FeatureAction.NavConsole, is NavBack, is ScreenRefresh,
-            is DialogClose -> base()
-            is NavScreen, is NavTabAction, is NavLink,
+            is DialogClose, is NavDiagnostics -> base()
+            is NavTabAction, is NavLink,
             is DialogOpen, is MenuOpen, is MonitorToggle -> base()
         }
     }
@@ -694,7 +784,19 @@ class ActionExecutor(
                     .append(action.windowDays)
             is DeploymentCreate -> {
                 canonical.append("deployment.createFromTemplate|")
-                    .append(action.templateId)
+                    .append(resolved.deploymentId ?: action.templateId)
+                for ((name, value) in resolved.params.toSortedMap()) {
+                    canonical.append('|').append(name).append('=').append(value)
+                }
+            }
+            is DeploymentCreateFull -> {
+                canonical.append(
+                    if (action.kind == "git") {
+                        "deployment.createFromGit|"
+                    } else {
+                        "deployment.createFromBundle|"
+                    }
+                )
                 for ((name, value) in resolved.params.toSortedMap()) {
                     canonical.append('|').append(name).append('=').append(value)
                 }
@@ -708,7 +810,13 @@ class ActionExecutor(
                 canonical.append("nav.deployment|")
                     .append(resolved.deploymentId ?: "")
             is NavBack -> canonical.append("nav.back")
-            is NavScreen -> canonical.append("nav.screen|").append(action.screenId)
+            is NavScreen -> {
+                canonical.append("nav.screen|").append(action.screenId)
+                for ((name, value) in resolved.params.toSortedMap()) {
+                    canonical.append('|').append(name).append('=').append(value)
+                }
+            }
+            is NavDiagnostics -> canonical.append("nav.diagnostics")
             is NavTabAction ->
                 canonical.append("nav.tab|").append(destString(action.dest))
             is NavLink -> canonical.append("nav.link|").append(action.linkId)
@@ -755,7 +863,8 @@ class ActionExecutor(
     private fun confirmationText(
         action: FeatureAction,
         fieldValues: Map<String, String>,
-        itemValues: Map<String, String>
+        itemValues: Map<String, String>,
+        screenParams: Map<String, String> = emptyMap()
     ): String? = when (action) {
         is FeatureAction.Deployment -> deploymentText(action.type, action.deploymentId)
         is DeploymentRefAction -> {
@@ -771,7 +880,35 @@ class ActionExecutor(
                 deploymentText(action.type, id)
             }
         }
-        is DeploymentCreate -> "Create a deployment from the ${action.templateId} template?"
+        is DeploymentCreate -> {
+            val effective = if (action.templateParam != null) {
+                screenParams[action.templateParam]
+            } else {
+                action.templateId
+            }
+            if (effective.isNullOrBlank()) {
+                null
+            } else {
+                "Create a deployment from the $effective template?"
+            }
+        }
+        is DeploymentCreateFull -> {
+            val resolved = resolve(action, fieldValues, itemValues, screenParams)
+            if (resolved == null) {
+                null
+            } else {
+                val name = resolved.params["name"]?.takeIf { it.isNotBlank() }
+                    ?: "a deployment"
+                if (action.kind == "git") {
+                    "Create $name from ${resolved.params["gitUrl"] ?: "a git URL"}?"
+                } else {
+                    val bundle = resolved.params["bundle"]
+                        ?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                        ?: "the picked bundle"
+                    "Create $name from the bundle $bundle?"
+                }
+            }
+        }
         is FeatureAction.UrlOpen -> {
             val effective = fieldValues + itemValues.mapKeys { "item.${it.key}" }
             val resolved = UrlTemplate.resolve(action.template, effective)
@@ -779,7 +916,7 @@ class ActionExecutor(
             else "Open ${resolved.url} in your browser? Host: ${resolved.host}"
         }
         is FeatureAction.CapabilityInvoke -> {
-            val resolved = resolve(action, fieldValues, itemValues)
+            val resolved = resolve(action, fieldValues, itemValues, screenParams)
             if (resolved == null) null
             else {
                 val desc = registry.description(action.capabilityId)
@@ -789,10 +926,12 @@ class ActionExecutor(
                     .joinToString(", ") { "${it.key}: ${it.value}" } + ")"
             }
         }
-        is FormSubmit -> confirmationText(action.action, fieldValues, itemValues)
+        is FormSubmit -> confirmationText(
+            action.action, fieldValues, itemValues, screenParams
+        )
         is ActionChain -> {
             val first = action.steps.firstOrNull()?.let {
-                confirmationText(it.action, fieldValues, itemValues)
+                confirmationText(it.action, fieldValues, itemValues, screenParams)
             }
             if (first == null) null
             else if (action.steps.size == 1) first
@@ -881,19 +1020,41 @@ class ActionExecutor(
             }
         }
         is DeploymentCreate -> {
+            val effectiveTemplate = resolved.deploymentId ?: action.templateId
             log.started(
                 featureId, "deployment.createFromTemplate",
-                mapOf("template" to action.templateId) + resolved.params
+                mapOf("template" to effectiveTemplate) + resolved.params
             )
             try {
                 val message = deployments.createFromTemplate(
-                    action.templateId, resolved.params
+                    effectiveTemplate, resolved.params
                 )
                 log.completed(featureId, "deployment.createFromTemplate")
                 Outcome.Message(message)
             } catch (e: Exception) {
                 val reason = e.message ?: "template creation failed"
                 log.failed(featureId, "deployment.createFromTemplate", reason)
+                Outcome.Failed(reason)
+            }
+        }
+        is DeploymentCreateFull -> {
+            val type = if (action.kind == "git") {
+                "deployment.createFromGit"
+            } else {
+                "deployment.createFromBundle"
+            }
+            log.started(featureId, type, resolved.params)
+            try {
+                val message = if (action.kind == "git") {
+                    deployments.createFromGit(resolved.params)
+                } else {
+                    deployments.createFromBundle(resolved.params)
+                }
+                log.completed(featureId, type)
+                Outcome.Message(message)
+            } catch (e: Exception) {
+                val reason = e.message ?: "creation failed"
+                log.failed(featureId, type, reason)
                 Outcome.Failed(reason)
             }
         }
@@ -920,7 +1081,14 @@ class ActionExecutor(
                 Outcome.Navigate(NavTarget.DeploymentDetail(id))
             }
         }
-        is NavScreen -> Outcome.Navigate(NavTarget.Screen(action.screenId))
+        is NavScreen -> Outcome.Navigate(
+            NavTarget.Screen(action.screenId, resolved.params)
+        )
+        is NavDiagnostics -> {
+            log.started(featureId, "nav.diagnostics", emptyMap())
+            log.completed(featureId, "nav.diagnostics")
+            Outcome.Navigate(NavTarget.Diagnostics)
+        }
         is NavTabAction -> Outcome.Navigate(NavTarget.Tab(action.dest))
         is NavLink -> Outcome.Navigate(NavTarget.Link(action.linkId))
         is NavBack -> Outcome.Navigate(NavTarget.Back)

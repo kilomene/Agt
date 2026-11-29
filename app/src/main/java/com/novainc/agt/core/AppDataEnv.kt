@@ -32,6 +32,7 @@ class AppDataEnv(
         "deploymentLogs" -> logRows()
         "agents" -> agentRows(query)
         "addons" -> addonRows()
+        "templates" -> templateRows()
         "jobs" -> jobRows()
         "exitRecords" -> exitRows()
         "hostTelemetry" -> listOf(hostRow())
@@ -71,6 +72,23 @@ class AppDataEnv(
                     "owner" to (d.owner ?: ""),
                     "autoRestart" to d.autoRestart,
                     "batteryGuard" to d.batteryGuard,
+                    // The runtime word, derived from the start
+                    // command exactly as the native UI derived it
+                    // (ui/Theme.kt runtimeLabel).
+                    "runtime" to when {
+                        d.command.startsWith("node") -> "Node 18"
+                        d.command.startsWith("python3") -> "Python 3"
+                        else -> "Linux VM"
+                    },
+                    // Environment variable NAMES only. Values are
+                    // secrets-adjacent and never enter the data
+                    // layer; the native detail screen masked them
+                    // for the same reason.
+                    "envSummary" to if (d.env.isEmpty()) {
+                        "None"
+                    } else {
+                        d.env.keys.joinToString(", ")
+                    },
                     "createdAt" to d.createdAt.toDouble(),
                     "deleted" to (d.deletedAt != null),
                     "deletedAt" to d.deletedAt?.toDouble(),
@@ -162,6 +180,23 @@ class AppDataEnv(
             row
         }
     }
+
+    /** Grammar generation 4: the compiled-in template catalogue
+     * as rows, read from deploy/Templates.kt and nothing else. */
+    private fun templateRows(): List<Map<String, Any?>> =
+        com.novainc.agt.deploy.Templates.all.map { t ->
+            mapOf<String, Any?>(
+                "id" to t.id,
+                "name" to t.name,
+                "description" to t.description,
+                "blurb" to t.blurb,
+                "icon" to t.icon.name,
+                "command" to t.command,
+                "port" to t.port.toDouble(),
+                "envDefaults" to t.env.mapValues { it.value as Any? },
+                "fileNames" to t.files.keys.toList()
+            )
+        }
 
     private fun addonRows(): List<Map<String, Any?>> =
         runtime.addons.list().map { installed ->

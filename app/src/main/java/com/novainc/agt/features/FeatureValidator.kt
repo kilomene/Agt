@@ -81,14 +81,20 @@ class FeatureValidator(
         if (specFormat != FeatureGrammar.SPEC_FORMAT.toLong() &&
             specFormat != FeatureGrammar.SPEC_FORMAT_SHELL.toLong() &&
             specFormat != FeatureGrammar.SPEC_FORMAT_GEN2.toLong() &&
-            specFormat != FeatureGrammar.SPEC_FORMAT_GEN3.toLong()
+            specFormat != FeatureGrammar.SPEC_FORMAT_GEN3.toLong() &&
+            specFormat != FeatureGrammar.SPEC_FORMAT_GEN4.toLong()
         ) {
             return Outcome.Rejected("unsupported specFormat: $specFormat")
         }
         // Generation 3 (format 4) is the generation 2 grammar plus
         // its four additions, so gen2Mode covers both; gen3Mode
-        // gates only the additions themselves.
-        val gen3Mode = specFormat == FeatureGrammar.SPEC_FORMAT_GEN3.toLong()
+        // gates only the additions themselves. Generation 4
+        // (format 5) carries the gen2 and gen3 grammars whole, so
+        // both modes are on for it; gen4Mode gates only the gen4
+        // additions and removals.
+        val gen4Mode = specFormat == FeatureGrammar.SPEC_FORMAT_GEN4.toLong()
+        val gen3Mode = specFormat == FeatureGrammar.SPEC_FORMAT_GEN3.toLong() ||
+            gen4Mode
         val gen2Mode = specFormat == FeatureGrammar.SPEC_FORMAT_GEN2.toLong() ||
             gen3Mode
         val specVersion = body.long("specVersion")
@@ -102,6 +108,12 @@ class FeatureValidator(
         val minCore = body.long("minCoreVersion")
             ?: return Outcome.Rejected("missing or non-integer minCoreVersion")
         if (minCore < 0) return Outcome.Rejected("negative minCoreVersion")
+        if (gen4Mode && minCore < 34) {
+            return Outcome.Rejected(
+                "specFormat 5 requires minCoreVersion 34 or above " +
+                    "(Grammar Generation 4); document declares $minCore"
+            )
+        }
         if (minCore > appVersionCode) {
             return Outcome.Rejected("document requires app versionCode $minCore")
         }
@@ -181,7 +193,8 @@ class FeatureValidator(
                 appVersionCode = appVersionCode,
                 deploymentExists = deploymentExists,
                 addonExists = addonExists,
-                gen3 = true
+                gen3 = true,
+                gen4 = gen4Mode
             )
         } else {
             gen2Parser
@@ -213,10 +226,35 @@ class FeatureValidator(
         ) {
             validateShell(
                 body, features, notes, gen2Mode, components,
-                parser, gen3Mode, effectiveIcons
+                parser, gen3Mode, effectiveIcons, gen4Mode
             )
         } else {
             null
+        }
+        // Grammar generation 4: a nav.screen action that does not
+        // supply a param the target screen declares required is a
+        // validation error in the owning feature. (Shell screens,
+        // the drawer and the fabs are checked inside validateShell,
+        // where their owners live.) The feature is dropped, the
+        // document survives.
+        if (gen4Mode && shell != null) {
+            val byId = shell.screens
+            val offenders = features.filter { f ->
+                ActionWalk.actionsIn(f.nodes).any { (a, _) ->
+                    a is NavScreen &&
+                        byId[a.screenId]?.requiredParams
+                            ?.any { it !in a.params.keys } == true
+                }
+            }
+            for (f in offenders) {
+                features.remove(f)
+                rejections.add(
+                    FeatureRejection(
+                        f.id,
+                        "nav.screen misses a required param of its target screen"
+                    )
+                )
+            }
         }
         // ---- Generation 2 top-level sections ----
         val gen2 = if (gen2Mode) {
@@ -273,7 +311,8 @@ class FeatureValidator(
         components: Map<String, JsonArray> = emptyMap(),
         parser: Gen2Parse = gen2Parser,
         gen3: Boolean = false,
-        effectiveIcons: Set<String> = iconNames
+        effectiveIcons: Set<String> = iconNames,
+        gen4: Boolean = false
     ): ValidatedShell? {
         val shellEl = body.get("shell") ?: return null
         val shellObj = shellEl.asObjectOrNull()
@@ -326,7 +365,7 @@ class FeatureValidator(
         tabsEl.asJsonArray.forEachIndexed { index, el ->
             val tab = validateTab(
                 el, index, featureIds, screenIds, seenDests, notes,
-                parser, gen3, effectiveIcons
+                parser, gen3, effectiveIcons, gen4
             ) ?: return@forEachIndexed
             seenDests.add(tab.dest)
             tabs.add(tab)
@@ -344,7 +383,14 @@ class FeatureValidator(
         } else {
             tabs
         }
-        val withRecovery = ensureNativeRecoveryTabs(capped, notes)
+        // Grammar generation 4: no native recovery route exists
+        // to append, because there are no native destinations at
+        // all. The tabs stand exactly as published.
+        val withRecovery = if (gen4) {
+            capped
+        } else {
+            ensureNativeRecoveryTabs(capped, notes)
+        }
         // Generation 3 shell additions: each degrades on its own,
         // the way deployMenu does. A bad drawer or shell fab drops
         // with a note; the shell itself survives untouched.
@@ -364,8 +410,52 @@ class FeatureValidator(
                 null
             }
         }
+        var survivingScreens: List<ShellScreen> = screens
+        if (gen4) {
+            // A nav.screen action that does not supply a param
+            // its target screen declares required is a validation
+            // error in the owner: the owning screen is dropped,
+            // and a drawer or fab carrying one drops with it.
+            val byId = screens.associateBy { it.id }
+            fun missesRequired(action: FeatureAction): Boolean =
+                action is NavScreen &&
+                    byId[action.screenId]?.requiredParams
+                        ?.any { it !in action.params.keys } == true
+            survivingScreens = screens.filter { s ->
+                val bad = ActionWalk.actionsIn(s.nodes).any { (a, _) ->
+                    missesRequired(a)
+                } || (s.fab != null && missesRequired(s.fab.action))
+                if (bad) {
+                    notes.add(
+                        "shell: screen ${s.id} dropped: nav.screen " +
+                            "misses a required param of its target screen"
+                    )
+                }
+                !bad
+            }
+            if (drawer != null) {
+                val d = drawer
+                val badEntry = (d.items + d.footer).firstOrNull {
+                    missesRequired(it.action)
+                }
+                if (badEntry != null) {
+                    notes.add(
+                        "shell: drawer dropped: an entry's nav.screen " +
+                            "misses a required param of its target screen"
+                    )
+                    drawer = null
+                }
+            }
+            if (shellFab != null && missesRequired(shellFab.action)) {
+                notes.add(
+                    "shell: fab dropped: its nav.screen misses a " +
+                        "required param of its target screen"
+                )
+                shellFab = null
+            }
+        }
         return ValidatedShell(
-            withRecovery, screens.associateBy { it.id }, drawer, shellFab
+            withRecovery, survivingScreens.associateBy { it.id }, drawer, shellFab
         )
     }
 
@@ -417,7 +507,8 @@ class FeatureValidator(
         notes: MutableList<String>,
         parser: Gen2Parse = gen2Parser,
         gen3: Boolean = false,
-        effectiveIcons: Set<String> = iconNames
+        effectiveIcons: Set<String> = iconNames,
+        gen4: Boolean = false
     ): ShellTab? {
         fun skip(reason: String): ShellTab? {
             notes.add("shell: skipped tab $index: $reason")
@@ -427,6 +518,14 @@ class FeatureValidator(
         val destRaw = obj.string("dest") ?: return skip("tab has no dest")
         val dest = ShellSpec.parseDest(destRaw)
             ?: return skip("tab dest is malformed: $destRaw")
+        if (gen4 && dest is TabDest.Native) {
+            // Grammar generation 4: a shell tab dest is only
+            // feature:<id> or screen:<slug>. There are no native
+            // screens left for a native dest to name.
+            return skip(
+                "native tab destinations are removed at specFormat 5: $destRaw"
+            )
+        }
         when (dest) {
             is TabDest.Feature ->
                 if (dest.id !in featureIds) {

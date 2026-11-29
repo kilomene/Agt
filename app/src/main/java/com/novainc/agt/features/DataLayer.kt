@@ -211,6 +211,7 @@ object ValueResolve {
         is Gen2Value.Bool -> v.value
         is Gen2Value.FieldRef -> scope.fields[v.fieldId]
         is Gen2Value.ItemRef -> scope.item?.let { ExprEval.rowValue(it, v.path) }
+        is Gen2Value.ParamRef -> scope.params[v.name]
         is Gen2Value.BindingRef -> data.row(v.source, v.id)?.let {
             ExprEval.rowValue(it, v.field)
         }
