@@ -80,8 +80,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.Image
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import com.google.zxing.qrcode.QRCodeWriter
 import com.novainc.agt.addons.AddonManifest
 import com.novainc.agt.core.AgtRuntime
@@ -210,23 +208,18 @@ class RenderEnv(
     val activeForm: String? = null,
     val formAttempted: Set<String> = emptySet(),
     val runAction: (FeatureAction, ActionModifiers, Map<String, String>) -> Unit,
-    val embed: @Composable (String) -> Unit,
-    /** Grammar generation 4: the params the screen was opened
-     * with. Every scope the renderer builds carries them, so
-     * param.<name> resolves in bindings, filters, expressions
-     * and text templates. */
-    val params: Map<String, String> = emptyMap()
+    val embed: @Composable (String) -> Unit
 ) {
-    val scope: EvalScope get() = EvalScope(fields, item, params)
+    val scope: EvalScope get() = EvalScope(fields, item)
 
     fun withItem(newItem: Map<String, Any?>?): RenderEnv = RenderEnv(
         runtime, owner, spec, fields, onField, data, deployments, addons,
-        ui, tick, newItem, activeForm, formAttempted, runAction, embed, params
+        ui, tick, newItem, activeForm, formAttempted, runAction, embed
     )
 
     fun withForm(formId: String?, attempted: Set<String>): RenderEnv = RenderEnv(
         runtime, owner, spec, fields, onField, data, deployments, addons,
-        ui, tick, item, formId, attempted, runAction, embed, params
+        ui, tick, item, formId, attempted, runAction, embed
     )
 
     /** The item context as the flat string map actions consume. */
@@ -780,15 +773,6 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
         is QrCode -> Gen2QrCode(node, env)
         is MediaPlayerNode -> Gen2MediaPlayer(node, env)
         is ScreenshotView -> Gen2Screenshot(node, env)
-        is com.novainc.agt.features.TerminalNode -> {
-            // Grammar generation 4: the live shell console
-            // component, placed like any other node. Among other
-            // nodes it takes a fixed-height block, the way the
-            // embed it replaces did; as a screen's only node the
-            // shell screen renders it full-size instead.
-            Box(Modifier.fillMaxWidth().height(480.dp)) { TerminalConsole() }
-            Spacer(Modifier.height(10.dp))
-        }
         is FormNode -> Gen2Form(node, env)
         is FlowNode -> Gen2Flow(node, env)
         is UseNode -> Unit // expanded by the validator; never rendered
@@ -1278,124 +1262,6 @@ private fun Gen2Field(node: FeatureNode.Field, env: RenderEnv) {
                     }
                 }
             }
-            "envRows" -> {
-                // Grammar generation 4: a repeatable key/value
-                // editor. The field value is the rows serialized
-                // as one JSON object string; rows live in local
-                // state while editing so a duplicate key (a form
-                // error, flagged by FormRules) never collapses a
-                // row mid-typing.
-                var rows by remember(node.id) {
-                    mutableStateOf(parseEnvRows(value))
-                }
-                LaunchedEffect(value) {
-                    if (serializeEnvRows(rows) != value) {
-                        rows = parseEnvRows(value)
-                    }
-                }
-                fun write(next: List<Pair<String, String>>) {
-                    rows = next
-                    set(serializeEnvRows(next))
-                }
-                Text(node.label, color = AgtColors.TextDim, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                rows.forEachIndexed { i, row ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            EnvCell(row.first, "KEY") { nk ->
-                                write(rows.toMutableList().also {
-                                    it[i] = nk to row.second
-                                })
-                            }
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Box(Modifier.weight(1f)) {
-                            EnvCell(row.second, "value") { nv ->
-                                write(rows.toMutableList().also {
-                                    it[i] = row.first to nv
-                                })
-                            }
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        StepperButton("-") {
-                            write(rows.filterIndexed { j, _ -> j != i })
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StepperButton("+") { write(rows + ("" to "")) }
-                    Spacer(Modifier.width(8.dp))
-                    Text("Add variable", color = AgtColors.TextDim, fontSize = 13.sp)
-                }
-            }
-            "file" -> {
-                // Grammar generation 4: the bundle picker. The
-                // pick is a user gesture; the chosen file is
-                // copied into app-private staging and the field
-                // value becomes the staged path the create action
-                // consumes. The spec never reads device storage.
-                val context = LocalContext.current
-                val pickerScope = androidx.compose.runtime.rememberCoroutineScope()
-                val launcher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.GetContent()
-                ) { uri ->
-                    if (uri != null) {
-                        pickerScope.launch(Dispatchers.IO) {
-                            try {
-                                val dir = java.io.File(
-                                    context.filesDir, "features/staging"
-                                ).apply { mkdirs() }
-                                val staged = java.io.File(
-                                    dir,
-                                    "bundle-${System.currentTimeMillis()}.zip"
-                                )
-                                context.contentResolver.openInputStream(uri)
-                                    ?.use { input ->
-                                        staged.outputStream().use { out ->
-                                            input.copyTo(out)
-                                        }
-                                    }
-                                withContext(Dispatchers.Main) {
-                                    set(staged.absolutePath)
-                                }
-                            } catch (e: Exception) {
-                                // A failed copy leaves the field
-                                // unset; the form says so at submit.
-                            }
-                        }
-                    }
-                }
-                Text(node.label, color = AgtColors.TextDim, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(AgtColors.SurfaceHigh)
-                        .border(1.dp, AgtColors.Stroke, RoundedCornerShape(12.dp))
-                        .clickable { launcher.launch("application/zip") }
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        LineIcon(IconKind.Upload, AgtColors.Gold, Modifier.size(18.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            if (value.isEmpty()) {
-                                "Pick a bundle (.zip)"
-                            } else {
-                                java.io.File(value).name
-                            },
-                            color = if (value.isEmpty()) {
-                                AgtColors.TextDim
-                            } else {
-                                AgtColors.TextPrimary
-                            },
-                            fontSize = 14.sp
-                        )
-                    }
-                }
-            }
             else -> AgtField(value, set, node.label, placeholder = node.initial ?: "")
         }
         // Live validation: shown once the enclosing form has been
@@ -1410,59 +1276,6 @@ private fun Gen2Field(node: FeatureNode.Field, env: RenderEnv) {
         }
     }
 }
-
-/** One cell of the envRows editor: a borderless-feel input in
- * the field chrome, without the label line AgtTextInput draws. */
-@Composable
-private fun EnvCell(value: String, placeholder: String, onChange: (String) -> Unit) {
-    BasicTextField(
-        value = value,
-        onValueChange = onChange,
-        singleLine = true,
-        textStyle = TextStyle(
-            color = AgtColors.TextPrimary,
-            fontSize = 14.sp,
-            fontFamily = FontFamily.Monospace
-        ),
-        cursorBrush = androidx.compose.ui.graphics.SolidColor(AgtColors.Gold),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(AgtColors.SurfaceHigh)
-            .border(1.dp, AgtColors.Stroke, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        decorationBox = { inner ->
-            if (value.isEmpty()) {
-                Text(placeholder, color = AgtColors.TextDim, fontSize = 14.sp)
-            }
-            inner()
-        }
-    )
-}
-
-/** The envRows field value as editable rows. A value that does
- * not parse as a JSON object of strings reads as no rows; the
- * form rules flag it at submit time. */
-private fun parseEnvRows(raw: String): List<Pair<String, String>> {
-    if (raw.isBlank()) return emptyList()
-    return try {
-        val obj = com.google.gson.JsonParser.parseString(raw).asJsonObject
-        obj.entrySet().map { (k, v) ->
-            k to if (v.isJsonPrimitive) v.asString else ""
-        }
-    } catch (e: Exception) {
-        emptyList()
-    }
-}
-
-/** Rows back to the field value: a JSON object string, built by
- * hand so duplicate keys survive serialization and FormRules
- * can flag them instead of an overwrite hiding them. */
-private fun serializeEnvRows(rows: List<Pair<String, String>>): String =
-    rows.joinToString(",", "{", "}") { (k, v) ->
-        com.google.gson.JsonPrimitive(k).toString() + ":" +
-            com.google.gson.JsonPrimitive(v).toString()
-    }
 
 @Composable
 private fun StepperButton(label: String, onTap: () -> Unit) {

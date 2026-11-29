@@ -282,146 +282,26 @@ class AgtRuntime private constructor(private val context: Context) {
             val template = com.novainc.agt.deploy.Templates.all
                 .firstOrNull { it.id == templateId }
                 ?: throw IllegalStateException("unknown template: $templateId")
-            val name = dedupeName(
-                params["name"]?.takeIf { it.isNotBlank() } ?: template.name
-            )
-            val port = params["port"]?.toIntOrNull() ?: template.port
-            val command = params["command"]?.takeIf { it.isNotBlank() }
-                ?: template.command
-            // Generation 2 behavior is preserved: every param
-            // that is not a named form field stays an environment
-            // override. Grammar generation 4 adds the named fields
-            // (command, env, autoRestart, batteryGuard): "env" is
-            // the envRows JSON object and merges last, and the
-            // two toggles reach the record, defaulting on when a
-            // spec omits them (the silent battery-guard-off defect
-            // of the old template path ends here).
-            val reserved = setOf(
-                "name", "port", "command", "env",
-                "autoRestart", "batteryGuard"
-            )
-            var env = template.env + params.filterKeys { it !in reserved }
-            params["env"]?.takeIf { it.isNotBlank() }?.let {
-                env = env + parseEnvParam(it)
-            }
-            val created = deployEngine.createFromTemplate(
-                template, name,
-                command = command,
-                port = port,
-                env = env,
-                autoRestart = params["autoRestart"] != "false",
-                batteryGuard = params["batteryGuard"] != "false"
-            )
-            supervisor.start(created)
-            return "Created and started $name from the ${template.name} template"
-        }
-
-        /** The first free variant of [base]: the name itself, or
-         * "Name 2", "Name 3", and so on, exactly as the native
-         * forms suggested names. */
-        private fun dedupeName(base: String): String {
             val taken = store.loadDeployments()
                 .filter { it.deletedAt == null }
                 .map { it.name }
                 .toSet()
-            if (base !in taken) return base
-            var suffix = 2
-            while ("$base $suffix" in taken) suffix++
-            return "$base $suffix"
-        }
-
-        /** The envRows field value: a JSON object of strings.
-         * Anything else is a form error with the native wording. */
-        private fun parseEnvParam(raw: String): Map<String, String> {
-            val obj = try {
-                com.google.gson.JsonParser.parseString(raw).asJsonObject
-            } catch (e: Exception) {
-                throw IllegalStateException("Environment rows are not valid")
+            var name = params["name"]?.takeIf { it.isNotBlank() }
+                ?: template.name
+            if (name in taken) {
+                var suffix = 2
+                while ("$name $suffix" in taken) suffix++
+                name = "$name $suffix"
             }
-            val out = mutableMapOf<String, String>()
-            for ((key, value) in obj.entrySet()) {
-                if (!value.isJsonPrimitive || !value.asJsonPrimitive.isString) {
-                    throw IllegalStateException("Environment rows are not valid")
-                }
-                out[key] = value.asString
+            val port = params["port"]?.toIntOrNull() ?: template.port
+            val env = template.env + params.filterKeys {
+                it != "name" && it != "port"
             }
-            return out
-        }
-
-        /** The native form's runtime presets, verbatim: node18
-         * runs "npm start", python3 runs "python3 main.py", the
-         * shell runs "bash start.sh". A command left blank takes
-         * the selected runtime's preset; a command still holding
-         * another runtime's preset follows the runtime switch,
-         * exactly as the native form rewrote it; anything the
-         * user actually typed is kept. */
-        private fun presetCommand(runtime: String?, raw: String): String {
-            val presets = mapOf(
-                "node18" to "npm start",
-                "python3" to "python3 main.py",
-                "shell" to "bash start.sh"
+            val created = deployEngine.createFromTemplate(
+                template, name, port = port, env = env
             )
-            val preset = presets[runtime]
-            return when {
-                raw.isBlank() -> preset ?: "npm start"
-                preset != null && raw in presets.values && raw != preset ->
-                    preset
-                else -> raw
-            }
-        }
-
-        private fun createName(params: Map<String, String>): String {
-            val base = params["name"]?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("Give the deployment a name.")
-            return dedupeName(base)
-        }
-
-        private fun createEnv(params: Map<String, String>): Map<String, String> =
-            params["env"]?.takeIf { it.isNotBlank() }
-                ?.let { parseEnvParam(it) } ?: emptyMap()
-
-        override fun createFromGit(params: Map<String, String>): String {
-            val name = createName(params)
-            val gitUrl = params["gitUrl"]?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("Paste a valid GitHub repo URL.")
-            val command = presetCommand(params["runtime"], params["command"] ?: "")
-            val created = kotlinx.coroutines.runBlocking {
-                deployEngine.createFromGit(
-                    url = gitUrl,
-                    name = name,
-                    command = command,
-                    port = params["port"]?.toIntOrNull() ?: 0,
-                    env = createEnv(params),
-                    autoRestart = params["autoRestart"] != "false",
-                    batteryGuard = params["batteryGuard"] != "false"
-                )
-            }
             supervisor.start(created)
-            return "Created and started $name from Git"
-        }
-
-        override fun createFromBundle(params: Map<String, String>): String {
-            val name = createName(params)
-            val bundlePath = params["bundle"]?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("Pick a bundle file first.")
-            val bundle = java.io.File(bundlePath)
-            if (!bundle.isFile) {
-                throw IllegalStateException("Pick a bundle file first.")
-            }
-            val command = presetCommand(params["runtime"], params["command"] ?: "")
-            val created = kotlinx.coroutines.runBlocking {
-                deployEngine.createFromBundle(
-                    bundle = bundle,
-                    name = name,
-                    command = command,
-                    port = params["port"]?.toIntOrNull() ?: 0,
-                    env = createEnv(params),
-                    autoRestart = params["autoRestart"] != "false",
-                    batteryGuard = params["batteryGuard"] != "false"
-                )
-            }
-            supervisor.start(created)
-            return "Created and started $name from the bundle"
+            return "Created and started $name from the ${template.name} template"
         }
     }
 

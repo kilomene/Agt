@@ -42,31 +42,6 @@ class FeatureHost(
     }
 
     /**
-     * Grammar generation 4: the built-in default spec, parsed from
-     * the app asset through the same validator as any published
-     * spec. It defines the entire surface when no valid published
-     * spec exists, and a published spec replaces it wholesale.
-     * It is not a cache entry: it never touches the watermark,
-     * the cache ladder or the network path.
-     */
-    @Volatile
-    var builtinSpec: ValidatedSpec? = null
-        private set
-
-    /** Install the built-in default spec (called once at startup
-     * with the validated asset, or null when the asset failed
-     * validation, in which case the compiled default shell is
-     * the last-resort fallback exactly as before). */
-    fun installBuiltin(spec: ValidatedSpec?) {
-        builtinSpec = spec
-    }
-
-    /** The spec the UI renders and the executor authorizes
-     * against: the published spec when one is active, otherwise
-     * the built-in default spec. */
-    val currentOrBuiltin: ValidatedSpec? get() = current ?: builtinSpec
-
-    /**
      * Load the startup spec from cache. Returns the active spec, or
      * null for an empty feature set. Never throws.
      */

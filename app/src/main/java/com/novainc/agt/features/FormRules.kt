@@ -72,38 +72,6 @@ object FormRules {
         if (field.kind == "slug" && !FeatureGrammar.SLUG.matches(value)) {
             return fail("${field.label} must be a slug")
         }
-        if (field.kind == "envRows") {
-            // Grammar generation 4: the value is a JSON object of
-            // strings. Bounds: at most 64 rows, keys are
-            // environment names of at most 64 chars, values at
-            // most 2048 chars, and a duplicate key in the raw
-            // text is an error, never a silent overwrite.
-            val obj = try {
-                com.google.gson.JsonParser.parseString(value).asJsonObject
-            } catch (e: Exception) {
-                return fail("${field.label} is not a valid environment")
-            }
-            if (obj.size() > 64) {
-                return fail("${field.label} has too many rows")
-            }
-            val keyPattern = Regex("[A-Za-z_][A-Za-z0-9_]*")
-            val rawKeys = Regex("\"([A-Za-z_][A-Za-z0-9_]*)\"\\s*:")
-                .findAll(value).map { it.groupValues[1] }.toList()
-            if (rawKeys.size != obj.size()) {
-                return fail("${field.label} has a duplicate key")
-            }
-            for ((key, entry) in obj.entrySet()) {
-                if (!keyPattern.matches(key) || key.length > 64) {
-                    return fail("${field.label} has a bad variable name: $key")
-                }
-                if (!entry.isJsonPrimitive || !entry.asJsonPrimitive.isString) {
-                    return fail("${field.label} values must be text")
-                }
-                if (entry.asString.length > 2048) {
-                    return fail("${field.label} has a value that is too long")
-                }
-            }
-        }
         return null
     }
 }

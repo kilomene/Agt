@@ -37,22 +37,8 @@ class Gen2Parse(
      * with the effective icon set (built-in names plus the
      * document's validated spec icon names) for format 4
      * documents only; formats 1 to 3 never see gen3 keys. */
-    private val gen3: Boolean = false,
-    /** Grammar generation 4 (specFormat 5): when true, the gen4
-     * additions parse (deployment creation actions, envRows and
-     * file fields, the terminal node, the templates source,
-     * screen params) and the gen4 removals apply (no native tab
-     * destinations, no embed node). Only format 5 documents are
-     * ever parsed with this set. */
-    private val gen4: Boolean = false
+    private val gen3: Boolean = false
 ) {
-    private companion object {
-        /** Open param names (the deployment.create family): a
-         * plain identifier, so the generation 4 contract params
-         * gitUrl, autoRestart and batteryGuard are expressible. */
-        val PARAM_NAME = Regex("^[A-Za-z_][A-Za-z0-9_]{0,63}$")
-    }
-
     /** Parse context for one feature, screen or dialog body. */
     private class Ctx(
         val ownerRef: String,
@@ -170,28 +156,7 @@ class Gen2Parse(
         } else {
             null
         }
-        // Grammar generation 4: the params this screen must be
-        // opened with, declared by name.
-        val requiredParams = mutableListOf<String>()
-        if (gen4) {
-            obj.get("requiredParams")?.let { el ->
-                if (!el.isJsonArray) {
-                    throw Gen2Reject("screen $id requiredParams is not an array")
-                }
-                if (el.asJsonArray.size() > 8) {
-                    throw Gen2Reject("screen $id declares too many required params")
-                }
-                for (entry in el.asJsonArray) {
-                    val name = entry.asStringOrNull()
-                        ?: throw Gen2Reject("screen $id required param is not a string")
-                    if (!FeatureGrammar.SLUG.matches(name)) {
-                        throw Gen2Reject("screen $id required param is not a slug: $name")
-                    }
-                    requiredParams.add(name)
-                }
-            }
-        }
-        return ShellScreen(id, title, nodes, linkId, fab, requiredParams)
+        return ShellScreen(id, title, nodes, linkId, fab)
     }
 
     private fun parseRequires(obj: JsonObject, featureId: String): FeatureRequires {
@@ -375,8 +340,7 @@ class Gen2Parse(
             // qrScan, which has no backing capture stack) rejects
             // the feature rather than silently dropping the field.
             if (kind !in FeatureGrammar.FIELD_KINDS &&
-                kind !in FeatureGrammar.GEN2_FIELD_KINDS &&
-                !(gen4 && kind in FeatureGrammar.GEN4_FIELD_KINDS)
+                kind !in FeatureGrammar.GEN2_FIELD_KINDS
             ) {
                 throw Gen2Reject("$ownerRef field $fid has unknown kind: $kind")
             }
@@ -508,8 +472,7 @@ class Gen2Parse(
         }
         val obj = el.asObjectOrNull() ?: return skip("node is not an object")
         val type = obj.string("type") ?: return skip("node has no type")
-        val allTypes = FeatureGrammar.NODE_TYPES + FeatureGrammar.GEN2_NODE_TYPES +
-            if (gen4) FeatureGrammar.GEN4_NODE_TYPES else emptySet()
+        val allTypes = FeatureGrammar.NODE_TYPES + FeatureGrammar.GEN2_NODE_TYPES
         // The grammar is closed: an unknown node type rejects the
         // feature (Tier 1), it is never silently skipped. A spec
         // that names a node this build does not know is a spec
@@ -529,16 +492,6 @@ class Gen2Parse(
             }
             "divider" -> FeatureNode.Divider
             "embed" -> {
-                if (gen4) {
-                    // Grammar generation 4 removes the embed node:
-                    // every former embed surface is ordinary nodes
-                    // over the data layer, and the console is the
-                    // terminal node. A format 5 document carrying
-                    // an embed is rejected at the carrying screen.
-                    throw Gen2Reject(
-                        "${ctx.ownerRef} uses an embed node, removed at specFormat 5"
-                    )
-                }
                 if (!ctx.allowEmbed) {
                     return skip("embed is only valid in shell screens")
                 }
@@ -614,13 +567,6 @@ class Gen2Parse(
             return parseNodes(arr.asJsonArray, childCtx, path)
         }
         return when (type) {
-            "terminal" -> {
-                // Grammar generation 4: the live shell console
-                // component. It carries no configuration at all;
-                // the spec only places it.
-                if (!gen4) return skip("terminal is a generation 4 node")
-                TerminalNode
-            }
             "heading" -> {
                 val level = obj.longOrNull("level") ?: 1L
                 if (level !in 1..3) return skip("heading level out of range")
@@ -1032,9 +978,7 @@ class Gen2Parse(
         // a query against data that does not exist must never
         // degrade into an empty list the user cannot tell apart
         // from real emptiness.
-        if (source !in FeatureGrammar.DATA_SOURCES &&
-            !(gen4 && source in FeatureGrammar.GEN4_DATA_SOURCES)
-        ) {
+        if (source !in FeatureGrammar.DATA_SOURCES) {
             throw Gen2Reject("${ctx.ownerRef} query names unknown source: $source")
         }
         val filter = mutableListOf<FilterCond>()
@@ -1195,16 +1139,6 @@ class Gen2Parse(
                 if (!ExprParser.isPath(path)) return null
                 Gen2Value.ItemRef(path)
             }
-            obj.has("param") -> {
-                // Grammar generation 4 screen params. (Inside a
-                // component body this object is the component's
-                // own substitution marker and never reaches here:
-                // expansion replaces it before parsing.)
-                if (!gen4) return null
-                val name = obj.string("param") ?: return null
-                if (!FeatureGrammar.SLUG.matches(name)) return null
-                Gen2Value.ParamRef(name)
-            }
             obj.has("binding") -> {
                 val bo = obj.get("binding")?.asObjectOrNull() ?: return null
                 val source = bo.string("source") ?: return null
@@ -1288,8 +1222,7 @@ class Gen2Parse(
     private fun parseAction(obj: JsonObject, ctx: Ctx): FeatureAction {
         val type = obj.string("type")
             ?: throw Gen2Reject("${ctx.ownerRef} action has no type")
-        val known = FeatureGrammar.ACTION_TYPES + FeatureGrammar.GEN2_ACTION_TYPES +
-            if (gen4) FeatureGrammar.GEN4_ACTION_TYPES else emptySet()
+        val known = FeatureGrammar.ACTION_TYPES + FeatureGrammar.GEN2_ACTION_TYPES
         if (type !in known) {
             throw Gen2Reject("${ctx.ownerRef} has unknown action type: $type")
         }
@@ -1323,38 +1256,13 @@ class Gen2Parse(
                 }
             }
             "deployment.createFromTemplate" -> {
-                // Grammar generation 4: the template may be named
-                // by a screen param, {"template": {"param": "x"}},
-                // so one template-detail screen serves the whole
-                // catalogue. Older formats keep the literal slug.
-                val paramForm = if (gen4) {
-                    obj.get("template")?.asObjectOrNull()?.string("param")
-                } else {
-                    null
+                val template = obj.string("template")
+                    ?: throw Gen2Reject("${ctx.ownerRef} createFromTemplate has no template")
+                if (!FeatureGrammar.SLUG.matches(template)) {
+                    throw Gen2Reject("${ctx.ownerRef} createFromTemplate template is not a slug")
                 }
-                if (paramForm != null) {
-                    if (!FeatureGrammar.SLUG.matches(paramForm)) {
-                        throw Gen2Reject(
-                            "${ctx.ownerRef} createFromTemplate template param is not a slug"
-                        )
-                    }
-                    DeploymentCreate("", parseOpenParams(obj, ctx), paramForm)
-                } else {
-                    val template = obj.string("template")
-                        ?: throw Gen2Reject("${ctx.ownerRef} createFromTemplate has no template")
-                    if (!FeatureGrammar.SLUG.matches(template)) {
-                        throw Gen2Reject("${ctx.ownerRef} createFromTemplate template is not a slug")
-                    }
-                    DeploymentCreate(template, parseOpenParams(obj, ctx))
-                }
+                DeploymentCreate(template, parseOpenParams(obj, ctx))
             }
-            "deployment.createFromGit" -> {
-                DeploymentCreateFull("git", parseOpenParams(obj, ctx))
-            }
-            "deployment.createFromBundle" -> {
-                DeploymentCreateFull("bundle", parseOpenParams(obj, ctx))
-            }
-            "nav.diagnostics" -> NavDiagnostics
             "nav.console" -> FeatureAction.NavConsole
             "nav.deployment" -> {
                 val idEl = obj.get("deploymentId")
@@ -1372,42 +1280,13 @@ class Gen2Parse(
                 if (!FeatureGrammar.SLUG.matches(screen)) {
                     throw Gen2Reject("${ctx.ownerRef} nav.screen screen is not a slug")
                 }
-                // Grammar generation 4: the params the target
-                // screen is opened with.
-                val params = mutableMapOf<String, Gen2Value>()
-                if (gen4) {
-                    obj.get("params")?.let { el ->
-                        val po = el.asObjectOrNull()
-                            ?: throw Gen2Reject("${ctx.ownerRef} nav.screen params is not an object")
-                        if (po.size() > 8) {
-                            throw Gen2Reject("${ctx.ownerRef} nav.screen has too many params")
-                        }
-                        for ((name, v) in po.entrySet()) {
-                            if (!FeatureGrammar.SLUG.matches(name)) {
-                                throw Gen2Reject(
-                                    "${ctx.ownerRef} nav.screen param name is not a slug: $name"
-                                )
-                            }
-                            params[name] = parseValue(v, ctx, asTemplate = false)
-                                ?: throw Gen2Reject(
-                                    "${ctx.ownerRef} nav.screen param $name has a bad value"
-                                )
-                        }
-                    }
-                }
-                NavScreen(screen, params)
+                NavScreen(screen)
             }
             "nav.tab" -> {
                 val destRaw = obj.string("dest")
                     ?: throw Gen2Reject("${ctx.ownerRef} nav.tab has no dest")
                 val dest = ShellSpec.parseDest(destRaw)
                     ?: throw Gen2Reject("${ctx.ownerRef} nav.tab dest is malformed: $destRaw")
-                if (gen4 && dest is TabDest.Native) {
-                    throw Gen2Reject(
-                        "${ctx.ownerRef} nav.tab names a native destination, " +
-                            "removed at specFormat 5"
-                    )
-                }
                 NavTabAction(dest)
             }
             "nav.back" -> NavBack
@@ -1573,13 +1452,8 @@ class Gen2Parse(
         return out
     }
 
-    /** Params with no capability schema (the deployment.create
-     * family): any identifier-named param, values literal, field,
-     * item or (generation 4) param. Generation 4 widened the name
-     * rule from slugs to identifiers because the contract's own
-     * create params are camelCase (gitUrl, autoRestart,
-     * batteryGuard); the bound itself (a plain identifier, at
-     * most 64 chars) is unchanged in spirit. */
+    /** Params with no capability schema (deployment.createFromTemplate):
+     * any slug-named param, values literal, field or item. */
     private fun parseOpenParams(
         actionObj: JsonObject,
         ctx: Ctx
@@ -1589,7 +1463,7 @@ class Gen2Parse(
         val paramsObj = paramsEl.asObjectOrNull()
             ?: throw Gen2Reject("${ctx.ownerRef} params is not an object")
         for ((name, v) in paramsObj.entrySet()) {
-            if (!PARAM_NAME.matches(name)) {
+            if (!FeatureGrammar.SLUG.matches(name)) {
                 throw Gen2Reject("${ctx.ownerRef} has a malformed param name: $name")
             }
             out[name] = parseParamValue(v, ctx, name, ParamSchema(kind = "text"))
@@ -1634,14 +1508,6 @@ class Gen2Parse(
                 throw Gen2Reject("${ctx.ownerRef} param $name item ref is not a path")
             }
             return ParamValue.FromItem(path)
-        }
-        if (gen4 && obj.has("param")) {
-            val pname = obj.string("param")
-                ?: throw Gen2Reject("${ctx.ownerRef} param $name has a bad param ref")
-            if (!FeatureGrammar.SLUG.matches(pname)) {
-                throw Gen2Reject("${ctx.ownerRef} param $name param ref is not a slug")
-            }
-            return ParamValue.FromParam(pname)
         }
         throw Gen2Reject("${ctx.ownerRef} param $name has an invalid value")
     }

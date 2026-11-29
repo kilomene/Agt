@@ -35,8 +35,6 @@ class DeploymentEngine(
         command: String = template.command,
         port: Int = template.port,
         env: Map<String, String> = template.env,
-        autoRestart: Boolean = true,
-        batteryGuard: Boolean = true,
         owner: String = "",
         secrets: List<String> = emptyList()
     ): Deployment {
@@ -58,8 +56,6 @@ class DeploymentEngine(
             workdir = guestWorkdir,
             env = env,
             port = port,
-            autoRestart = autoRestart,
-            batteryGuard = batteryGuard,
             slug = uniqueSlug(name, id, list.map { effectiveSlug(it) }.toSet()),
             owner = owner,
             secrets = secrets

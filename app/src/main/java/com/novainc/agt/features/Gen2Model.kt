@@ -20,12 +20,6 @@ sealed class Gen2Value {
     data class Bool(val value: Boolean) : Gen2Value()
     data class FieldRef(val fieldId: String) : Gen2Value()
     data class ItemRef(val path: String) : Gen2Value()
-
-    /** Grammar generation 4: one of the screen's declared params,
-     * supplied by the navigation that opened the screen. Resolved
-     * from the evaluation scope's param map; a param the screen
-     * was not opened with resolves to null. */
-    data class ParamRef(val name: String) : Gen2Value()
     data class BindingRef(val source: String, val id: String, val field: String) : Gen2Value()
     data class QueryScalar(val query: Query) : Gen2Value()
     data class ExprVal(val expr: Expr) : Gen2Value()
@@ -136,38 +130,11 @@ data class DeploymentRefAction(
 
 data class DeploymentCreate(
     val templateId: String,
-    val params: Map<String, ParamValue>,
-    /** Grammar generation 4: when set, the template id comes from
-     * the named screen param at prepare time and [templateId] is
-     * empty. This is how one template-detail screen serves every
-     * template in the catalogue. */
-    val templateParam: String? = null
-) : FeatureAction()
-
-/** Grammar generation 4: create a deployment from a git URL or an
- * uploaded bundle, with every form parameter carried in [params]
- * and passed through to the engine (name, gitUrl or bundle,
- * runtime, command, port, env, autoRestart, batteryGuard). */
-data class DeploymentCreateFull(
-    /** "git" or "bundle". */
-    val kind: String,
     val params: Map<String, ParamValue>
 ) : FeatureAction()
 
 object NavBack : FeatureAction()
-data class NavScreen(
-    val screenId: String,
-    /** Grammar generation 4: the params the target screen is
-     * opened with, resolved against fields, the current item and
-     * the current screen's own params at prepare time. */
-    val params: Map<String, Gen2Value> = emptyMap()
-) : FeatureAction()
-
-/** Grammar generation 4: open the app's diagnostic ladder and
- * self-test. The ladder is a compiled surface, not a spec screen;
- * this action is the one bridge to it, used by the settings
- * screen of the built-in default spec. */
-object NavDiagnostics : FeatureAction()
+data class NavScreen(val screenId: String) : FeatureAction()
 
 /** nav.deployment whose target is an [IdRef]: the natural row
  * tap inside a list of deployments. */
@@ -349,12 +316,6 @@ data class MediaPlayer(val value: Gen2Value, val kind: String) : FeatureNode()
 /** The latest screenshot a query over the screenshots source
  * returns, rendered as an image. */
 data class ScreenshotView(val query: Query) : FeatureNode()
-
-/** Grammar generation 4: the live shell console component placed
- * inside a spec screen. The terminal is the user's own shell,
- * owned by the foreground service; the spec only decides where
- * it sits, never what it runs. */
-object TerminalNode : FeatureNode()
 
 // ---- Generation 2 nodes: structure ----
 

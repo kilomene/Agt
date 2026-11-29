@@ -69,13 +69,7 @@ data class ShellScreen(
     /** Generation 3: this screen's floating action button. When
      * set it replaces the shell-wide fab for this screen; when
      * null the shell's fab (if any) applies. */
-    val fab: FabDef? = null,
-    /** Grammar generation 4: the params this screen must be
-     * opened with. A nav.screen action that does not supply one
-     * is a validation error in the owning screen or feature, and
-     * opening the screen without one renders a notice instead of
-     * the screen. */
-    val requiredParams: List<String> = emptyList()
+    val fab: FabDef? = null
 )
 
 /** A validated shell: tabs in bar order, screens by id. */

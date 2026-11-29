@@ -82,10 +82,9 @@ fun FeatureScreen(
     onBack: () -> Unit,
     onOpenConsole: () -> Unit,
     onOpenDeployment: (String) -> Unit,
-    onOpenScreen: (String, Map<String, String>) -> Unit = { _, _ -> },
+    onOpenScreen: (String) -> Unit = {},
     onOpenTab: (com.novainc.agt.features.TabDest) -> Unit = {},
-    onOpenLink: (String) -> Unit = {},
-    onOpenDiagnostics: () -> Unit = {}
+    onOpenLink: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -176,8 +175,7 @@ fun FeatureScreen(
             is ActionExecutor.Outcome.Navigate -> when (val t = outcome.target) {
                 is NavTarget.Console -> onOpenConsole()
                 is NavTarget.DeploymentDetail -> onOpenDeployment(t.deploymentId)
-                is NavTarget.Screen -> onOpenScreen(t.screenId, t.params)
-                is NavTarget.Diagnostics -> onOpenDiagnostics()
+                is NavTarget.Screen -> onOpenScreen(t.screenId)
                 is NavTarget.Tab -> onOpenTab(t.dest)
                 is NavTarget.Link -> onOpenLink(t.linkId)
                 is NavTarget.Back -> onBack()
@@ -266,7 +264,7 @@ fun FeatureScreen(
         running = true
         scope.launch(Dispatchers.IO) {
             val outcome = runtime.featureExecutor.executePrepared(prepared) {
-                runtime.featureHost.currentOrBuiltin
+                runtime.featureHost.current
             }
             withContext(Dispatchers.Main) {
                 running = false
