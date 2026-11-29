@@ -76,6 +76,7 @@ import com.novainc.agt.features.DrawerEntry
 import com.novainc.agt.features.EvalScope
 import com.novainc.agt.features.ExprEval
 import com.novainc.agt.features.FeatureAction
+import com.novainc.agt.features.Gen2Value
 import com.novainc.agt.features.NavScreen
 import com.novainc.agt.features.NavTabAction
 import com.novainc.agt.features.NavTarget
@@ -796,7 +797,7 @@ private fun DrawerRow(
             Spacer(Modifier.width(14.dp))
         }
         Text(
-            ValueResolve.resolveText(entry.label, EvalScope(), data),
+            ValueResolve.resolveText(Gen2Value.Lit(entry.label), EvalScope(), data),
             color = if (active) AgtColors.Gold else AgtColors.TextPrimary,
             fontSize = 15.sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
