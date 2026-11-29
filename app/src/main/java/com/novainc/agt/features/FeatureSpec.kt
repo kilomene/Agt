@@ -66,6 +66,20 @@ object FeatureGrammar {
      */
     const val SPEC_FORMAT_GEN2 = 3
 
+    /**
+     * Grammar generation 3 (owner order 2026-11-28): the document
+     * may additionally carry a shell drawer, badges on shell tabs,
+     * a floating action button on shell screens (per-screen or
+     * shell-wide), and a top-level "icons" map defining spec icons
+     * from SVG path data (GRAMMAR-GEN3.md). Exactly those four
+     * additions; the node, action, field and source sets are
+     * unchanged from generation 2, and the same permanent
+     * exclusions hold. Format 4 requires a build that carries this
+     * grammar; older builds reject it at Tier 0 and keep their
+     * cached spec.
+     */
+    const val SPEC_FORMAT_GEN3 = 4
+
     /** Whole-document size cap, in bytes of the raw body (spec section 4). */
     const val MAX_DOC_BYTES = 256 * 1024
 
@@ -214,6 +228,57 @@ object FeatureGrammar {
     const val MAX_COMPONENT_DEPTH = 6
     const val MAX_QUERY_FILTERS = 16
     const val MAX_FIELD_OPTIONS = 64
+
+    // ---- Grammar generation 3 (specFormat 4) ----
+
+    /** Spec icon names: lowercase, so they can never shadow a
+     * built-in icon name by spelling; the validator additionally
+     * rejects any name that collides with a built-in name when
+     * case is ignored. */
+    val SPEC_ICON_NAME = Regex("^[a-z][a-z0-9-]*$")
+
+    /** The one viewBox generation 3 admits for spec icons. */
+    const val SPEC_ICON_VIEWBOX = 24
+
+    // Generation 3 bounds (GRAMMAR-GEN3 section 4). None of these
+    // may be weakened to make a spec pass.
+    const val MAX_SPEC_ICONS = 64
+    const val MAX_ICON_PATHS = 16
+    const val MAX_ICON_PATH_CHARS = 2048
+    const val MAX_ICON_TOTAL_CHARS = 8192
+
+    /** Drawer entry cap per list (items and footer separately),
+     * matching the menu item cap generation 2 already applies. */
+    const val MAX_DRAWER_ITEMS = 16
+
+    /** The tones a tab or drawer badge may carry. */
+    val BADGE_TONES = setOf("neutral", "gold", "amber", "danger")
+
+    /** The tones a floating action button may carry: the badge
+     * node's tone set, which is the design system's full set. */
+    val FAB_TONES = setOf("neutral", "gold", "emerald", "amber", "danger")
+
+    /** The SVG path commands a spec icon path may use, absolute
+     * and relative. Path data containing any other letter is not
+     * path data at all in this grammar. */
+    val SPEC_ICON_PATH_COMMANDS = setOf(
+        'M', 'L', 'H', 'V', 'C', 'S', 'Q', 'T', 'A', 'Z',
+        'm', 'l', 'h', 'v', 'c', 's', 'q', 't', 'a', 'z'
+    )
+
+    /** Every character legal in spec icon path data: the commands
+     * above, digits, the number punctuation SVG allows, commas
+     * and whitespace. Anything else is a hard reject. */
+    fun isSpecIconPathData(data: String): Boolean {
+        if (data.isEmpty()) return false
+        for (c in data) {
+            val ok = c in SPEC_ICON_PATH_COMMANDS ||
+                c in '0'..'9' || c == '.' || c == ',' || c == '+' ||
+                c == '-' || c == ' ' || c == '\t' || c == '\n' || c == '\r'
+            if (!ok) return false
+        }
+        return true
+    }
 }
 
 /** A binding to local app state. Bindings never execute anything. */
@@ -342,7 +407,14 @@ data class ValidatedSpec(
     /** The validated generation 2 sections (specFormat 3):
      * components, dialogs, menus, monitors, the deploy menu and
      * the image host allowlist. Null for formats 1 and 2. */
-    val gen2: ValidatedGen2? = null
+    val gen2: ValidatedGen2? = null,
+    /** The validated spec icons (specFormat 4): the document's
+     * own icon definitions by name, each already checked against
+     * the path-data rules and the generation 3 bounds. Empty for
+     * formats 1 to 3 and for format 4 documents that define no
+     * icons. Entries that failed validation are absent; a name
+     * absent here resolves exactly like an unknown icon. */
+    val icons: Map<String, SpecIcon> = emptyMap()
 ) {
     val visibleFeatures: List<ValidatedFeature> get() = features.filter { it.visible }
 

@@ -264,7 +264,7 @@ fun SpecScreenBody(nodes: List<FeatureNode>, env: RenderEnv) {
 
 /** Dialogs, menus and viewers for the active spec, if any. */
 @Composable
-private fun Gen2Overlays(env: RenderEnv) {
+internal fun Gen2Overlays(env: RenderEnv) {
     val gen2 = env.spec?.gen2
     // Dialog: a bottom sheet card with the dialog's own nodes.
     env.ui.openDialogId?.let { dialogId ->
@@ -416,6 +416,7 @@ fun SpecNodes(nodes: List<FeatureNode>, env: RenderEnv) {
                     enabled = true,
                     description = (node.action as? FeatureAction.CapabilityInvoke)
                         ?.let { env.runtime.featureExecutor.capabilityDescription(it.capabilityId) },
+                    specIcons = env.spec?.icons ?: emptyMap(),
                     onTap = { env.runAction(node.action, node.modifiers, env.itemValues()) }
                 )
                 Spacer(Modifier.height(10.dp))
@@ -539,7 +540,10 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
         }
         is IconLabel -> {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                LineIcon(iconFor(node.icon), AgtColors.Gold, Modifier.size(18.dp))
+                AgtIcon(
+                    node.icon, AgtColors.Gold, Modifier.size(18.dp),
+                    env.spec?.icons ?: emptyMap()
+                )
                 Spacer(Modifier.width(8.dp))
                 Text(env.textOf(node.text), color = AgtColors.TextPrimary, fontSize = 14.sp)
             }

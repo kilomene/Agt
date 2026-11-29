@@ -20,7 +20,7 @@ enum class IconKind {
     Cpu, Thermometer, Signal,
     Send, Chat, Robot, Globe, Gamepad, Coin, Gauge, Search, Key, Gear,
     ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Check, Upload, Branch,
-    Play, Server, Square, Close
+    Play, Server, Square, Close, Menu
 }
 
 @Composable
@@ -551,6 +551,13 @@ fun LineIcon(kind: IconKind, color: Color, modifier: Modifier = Modifier) {
                     cornerRadius = CornerRadius(w * 0.06f),
                     style = stroke
                 )
+            }
+            IconKind.Menu -> {
+                // Three hand drawn lines, the drawer button glyph
+                // generation 3's shell frame uses.
+                drawLine(color, Offset(w * 0.16f, h * 0.3f), Offset(w * 0.84f, h * 0.3f), strokeWidth = w * 0.08f)
+                drawLine(color, Offset(w * 0.16f, h * 0.5f), Offset(w * 0.84f, h * 0.5f), strokeWidth = w * 0.08f)
+                drawLine(color, Offset(w * 0.16f, h * 0.7f), Offset(w * 0.84f, h * 0.7f), strokeWidth = w * 0.08f)
             }
             IconKind.Server -> {
                 drawRoundRect(

@@ -50,7 +50,11 @@ data class ShellTab(
     val label: String,
     /** Icon name after validation; unknown names are substituted. */
     val icon: String,
-    val iconWasSubstituted: Boolean
+    val iconWasSubstituted: Boolean,
+    /** Generation 3: the tab's badge (dot, literal count or live
+     * bound count), rendered on the tab icon in the bottom bar
+     * only. Null when the tab carries no badge. */
+    val badge: TabBadge? = null
 )
 
 /** One spec-defined screen: a title and the closed node grammar. */
@@ -61,13 +65,25 @@ data class ShellScreen(
     /** Generation 2: the deep-link id that opens this screen
      * (agt://screen/<linkId>), unique per spec. Null when the
      * screen is not link-addressable. */
-    val linkId: String? = null
+    val linkId: String? = null,
+    /** Generation 3: this screen's floating action button. When
+     * set it replaces the shell-wide fab for this screen; when
+     * null the shell's fab (if any) applies. */
+    val fab: FabDef? = null
 )
 
 /** A validated shell: tabs in bar order, screens by id. */
 data class ValidatedShell(
     val tabs: List<ShellTab>,
-    val screens: Map<String, ShellScreen>
+    val screens: Map<String, ShellScreen>,
+    /** Generation 3: the shell's side menu. Null when the spec
+     * defines no drawer: the frame then has no menu button, no
+     * edge swipe and no drawer, exactly as before. */
+    val drawer: DrawerDef? = null,
+    /** Generation 3: the shell-wide floating action button,
+     * shown on every spec screen that does not define its own.
+     * Native screens never show it. */
+    val fab: FabDef? = null
 )
 
 object ShellSpec {

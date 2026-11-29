@@ -64,10 +64,11 @@ class FeatureValidatorTest {
 
     @Test
     fun tier0EnvelopeViolations() {
-        // specFormat 2 is the shell format and 3 is the grammar
-        // generation 2 format; both are accepted. 4 is beyond
-        // every format this build understands.
-        rejected(FeatureTestSupport.envelope(1, "[]", specFormat = 4))
+        // specFormat 2 is the shell format, 3 is the grammar
+        // generation 2 format and 4 is generation 3; all are
+        // accepted. 5 is beyond every format this build
+        // understands.
+        rejected(FeatureTestSupport.envelope(1, "[]", specFormat = 5))
         rejected(FeatureTestSupport.envelope(1, "[]", deviceId = "agt-other"))
         rejected(FeatureTestSupport.envelope(0, "[]"))
         rejected(FeatureTestSupport.envelope(1, "[]", minCoreVersion = 999))

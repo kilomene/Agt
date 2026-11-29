@@ -391,12 +391,16 @@ class ActionExecutor(
     }
 
     /** The node list that owns actions prepared under [ownerId]:
-     * a feature, a "screen:<id>" shell screen or a "dialog:<id>"
-     * dialog definition. Null when the owner is gone or disabled. */
+     * a feature, a "screen:<id>" shell screen, a "dialog:<id>"
+     * dialog definition or the "shell:" frame owner (generation
+     * 3: the drawer and the fabs, which own no nodes of their own
+     * and authorize through [authorizedCandidates] instead). Null
+     * when the owner is gone or disabled. */
     private fun ownerNodesFor(
         ownerId: String,
         current: ValidatedSpec
     ): List<FeatureNode>? = when {
+        ownerId.startsWith("shell:") -> emptyList()
         ownerId.startsWith("screen:") -> {
             val screenId = ownerId.removePrefix("screen:")
             if (screenId in current.disabledIds) {
@@ -418,7 +422,10 @@ class ActionExecutor(
      * action for [ownerId] in [current]: the owner's own actions,
      * plus every dialog's and menu's actions, because a dialog or
      * menu opened from this owner executes its own actions under
-     * the owner's id. */
+     * the owner's id. Generation 3 adds the shell frame's actions
+     * on the same reasoning: the drawer and the fabs belong to
+     * the frame around every owner, so their actions authorize
+     * under whichever owner is showing when they are tapped. */
     private fun authorizedCandidates(
         ownerId: String,
         current: ValidatedSpec
@@ -431,6 +438,18 @@ class ActionExecutor(
         }
         current.gen2?.menus?.values?.forEach { def ->
             def.items.forEach { all += it.action to it.modifiers }
+        }
+        val shell = current.shell
+        if (shell != null) {
+            shell.drawer?.let { drawer ->
+                (drawer.items + drawer.footer).forEach {
+                    all += it.action to it.modifiers
+                }
+            }
+            shell.fab?.let { all += it.action to it.modifiers }
+            shell.screens.values.forEach { screen ->
+                screen.fab?.let { all += it.action to it.modifiers }
+            }
         }
         return all
     }

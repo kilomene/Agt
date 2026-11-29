@@ -22,14 +22,17 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,6 +59,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -64,10 +68,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.novainc.agt.core.AgtRuntime
+import com.novainc.agt.features.ActionExecutor
+import com.novainc.agt.features.ActionModifiers
+import com.novainc.agt.features.DataEnv
+import com.novainc.agt.features.DrawerDef
+import com.novainc.agt.features.DrawerEntry
+import com.novainc.agt.features.EvalScope
+import com.novainc.agt.features.ExprEval
+import com.novainc.agt.features.FeatureAction
+import com.novainc.agt.features.NavScreen
+import com.novainc.agt.features.NavTabAction
+import com.novainc.agt.features.NavTarget
 import com.novainc.agt.features.ShellSpec
 import com.novainc.agt.features.ShellTab
+import com.novainc.agt.features.SpecIcon
+import com.novainc.agt.features.TabBadge
 import com.novainc.agt.features.TabDest
 import com.novainc.agt.features.ValidatedShell
+import com.novainc.agt.features.ValidatedSpec
+import com.novainc.agt.features.ValueResolve
+import com.novainc.agt.features.shellOwnerFeature
 import com.novainc.agt.core.AgtService
 import com.novainc.agt.core.ConnectionState
 import com.novainc.agt.core.HeartbeatLog
@@ -78,6 +98,8 @@ import com.novainc.agt.legs.FirebaseLeg
 import com.novainc.agt.legs.TunnelLeg
 import com.novainc.agt.ui.AgentScreen
 import com.novainc.agt.ui.AgtCard
+import com.novainc.agt.ui.AgtIcon
+import com.novainc.agt.ui.BadgePill
 import com.novainc.agt.ui.ConsoleScreen
 import com.novainc.agt.ui.DeploymentDetailScreen
 import com.novainc.agt.ui.DeploymentsScreen
@@ -85,14 +107,22 @@ import com.novainc.agt.ui.GhostButton
 import com.novainc.agt.ui.AgtColors
 import com.novainc.agt.ui.IconKind
 import com.novainc.agt.ui.LineIcon
+import com.novainc.agt.ui.Gen2Overlays
+import com.novainc.agt.ui.Gen2UiState
 import com.novainc.agt.ui.NewDeploymentScreen
+import com.novainc.agt.ui.RenderEnv
 import com.novainc.agt.ui.SettingsScreen
 import com.novainc.agt.ui.StatusPill
 import com.novainc.agt.ui.TemplatesScreen
+import com.novainc.agt.ui.authenticateWithDevice
+import com.novainc.agt.ui.evaluateBoundBadge
 import com.novainc.agt.ui.formatDuration
 import com.novainc.agt.ui.formatGb
 import com.novainc.agt.ui.formatLatency
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -156,12 +186,24 @@ private fun AgtApp() {
     // app exactly as compiled: same five tabs, same screens. A bad
     // shell can fail to change the app; it can never break it.
     var shell by remember { mutableStateOf(ShellSpec.DEFAULT) }
+    var activeSpec by remember { mutableStateOf<ValidatedSpec?>(null) }
     // P2.6: the shell follows the host's observable spec state.
     // A newly accepted spec re-renders the bar the moment it lands;
     // there is no polling loop here anymore.
     LaunchedEffect(Unit) {
         runtime.featureHost.currentFlow.collect { spec ->
             shell = spec?.activeShell ?: ShellSpec.DEFAULT
+            activeSpec = spec
+        }
+    }
+    // Grammar generation 3: bound tab and drawer badges re-render
+    // with the UI's own streams; a five second tick keeps their
+    // counts live on the same cadence the screens refresh at.
+    var badgeTick by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5000)
+            badgeTick++
         }
     }
 
@@ -201,11 +243,210 @@ private fun AgtApp() {
         }
     }
 
-    Column(
+    // ---- Grammar generation 3: the shell frame ----
+    // The drawer and its actions live at frame level: prepared
+    // under the shell frame owner and executed through the same
+    // prepared-action pipeline the screens use, with the same
+    // confirmation and device-auth gates. Drawer open state is
+    // pure UI state: never persisted, never telemetered.
+    val frameScope = rememberCoroutineScope()
+    var drawerOpen by remember { mutableStateOf(false) }
+    val frameUi = remember { Gen2UiState() }
+    var frameConfirm by remember {
+        mutableStateOf<ActionExecutor.PreparedAction?>(null)
+    }
+    var frameMessage by remember { mutableStateOf<String?>(null) }
+    var frameMessageError by remember { mutableStateOf(false) }
+    var frameSensitive by remember { mutableStateOf<String?>(null) }
+    var frameRunning by remember { mutableStateOf(false) }
+
+    fun frameShowOutcome(outcome: ActionExecutor.Outcome) {
+        when (outcome) {
+            is ActionExecutor.Outcome.Message -> {
+                frameMessage = outcome.text
+                frameMessageError = false
+            }
+            is ActionExecutor.Outcome.Sensitive -> {
+                // Display only. Never stored, never logged.
+                frameSensitive = outcome.value
+                frameMessage = null
+            }
+            is ActionExecutor.Outcome.Navigate -> when (val t = outcome.target) {
+                is NavTarget.Console -> goTab(Dest.Console)
+                is NavTarget.DeploymentDetail -> push(Dest.Detail(t.deploymentId))
+                is NavTarget.Screen -> push(Dest.SpecScreen(t.screenId))
+                is NavTarget.Tab -> goTab(destForTab(t.dest))
+                is NavTarget.Link -> openLink(t.linkId)
+                is NavTarget.Back -> pop()
+            }
+            is ActionExecutor.Outcome.CopyText -> {
+                val cm = context.getSystemService(
+                    Context.CLIPBOARD_SERVICE
+                ) as android.content.ClipboardManager
+                cm.setPrimaryClip(
+                    android.content.ClipData.newPlainText("AGT", outcome.text)
+                )
+                frameMessage = "Copied"
+                frameMessageError = false
+            }
+            is ActionExecutor.Outcome.ShareText -> {
+                try {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, outcome.text)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(
+                        Intent.createChooser(intent, "Share")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (e: Exception) {
+                    frameMessage = "Nothing could share that"
+                    frameMessageError = true
+                }
+            }
+            is ActionExecutor.Outcome.Refresh -> frameUi.refreshTick++
+            is ActionExecutor.Outcome.OpenDialog -> {
+                frameUi.openDialogId = outcome.dialogId
+            }
+            is ActionExecutor.Outcome.CloseDialog -> {
+                frameUi.openDialogId = null
+            }
+            is ActionExecutor.Outcome.OpenMenu -> {
+                frameUi.openMenuId = outcome.menuId
+            }
+            is ActionExecutor.Outcome.MoveInList -> {
+                frameMessage = "That action belongs on a screen."
+                frameMessageError = true
+            }
+            is ActionExecutor.Outcome.OpenUrl -> {
+                try {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(outcome.url))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    frameMessage = "Opened ${outcome.host} in your browser"
+                    frameMessageError = false
+                } catch (e: Exception) {
+                    frameMessage = "No browser could open ${outcome.host}"
+                    frameMessageError = true
+                }
+            }
+            is ActionExecutor.Outcome.Failed -> {
+                frameMessage = outcome.reason
+                frameMessageError = true
+            }
+            is ActionExecutor.Outcome.Busy -> {
+                frameMessage = "Already working on it"
+                frameMessageError = false
+            }
+        }
+    }
+
+    fun frameRunPrepared(prepared: ActionExecutor.PreparedAction) {
+        if (frameRunning) return
+        frameRunning = true
+        frameScope.launch(Dispatchers.IO) {
+            val outcome = runtime.featureExecutor.executePrepared(prepared) {
+                runtime.featureHost.current
+            }
+            withContext(Dispatchers.Main) {
+                frameRunning = false
+                frameShowOutcome(outcome)
+            }
+        }
+    }
+
+    fun frameRunPreparedGated(prepared: ActionExecutor.PreparedAction) {
+        if (prepared.modifiers.authDevice) {
+            authenticateWithDevice(
+                context,
+                onSuccess = { frameRunPrepared(prepared) },
+                onError = { reason ->
+                    frameMessage = reason
+                    frameMessageError = true
+                }
+            )
+        } else {
+            frameRunPrepared(prepared)
+        }
+    }
+
+    fun runFrameAction(action: FeatureAction, modifiers: ActionModifiers) {
+        val spec = activeSpec ?: return
+        if (modifiers.whenExpr != null &&
+            !ExprEval.evalBool(modifiers.whenExpr, EvalScope())
+        ) {
+            frameMessage = "That is not available right now."
+            frameMessageError = true
+            return
+        }
+        val executor = runtime.featureExecutor
+        val prepared = executor.prepare(
+            shellOwnerFeature(spec), spec.specVersion, action,
+            emptyMap(), modifiers, emptyMap()
+        )
+        if (prepared == null) {
+            frameMessage = "This action cannot be prepared."
+            frameMessageError = true
+            return
+        }
+        if (executor.requiresConfirmation(action, modifiers)) {
+            frameConfirm = prepared
+        } else {
+            frameRunPreparedGated(prepared)
+        }
+    }
+
+    fun currentTabRoot(): Dest = when (current) {
+        is Dest.Detail, is Dest.New -> Dest.Deployments
+        else -> current
+    }
+
+    fun drawerEntryActive(entry: DrawerEntry): Boolean =
+        when (val a = entry.action) {
+            is NavTabAction -> destForTab(a.dest) == currentTabRoot()
+            is NavScreen -> (current as? Dest.SpecScreen)?.id == a.screenId
+            is FeatureAction.NavConsole -> current is Dest.Console
+            else -> false
+        }
+
+    val drawer = shell.drawer
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(AgtColors.MatteBlack)
     ) {
+    Column(
+        modifier = Modifier.fillMaxSize()
+    ) {
+        // The frame's menu button: at the top start of every
+        // screen, present exactly when the shell has a drawer.
+        if (drawer != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(AgtColors.Surface)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable { drawerOpen = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    LineIcon(IconKind.Menu, AgtColors.TextPrimary, Modifier.size(21.dp))
+                }
+                Text(
+                    "AGT",
+                    color = AgtColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
         Box(Modifier.weight(1f)) {
             when (current) {
                 is Dest.Home -> HomeScreen(
@@ -265,12 +506,322 @@ private fun AgtApp() {
                 )
             }
         }
-        BottomBar(current = current, shell = shell, onTab = ::goTab)
+        BottomBar(
+            current = current,
+            shell = shell,
+            specIcons = activeSpec?.icons ?: emptyMap(),
+            dataEnv = runtime.dataEnv,
+            badgeTick = badgeTick,
+            onTab = ::goTab
+        )
+    }
+        // The left edge swipe opens the drawer, when the shell
+        // has one.
+        if (drawer != null && !drawerOpen) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(20.dp)
+                    .pointerInput(drawer) {
+                        var total = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { total = 0f },
+                            onDragEnd = {},
+                            onHorizontalDrag = { _, amount ->
+                                total += amount
+                                if (total > 40f) drawerOpen = true
+                            }
+                        )
+                    }
+            )
+        }
+        // Frame-level outcome surfaces for drawer actions: the
+        // confirmation card, the sensitive card and a transient
+        // message line, above the bottom bar.
+        Column(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 84.dp)
+        ) {
+            frameConfirm?.let { prepared ->
+                AgtCard {
+                    Text(
+                        "CONFIRM",
+                        color = AgtColors.Gold,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        prepared.confirmationText,
+                        color = AgtColors.TextPrimary,
+                        fontSize = 14.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        horizontalArrangement =
+                            Arrangement.spacedBy(10.dp)
+                    ) {
+                        com.novainc.agt.ui.GoldIconButton(
+                            IconKind.Check, "Confirm",
+                            onClick = {
+                                frameConfirm = null
+                                frameRunPreparedGated(prepared)
+                            },
+                            modifier = Modifier.weight(1f),
+                            enabled = !frameRunning
+                        )
+                        GhostButton(
+                            "Cancel",
+                            onClick = { frameConfirm = null },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+            frameSensitive?.let { value ->
+                AgtCard {
+                    Text(
+                        "YOUR LINK",
+                        color = AgtColors.Gold,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        value,
+                        color = AgtColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Shown only here. It is not saved anywhere on this phone.",
+                        color = AgtColors.TextDim,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    GhostButton(
+                        "Hide",
+                        onClick = { frameSensitive = null },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+            frameMessage?.let { m ->
+                Text(
+                    m,
+                    color = if (frameMessageError) {
+                        AgtColors.Danger
+                    } else {
+                        AgtColors.Emerald
+                    },
+                    fontSize = 13.sp
+                )
+            }
+        }
+        // Dialogs and menus a drawer action opens render through
+        // the shared overlay host, owned by the shell frame.
+        val specForOverlays = activeSpec
+        if (specForOverlays != null &&
+            (frameUi.openDialogId != null || frameUi.openMenuId != null)
+        ) {
+            Gen2Overlays(
+                env = RenderEnv(
+                    runtime = runtime,
+                    owner = shellOwnerFeature(specForOverlays),
+                    spec = specForOverlays,
+                    fields = emptyMap(),
+                    onField = { _, _ -> },
+                    data = runtime.dataEnv,
+                    deployments = emptyList(),
+                    addons = emptyList(),
+                    ui = frameUi,
+                    tick = frameUi.refreshTick,
+                    runAction = { a, m, _ -> runFrameAction(a, m) },
+                    embed = {}
+                )
+            )
+        }
+        if (drawer != null && drawerOpen) {
+            DrawerOverlay(
+                drawer = drawer,
+                specIcons = activeSpec?.icons ?: emptyMap(),
+                data = runtime.dataEnv,
+                badgeTick = badgeTick,
+                isActive = ::drawerEntryActive,
+                onEntry = { entry ->
+                    drawerOpen = false
+                    runFrameAction(entry.action, entry.modifiers)
+                },
+                onClose = { drawerOpen = false }
+            )
+        }
+    }
+}
+
+/** Grammar generation 3's side menu: a panel sliding over the
+ * frame from the start edge, with the spec's header, its entries
+ * and a footer pinned at the bottom. Entries whose hiddenWhen
+ * expression evaluates false are not shown; the entry whose
+ * action targets the current tab or screen renders gold. */
+@Composable
+private fun DrawerOverlay(
+    drawer: DrawerDef,
+    specIcons: Map<String, SpecIcon>,
+    data: DataEnv,
+    badgeTick: Int,
+    isActive: (DrawerEntry) -> Boolean,
+    onEntry: (DrawerEntry) -> Unit,
+    onClose: () -> Unit
+) {
+    val scope = EvalScope()
+    fun visible(e: DrawerEntry): Boolean =
+        e.hiddenWhen?.let { !ExprEval.evalBool(it, scope) } ?: true
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .clickable { onClose() }
+        )
+        Column(
+            Modifier
+                .fillMaxHeight()
+                .width(280.dp)
+                .background(AgtColors.Surface)
+        ) {
+            drawer.header?.let { h ->
+                Row(
+                    Modifier.padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (h.icon != null) {
+                        AgtIcon(
+                            h.icon, AgtColors.Gold,
+                            Modifier.size(30.dp), specIcons
+                        )
+                        Spacer(Modifier.width(12.dp))
+                    }
+                    Column {
+                        Text(
+                            ValueResolve.resolveText(h.title, scope, data),
+                            color = AgtColors.TextPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        h.subtitle?.let { sub ->
+                            Text(
+                                ValueResolve.resolveText(sub, scope, data),
+                                color = AgtColors.TextDim,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(AgtColors.Stroke)
+                )
+            }
+            Column(
+                Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                for (e in drawer.items.filter(::visible)) {
+                    DrawerRow(
+                        entry = e,
+                        active = isActive(e),
+                        specIcons = specIcons,
+                        data = data,
+                        badgeTick = badgeTick,
+                        onTap = { onEntry(e) }
+                    )
+                }
+            }
+            val footer = drawer.footer.filter(::visible)
+            if (footer.isNotEmpty()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(AgtColors.Stroke)
+                )
+                for (e in footer) {
+                    DrawerRow(
+                        entry = e,
+                        active = isActive(e),
+                        specIcons = specIcons,
+                        data = data,
+                        badgeTick = badgeTick,
+                        onTap = { onEntry(e) }
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun BottomBar(current: Dest, shell: ValidatedShell, onTab: (Dest) -> Unit) {
+private fun DrawerRow(
+    entry: DrawerEntry,
+    active: Boolean,
+    specIcons: Map<String, SpecIcon>,
+    data: DataEnv,
+    badgeTick: Int,
+    onTap: () -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { onTap() }
+            .padding(horizontal = 18.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (entry.icon != null) {
+            AgtIcon(
+                entry.icon,
+                if (active) AgtColors.Gold else AgtColors.TextDim,
+                Modifier.size(21.dp),
+                specIcons
+            )
+            Spacer(Modifier.width(14.dp))
+        }
+        Text(
+            ValueResolve.resolveText(entry.label, EvalScope(), data),
+            color = if (active) AgtColors.Gold else AgtColors.TextPrimary,
+            fontSize = 15.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.weight(1f)
+        )
+        entry.badge?.let { b ->
+            // badgeTick is the recomposition key: a bound badge
+            // re-evaluates on the frame's five second rhythm.
+            val bound = remember(b, badgeTick) {
+                if (b is TabBadge.Bound) evaluateBoundBadge(b, data) else null
+            }
+            BadgePill(b, bound)
+        }
+    }
+}
+
+@Composable
+private fun BottomBar(
+    current: Dest,
+    shell: ValidatedShell,
+    specIcons: Map<String, SpecIcon>,
+    dataEnv: DataEnv,
+    badgeTick: Int,
+    onTab: (Dest) -> Unit
+) {
     fun destOf(tab: ShellTab): Dest = when (val d = tab.dest) {
         is TabDest.Native -> when (d.name) {
             "deployments" -> Dest.Deployments
@@ -322,8 +873,6 @@ private fun BottomBar(current: Dest, shell: ValidatedShell, onTab: (Dest) -> Uni
     ) {
         for (tab in shell.tabs) {
             val selected = tabKey(tab) == selectedKey
-            val icon = runCatching { IconKind.valueOf(tab.icon) }
-                .getOrDefault(IconKind.Squares)
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -335,7 +884,33 @@ private fun BottomBar(current: Dest, shell: ValidatedShell, onTab: (Dest) -> Uni
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                LineIcon(icon, if (selected) AgtColors.Gold else AgtColors.TextDim, Modifier.size(22.dp))
+                // Grammar generation 3: the tab icon renders
+                // through AgtIcon (a spec icon when the document
+                // defines one under the tab's icon name), with
+                // the tab's badge pill on its top end corner.
+                Box {
+                    AgtIcon(
+                        tab.icon,
+                        if (selected) AgtColors.Gold else AgtColors.TextDim,
+                        Modifier.size(22.dp),
+                        specIcons
+                    )
+                    tab.badge?.let { b ->
+                        val bound = remember(b, badgeTick) {
+                            if (b is TabBadge.Bound) {
+                                evaluateBoundBadge(b, dataEnv)
+                            } else {
+                                null
+                            }
+                        }
+                        BadgePill(
+                            b, bound,
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 7.dp, y = (-3).dp)
+                        )
+                    }
+                }
                 Text(
                     tab.label,
                     color = if (selected) AgtColors.Gold else AgtColors.TextDim,
@@ -733,11 +1308,11 @@ internal fun HomeScreen(
                             .padding(vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        LineIcon(
-                            runCatching { IconKind.valueOf(f.icon) }
-                                .getOrDefault(IconKind.Squares),
+                        AgtIcon(
+                            f.icon,
                             if (f.disabled) AgtColors.TextDim else AgtColors.Gold,
-                            Modifier.size(21.dp)
+                            Modifier.size(21.dp),
+                            spec.icons
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,7 +15,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +32,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -37,11 +45,16 @@ import com.novainc.agt.core.AgtRuntime
 import com.novainc.agt.core.Deployment
 import com.novainc.agt.addons.AddonManifest
 import com.novainc.agt.features.ActionExecutor
+import com.novainc.agt.features.EvalScope
+import com.novainc.agt.features.ExprEval
+import com.novainc.agt.features.FabDef
 import com.novainc.agt.features.FeatureAction
 import com.novainc.agt.features.FeatureNode
 import com.novainc.agt.features.FeatureRequires
 import com.novainc.agt.features.NavTarget
 import com.novainc.agt.features.ScreenStateHolder
+import com.novainc.agt.features.SpecIcon
+import com.novainc.agt.features.StickyFooter
 import com.novainc.agt.features.ShellScreen as ShellScreenModel
 import com.novainc.agt.features.ValidatedFeature
 import com.novainc.agt.features.ValidatedSpec
@@ -546,6 +559,36 @@ fun ShellScreen(
                     }
                 )
             )
+            // Grammar generation 3: the floating action button.
+            // The screen's own fab wins; the shell's fab applies
+            // to spec screens without one. Native screens never
+            // reach this composable, and a screen with no fab
+            // anywhere renders exactly as before.
+            val activeShell = activeSpec?.activeShell
+            val fab = s.fab ?: activeShell?.fab
+            if (fab != null && activeSpec != null) {
+                val fabScope = EvalScope(fieldValues, null)
+                val fabHidden = fab.hiddenWhen?.let {
+                    !ExprEval.evalBool(it, fabScope)
+                } ?: false
+                if (!fabHidden) {
+                    val fabDisabled = fab.disabledWhen?.let {
+                        !ExprEval.evalBool(it, fabScope)
+                    } ?: false
+                    val hasStickyFooter = s.nodes.any { it is StickyFooter }
+                    FabButton(
+                        fab = fab,
+                        specIcons = activeSpec?.icons ?: emptyMap(),
+                        disabled = fabDisabled,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(
+                                end = 4.dp,
+                                bottom = if (hasStickyFooter) 84.dp else 4.dp
+                            )
+                    ) { runAction(s, fab.action, fab.modifiers, emptyMap()) }
+                }
+            }
         }
 
         message?.let { m ->
@@ -589,5 +632,60 @@ private fun EmbedBlock(
         )
         "templates" -> TemplatesScreen(onDeployed = onDeployed)
         else -> Unit
+    }
+}
+
+/** Grammar generation 3's floating action button: round when the
+ * fab carries no label, an extended pill when it does. The tone
+ * picks the design system color; a disabled fab renders dimmed
+ * and takes no tap. */
+@Composable
+private fun FabButton(
+    fab: FabDef,
+    specIcons: Map<String, SpecIcon>,
+    disabled: Boolean,
+    modifier: Modifier = Modifier,
+    onTap: () -> Unit
+) {
+    val bg = when (fab.tone) {
+        "neutral" -> AgtColors.SurfaceHigh
+        "emerald" -> AgtColors.Emerald
+        "amber" -> AgtColors.Amber
+        "danger" -> AgtColors.Danger
+        else -> AgtColors.Gold
+    }
+    val fg = if (fab.tone == "neutral") AgtColors.TextPrimary else Color.Black
+    val dim = if (disabled) 0.45f else 1f
+    if (fab.label != null) {
+        Row(
+            modifier = modifier
+                .alpha(dim)
+                .clip(RoundedCornerShape(999.dp))
+                .background(bg)
+                .clickable(enabled = !disabled) { onTap() }
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AgtIcon(fab.icon, fg, Modifier.size(20.dp), specIcons)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                fab.label,
+                color = fg,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    } else {
+        Box(
+            modifier = modifier
+                .alpha(dim)
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(bg)
+                .clickable(enabled = !disabled) { onTap() },
+            contentAlignment = Alignment.Center
+        ) {
+            AgtIcon(fab.icon, fg, Modifier.size(24.dp), specIcons)
+        }
     }
 }

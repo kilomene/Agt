@@ -30,7 +30,14 @@ class Gen2Parse(
     private val defaultIcon: String = "Squares",
     private val appVersionCode: Long = 0,
     private val deploymentExists: (String) -> Boolean = { true },
-    private val addonExists: (String) -> Boolean = { true }
+    private val addonExists: (String) -> Boolean = { true },
+    /** Grammar generation 3 (specFormat 4): when true, the four
+     * gen3 additions parse (shell drawer, tab badges, screen and
+     * shell fabs, spec icons). The validator builds this parser
+     * with the effective icon set (built-in names plus the
+     * document's validated spec icon names) for format 4
+     * documents only; formats 1 to 3 never see gen3 keys. */
+    private val gen3: Boolean = false
 ) {
     /** Parse context for one feature, screen or dialog body. */
     private class Ctx(
@@ -139,7 +146,17 @@ class Gen2Parse(
         if (nodes.size > FeatureGrammar.MAX_NODES_PER_SCREEN) {
             throw Gen2Reject("screen $id exceeds the node bound")
         }
-        return ShellScreen(id, title, nodes, linkId)
+        // Generation 3: the screen's own fab parses in the
+        // screen's context, so its action binds the screen's
+        // fields like any other screen action. A bad fab is an
+        // action problem in this screen and drops the screen,
+        // exactly as a bad node action does.
+        val fab = if (gen3) {
+            obj.get("fab")?.let { parseFab(it, ctx) }
+        } else {
+            null
+        }
+        return ShellScreen(id, title, nodes, linkId, fab)
     }
 
     private fun parseRequires(obj: JsonObject, featureId: String): FeatureRequires {
@@ -1786,6 +1803,316 @@ class Gen2Parse(
         }
         if (items.isEmpty()) throw Gen2Reject("deployMenu has no usable items")
         return DeployMenu(items, obj.boolOrNull("dragReorder") ?: false)
+    }
+
+    // ---- grammar generation 3 (specFormat 4) ----
+
+    /**
+     * The document's spec icons (top-level "icons"). Each entry
+     * is checked on its own: a malformed name, a collision with a
+     * built-in icon name (compared with case ignored, so a spec
+     * can never shadow a built-in by spelling), a viewBox other
+     * than 24, a path over the character bound, an icon over the
+     * total bound, or any character outside the path-data set
+     * drops that entry with a note. At most
+     * [FeatureGrammar.MAX_SPEC_ICONS] icons survive; later entries
+     * drop. The validator calls this before anything else in a
+     * format 4 document and builds the effective icon set (built
+     * in plus surviving spec icons) from the result, so a dropped
+     * icon behaves exactly like an unknown icon everywhere else.
+     *
+     * This parser must be constructed with the built-in icon set
+     * for the collision check to mean anything; the validator
+     * does that.
+     */
+    fun parseSpecIcons(
+        body: JsonObject,
+        notes: MutableList<String>
+    ): Map<String, SpecIcon> {
+        val el = body.get("icons") ?: return emptyMap()
+        val obj = el.asObjectOrNull()
+        if (obj == null) {
+            notes.add("icons: section is not an object, ignored")
+            return emptyMap()
+        }
+        val builtinsLower = iconNames.map { it.lowercase() }.toSet()
+        val out = LinkedHashMap<String, SpecIcon>()
+        for ((name, entry) in obj.entrySet()) {
+            fun drop(reason: String) {
+                notes.add("icons: icon $name dropped: $reason")
+            }
+            if (out.size >= FeatureGrammar.MAX_SPEC_ICONS) {
+                drop("over the spec icon cap")
+                continue
+            }
+            if (!FeatureGrammar.SPEC_ICON_NAME.matches(name)) {
+                drop("name is not a spec icon name")
+                continue
+            }
+            if (name.lowercase() in builtinsLower) {
+                drop("name collides with a built-in icon")
+                continue
+            }
+            val io = entry.asObjectOrNull()
+            if (io == null) {
+                drop("entry is not an object")
+                continue
+            }
+            val viewBox = io.longOrNull("viewBox")
+                ?: FeatureGrammar.SPEC_ICON_VIEWBOX.toLong()
+            if (viewBox != FeatureGrammar.SPEC_ICON_VIEWBOX.toLong()) {
+                drop("viewBox is not 24")
+                continue
+            }
+            val pathsEl = io.get("paths")
+            if (pathsEl == null || !pathsEl.isJsonArray) {
+                drop("has no paths array")
+                continue
+            }
+            val rawPaths = pathsEl.asJsonArray
+            if (rawPaths.size() == 0 || rawPaths.size() > FeatureGrammar.MAX_ICON_PATHS) {
+                drop("path count out of range")
+                continue
+            }
+            val paths = mutableListOf<String>()
+            var total = 0
+            var bad: String? = null
+            for (p in rawPaths) {
+                val s = p.asStringOrNull()
+                if (s == null) {
+                    bad = "a path is not a string"
+                    break
+                }
+                if (s.length > FeatureGrammar.MAX_ICON_PATH_CHARS) {
+                    bad = "a path exceeds the character bound"
+                    break
+                }
+                if (!FeatureGrammar.isSpecIconPathData(s)) {
+                    bad = "a path holds characters outside the path data set"
+                    break
+                }
+                total += s.length
+                paths.add(s)
+            }
+            if (bad != null) {
+                drop(bad)
+                continue
+            }
+            if (total > FeatureGrammar.MAX_ICON_TOTAL_CHARS) {
+                drop("paths exceed the total character bound")
+                continue
+            }
+            out[name] = SpecIcon(name, viewBox.toInt(), paths)
+        }
+        return out
+    }
+
+    /** A shell-level context: drawer entries and the shell fab
+     * resolve their field references against whichever screen is
+     * showing, so field existence is checked at prepare time,
+     * exactly like top-level menus. */
+    private fun shellCtx(notes: MutableList<String>, ref: String): Ctx =
+        Ctx(ref, emptyMap(), notes, emptyMap(), lenientFields = true)
+
+    /**
+     * The shell drawer (shell.drawer). Returns null when the
+     * shell carries no drawer. Throws [Gen2Reject] on any
+     * problem: the validator drops the whole drawer with a note
+     * and the shell survives, the same degradation deployMenu
+     * gets. An entry or header icon that names neither a built-in
+     * nor a spec icon rejects the drawer: generation 3 icon
+     * positions never substitute silently.
+     */
+    fun parseDrawer(
+        shellObj: JsonObject,
+        notes: MutableList<String>
+    ): DrawerDef? {
+        val el = shellObj.get("drawer") ?: return null
+        val obj = el.asObjectOrNull()
+            ?: throw Gen2Reject("drawer is not an object")
+        val ctx = shellCtx(notes, "shell drawer")
+        val header = obj.get("header")?.let { hel ->
+            val ho = hel.asObjectOrNull()
+                ?: throw Gen2Reject("drawer header is not an object")
+            val icon = ho.string("icon")
+            if (icon != null && icon !in iconNames) {
+                throw Gen2Reject("drawer header names an unknown icon: $icon")
+            }
+            val titleEl = ho.get("title")
+                ?: throw Gen2Reject("drawer header has no title")
+            val title = parseValue(titleEl, ctx, asTemplate = true)
+                ?: throw Gen2Reject("drawer header has a bad title")
+            val subtitle = ho.get("subtitle")?.let {
+                parseValue(it, ctx, asTemplate = true)
+                    ?: throw Gen2Reject("drawer header has a bad subtitle")
+            }
+            DrawerHeader(icon, title, subtitle)
+        }
+        val itemsEl = obj.get("items")
+            ?: throw Gen2Reject("drawer has no items")
+        if (!itemsEl.isJsonArray) {
+            throw Gen2Reject("drawer items is not an array")
+        }
+        val items = parseDrawerEntries(itemsEl.asJsonArray, ctx)
+        val footer = obj.get("footer")?.let { fel ->
+            if (!fel.isJsonArray) {
+                throw Gen2Reject("drawer footer is not an array")
+            }
+            parseDrawerEntries(fel.asJsonArray, ctx)
+        } ?: emptyList()
+        if (items.isEmpty() && footer.isEmpty()) {
+            throw Gen2Reject("drawer has no entries")
+        }
+        return DrawerDef(header, items, footer)
+    }
+
+    private fun parseDrawerEntries(
+        arr: JsonArray,
+        ctx: Ctx
+    ): List<DrawerEntry> {
+        if (arr.size() > FeatureGrammar.MAX_DRAWER_ITEMS) {
+            throw Gen2Reject("drawer entry list exceeds the cap")
+        }
+        return arr.map { el ->
+            val obj = el.asObjectOrNull()
+                ?: throw Gen2Reject("drawer entry is not an object")
+            val icon = obj.string("icon")
+            if (icon != null && icon !in iconNames) {
+                throw Gen2Reject("drawer entry names an unknown icon: $icon")
+            }
+            val label = obj.string("label")?.takeIf { it.isNotEmpty() }
+                ?: throw Gen2Reject("drawer entry has no label")
+            val actionEl = obj.get("action")
+                ?: throw Gen2Reject("drawer entry has no action")
+            val (action, mods) = parseActionWithModifiers(actionEl, ctx)
+            val badge = obj.get("badge")?.let { parseBadge(it, ctx) }
+            val hiddenWhen = obj.get("hiddenWhen")?.let {
+                ExprParser.parse(it)
+                    ?: throw Gen2Reject("drawer entry has a bad hiddenWhen")
+            }
+            DrawerEntry(icon, label, action, mods, badge, hiddenWhen)
+        }
+    }
+
+    /** The shell-wide fab (shell.fab). Returns null when the
+     * shell carries none. Throws [Gen2Reject] on any problem:
+     * the validator drops the fab with a note and the shell
+     * survives. */
+    fun parseShellFab(
+        shellObj: JsonObject,
+        notes: MutableList<String>
+    ): FabDef? {
+        val el = shellObj.get("fab") ?: return null
+        return parseFab(el, shellCtx(notes, "shell fab"))
+    }
+
+    /**
+     * One floating action button definition. The icon must
+     * resolve (built-in or spec icon); an unknown icon rejects,
+     * as in every generation 3 icon position. The action parses
+     * with the usual modifiers in the caller's context: a
+     * screen's fields for a screen fab, the lenient shell context
+     * for the shell fab.
+     */
+    private fun parseFab(el: JsonElement, ctx: Ctx): FabDef {
+        val obj = el.asObjectOrNull()
+            ?: throw Gen2Reject("${ctx.ownerRef} fab is not an object")
+        val icon = obj.string("icon")
+            ?: throw Gen2Reject("${ctx.ownerRef} fab has no icon")
+        if (icon !in iconNames) {
+            throw Gen2Reject("${ctx.ownerRef} fab names an unknown icon: $icon")
+        }
+        val label = obj.string("label")
+        if (label != null && label.isEmpty()) {
+            throw Gen2Reject("${ctx.ownerRef} fab label is empty")
+        }
+        val actionEl = obj.get("action")
+            ?: throw Gen2Reject("${ctx.ownerRef} fab has no action")
+        val (action, mods) = parseActionWithModifiers(actionEl, ctx)
+        val hiddenWhen = obj.get("hiddenWhen")?.let {
+            ExprParser.parse(it)
+                ?: throw Gen2Reject("${ctx.ownerRef} fab has a bad hiddenWhen")
+        }
+        val disabledWhen = obj.get("disabledWhen")?.let {
+            ExprParser.parse(it)
+                ?: throw Gen2Reject("${ctx.ownerRef} fab has a bad disabledWhen")
+        }
+        val tone = obj.string("tone") ?: "gold"
+        if (tone !in FeatureGrammar.FAB_TONES) {
+            throw Gen2Reject("${ctx.ownerRef} fab has a bad tone: $tone")
+        }
+        return FabDef(icon, label, action, mods, hiddenWhen, disabledWhen, tone)
+    }
+
+    /**
+     * One badge definition, shared by shell tabs and drawer
+     * entries: exactly one of {"dot": true}, {"count": n} or
+     * {"bind": {...}}. The bind form takes a data source plus an
+     * optional query body (filter, filterMode, sort and the rest
+     * of the generation 2 query grammar) and always aggregates
+     * with count; an aggregate naming anything else rejects.
+     * Throws [Gen2Reject] on any problem; callers degrade the
+     * badge away and keep the tab or entry.
+     */
+    fun parseTabBadge(el: JsonElement, notes: MutableList<String>): TabBadge =
+        parseBadge(el, shellCtx(notes, "shell tab"))
+
+    private fun parseBadge(el: JsonElement, ctx: Ctx): TabBadge {
+        val obj = el.asObjectOrNull()
+            ?: throw Gen2Reject("badge is not an object")
+        val forms = listOf(
+            obj.boolOrNull("dot") == true,
+            obj.has("count"),
+            obj.has("bind")
+        ).count { it }
+        if (forms != 1) {
+            throw Gen2Reject("badge must carry exactly one of dot, count, bind")
+        }
+        val toneRaw = obj.string("tone")
+        if (toneRaw != null && toneRaw !in FeatureGrammar.BADGE_TONES) {
+            throw Gen2Reject("badge has a bad tone: $toneRaw")
+        }
+        val hideWhenZero = obj.boolOrNull("hideWhenZero") ?: true
+        return when {
+            obj.has("bind") -> {
+                val bind = obj.get("bind")?.asObjectOrNull()
+                    ?: throw Gen2Reject("badge bind is not an object")
+                val source = bind.string("source")
+                    ?: throw Gen2Reject("badge bind has no source")
+                if (source !in FeatureGrammar.DATA_SOURCES) {
+                    throw Gen2Reject("badge bind names unknown source: $source")
+                }
+                bind.get("aggregate")?.let { agg ->
+                    val fn = agg.asObjectOrNull()?.string("fn")
+                        ?: agg.asStringOrNull()
+                    if (fn != "count") {
+                        throw Gen2Reject("badge bind aggregate is not count")
+                    }
+                }
+                // Rebuild the query in the gen2 shape: the bind's
+                // own keys are the query keys, with the count
+                // aggregate baked in.
+                val queryObj = JsonObject()
+                for ((k, v) in bind.entrySet()) {
+                    if (k != "aggregate") queryObj.add(k, v.deepCopy())
+                }
+                val aggObj = JsonObject()
+                aggObj.addProperty("fn", "count")
+                queryObj.add("aggregate", aggObj)
+                val query = parseQuery(queryObj, ctx)
+                    ?: throw Gen2Reject("badge bind has a malformed query")
+                TabBadge.Bound(query, hideWhenZero, toneRaw ?: "danger")
+            }
+            obj.has("count") -> {
+                val n = obj.longOrNull("count")
+                    ?: throw Gen2Reject("badge count is not an integer")
+                if (n < 0 || n > Int.MAX_VALUE) {
+                    throw Gen2Reject("badge count out of range")
+                }
+                TabBadge.Count(n.toInt(), hideWhenZero, toneRaw ?: "danger")
+            }
+            else -> TabBadge.Dot(toneRaw ?: "gold")
+        }
     }
 
     // ---- small typed accessors (strict parser stores Long numbers) ----

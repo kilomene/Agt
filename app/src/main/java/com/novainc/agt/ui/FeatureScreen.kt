@@ -650,6 +650,7 @@ internal fun ButtonRow(
     node: FeatureNode.Button,
     enabled: Boolean,
     description: String?,
+    specIcons: Map<String, com.novainc.agt.features.SpecIcon> = emptyMap(),
     onTap: () -> Unit
 ) {
     Column {
@@ -663,10 +664,11 @@ internal fun ButtonRow(
                 .padding(horizontal = 14.dp, vertical = 13.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                LineIcon(
-                    iconFor(node.icon),
+                AgtIcon(
+                    node.icon,
                     if (enabled) AgtColors.Gold else AgtColors.TextDim,
-                    Modifier.size(20.dp)
+                    Modifier.size(20.dp),
+                    specIcons
                 )
                 Spacer(Modifier.width(12.dp))
                 Text(

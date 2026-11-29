@@ -99,3 +99,26 @@ fun screenOwnerFeature(spec: ValidatedSpec, screen: ShellScreen): ValidatedFeatu
         hiddenByCoreVersion = false,
         disabled = screen.id in spec.disabledIds
     )
+
+/**
+ * Build the executor owner record for the shell frame itself
+ * (generation 3): the drawer lives in the frame around every
+ * screen, native ones included, so its actions prepare under
+ * this record, id "shell:frame", with the spec's real version.
+ * The frame owns no nodes; its actions authorize through the
+ * executor's candidate set, which always includes the active
+ * shell's drawer entries and fabs.
+ */
+fun shellOwnerFeature(spec: ValidatedSpec): ValidatedFeature =
+    ValidatedFeature(
+        id = "shell:frame",
+        title = "Shell",
+        icon = "Squares",
+        iconWasSubstituted = false,
+        version = spec.specVersion,
+        minCoreVersion = null,
+        requires = FeatureRequires(),
+        nodes = emptyList(),
+        hiddenByCoreVersion = false,
+        disabled = false
+    )

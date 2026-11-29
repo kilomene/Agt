@@ -133,6 +133,86 @@ class ClosedGrammarTest {
     }
 
     @Test
+    fun generation3AddsNoNewGrammarSets() {
+        // Generation 3 (specFormat 4) adds exactly four things:
+        // a shell drawer, tab badges, a floating action button
+        // and spec icons. It adds no node types, no action types,
+        // no field kinds and no data sources: the generation 2
+        // sets below are pinned exactly as the gen2 contract
+        // froze them, so a future edit cannot quietly widen the
+        // grammar under cover of a gen3 change.
+        assertEquals(4, FeatureGrammar.SPEC_FORMAT_GEN3)
+        assertEquals(
+            setOf(
+                "heading", "caption", "linkText", "monoText", "quote",
+                "bulletList", "numberList", "checkList",
+                "statusDot", "labeledDivider", "spacer",
+                "iconLabel", "avatarGroup", "copyText",
+                "image", "badge", "chipRow",
+                "progressBar", "progressRing", "meter",
+                "banner", "skeleton", "emptyState", "errorState",
+                "row", "column", "grid", "card", "collapsible",
+                "screenTabs", "carousel", "stickyFooter",
+                "timeline", "calendar", "fileBrowser", "exportButton",
+                "chart", "list", "table", "logView", "sensitiveValue",
+                "qrCode", "mediaPlayer", "screenshotView",
+                "form", "flow", "use", "conditional"
+            ),
+            FeatureGrammar.GEN2_NODE_TYPES
+        )
+        assertEquals(
+            setOf(
+                "deployment.delete", "deployment.createFromTemplate",
+                "nav.screen", "nav.tab", "nav.back", "nav.link",
+                "clipboard.copy", "share.text", "toast.show",
+                "screen.refresh", "form.submit", "action.chain",
+                "dialog.open", "dialog.close", "menu.open",
+                "monitor.arm", "monitor.disarm",
+                "list.moveUp", "list.moveDown"
+            ),
+            FeatureGrammar.GEN2_ACTION_TYPES
+        )
+        assertEquals(
+            setOf(
+                "number", "multiline", "password", "otp", "toggle",
+                "checkbox", "radio", "select", "multiSelect", "slider",
+                "stepper", "date", "time", "search", "chips",
+                "autocomplete"
+            ),
+            FeatureGrammar.GEN2_FIELD_KINDS
+        )
+        assertEquals(
+            setOf(
+                "deployments", "deploymentLogs", "agents", "addons",
+                "jobs", "exitRecords", "hostTelemetry", "actionLog",
+                "files", "screenshots"
+            ),
+            FeatureGrammar.DATA_SOURCES
+        )
+        // The generation 3 sets and bounds, pinned exactly.
+        assertEquals(
+            setOf("neutral", "gold", "amber", "danger"),
+            FeatureGrammar.BADGE_TONES
+        )
+        assertEquals(
+            setOf("neutral", "gold", "emerald", "amber", "danger"),
+            FeatureGrammar.FAB_TONES
+        )
+        assertEquals(
+            setOf(
+                'M', 'L', 'H', 'V', 'C', 'S', 'Q', 'T', 'A', 'Z',
+                'm', 'l', 'h', 'v', 'c', 's', 'q', 't', 'a', 'z'
+            ),
+            FeatureGrammar.SPEC_ICON_PATH_COMMANDS
+        )
+        assertEquals(64, FeatureGrammar.MAX_SPEC_ICONS)
+        assertEquals(16, FeatureGrammar.MAX_ICON_PATHS)
+        assertEquals(2048, FeatureGrammar.MAX_ICON_PATH_CHARS)
+        assertEquals(8192, FeatureGrammar.MAX_ICON_TOTAL_CHARS)
+        assertEquals(24, FeatureGrammar.SPEC_ICON_VIEWBOX)
+    }
+
+    @Test
     fun everyGrammarActionTypeHasExactlyOneExecutorMeaning() {
         // The grammar's action set is the approved eight, no more.
         assertEquals(

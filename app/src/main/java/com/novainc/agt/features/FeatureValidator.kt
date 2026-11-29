@@ -80,11 +80,17 @@ class FeatureValidator(
             ?: return Outcome.Rejected("missing or non-integer specFormat")
         if (specFormat != FeatureGrammar.SPEC_FORMAT.toLong() &&
             specFormat != FeatureGrammar.SPEC_FORMAT_SHELL.toLong() &&
-            specFormat != FeatureGrammar.SPEC_FORMAT_GEN2.toLong()
+            specFormat != FeatureGrammar.SPEC_FORMAT_GEN2.toLong() &&
+            specFormat != FeatureGrammar.SPEC_FORMAT_GEN3.toLong()
         ) {
             return Outcome.Rejected("unsupported specFormat: $specFormat")
         }
-        val gen2Mode = specFormat == FeatureGrammar.SPEC_FORMAT_GEN2.toLong()
+        // Generation 3 (format 4) is the generation 2 grammar plus
+        // its four additions, so gen2Mode covers both; gen3Mode
+        // gates only the additions themselves.
+        val gen3Mode = specFormat == FeatureGrammar.SPEC_FORMAT_GEN3.toLong()
+        val gen2Mode = specFormat == FeatureGrammar.SPEC_FORMAT_GEN2.toLong() ||
+            gen3Mode
         val specVersion = body.long("specVersion")
             ?: return Outcome.Rejected("missing or non-integer specVersion")
         if (specVersion < 1) return Outcome.Rejected("specVersion below 1")
@@ -145,11 +151,46 @@ class FeatureValidator(
         } else {
             emptyMap()
         }
+        // Generation 3: the spec icons parse before everything
+        // else in the document, because they extend the icon set
+        // every other position validates against. A throwaway
+        // parser built with the built-in set runs the collision
+        // check; the parser for the document itself then carries
+        // the effective set (built-in plus surviving spec icons),
+        // so a spec icon name resolves exactly like a built-in
+        // name and a dropped icon behaves like an unknown one.
+        val specIcons: Map<String, SpecIcon> = if (gen3Mode) {
+            Gen2Parse(
+                capabilities = capabilities,
+                iconNames = iconNames,
+                defaultIcon = defaultIcon,
+                appVersionCode = appVersionCode,
+                deploymentExists = deploymentExists,
+                addonExists = addonExists,
+                gen3 = true
+            ).parseSpecIcons(body, notes)
+        } else {
+            emptyMap()
+        }
+        val effectiveIcons: Set<String> = iconNames + specIcons.keys
+        val parser: Gen2Parse = if (gen3Mode) {
+            Gen2Parse(
+                capabilities = capabilities,
+                iconNames = effectiveIcons,
+                defaultIcon = defaultIcon,
+                appVersionCode = appVersionCode,
+                deploymentExists = deploymentExists,
+                addonExists = addonExists,
+                gen3 = true
+            )
+        } else {
+            gen2Parser
+        }
         featuresEl.asJsonArray.forEachIndexed { index, el ->
             val ref = el.asObjectOrNull()?.string("id") ?: "features[$index]"
             try {
                 val f = if (gen2Mode) {
-                    gen2Parser.parseFeature(
+                    parser.parseFeature(
                         el, ref, seenIds, disabledIds, notes, components
                     )
                 } else {
@@ -170,13 +211,16 @@ class FeatureValidator(
         val shell = if (specFormat == FeatureGrammar.SPEC_FORMAT_SHELL.toLong() ||
             gen2Mode
         ) {
-            validateShell(body, features, notes, gen2Mode, components)
+            validateShell(
+                body, features, notes, gen2Mode, components,
+                parser, gen3Mode, effectiveIcons
+            )
         } else {
             null
         }
         // ---- Generation 2 top-level sections ----
         val gen2 = if (gen2Mode) {
-            gen2Parser.parseTopLevel(body, notes, components)
+            parser.parseTopLevel(body, notes, components)
         } else {
             null
         }
@@ -193,7 +237,8 @@ class FeatureValidator(
                 rejectedFeatures = rejections,
                 nodeNotes = notes,
                 shell = shell,
-                gen2 = gen2
+                gen2 = gen2,
+                icons = specIcons
             )
         )
     }
@@ -225,7 +270,10 @@ class FeatureValidator(
         features: List<ValidatedFeature>,
         notes: MutableList<String>,
         gen2: Boolean = false,
-        components: Map<String, JsonArray> = emptyMap()
+        components: Map<String, JsonArray> = emptyMap(),
+        parser: Gen2Parse = gen2Parser,
+        gen3: Boolean = false,
+        effectiveIcons: Set<String> = iconNames
     ): ValidatedShell? {
         val shellEl = body.get("shell") ?: return null
         val shellObj = shellEl.asObjectOrNull()
@@ -247,7 +295,7 @@ class FeatureValidator(
                     try {
                         val s = if (gen2) {
                             try {
-                                gen2Parser.parseScreen(el, ref, notes, components)
+                                parser.parseScreen(el, ref, notes, components)
                             } catch (t: Gen2Reject) {
                                 throw Tier1(t.message ?: "rejected")
                             }
@@ -277,7 +325,8 @@ class FeatureValidator(
         val seenDests = mutableSetOf<TabDest>()
         tabsEl.asJsonArray.forEachIndexed { index, el ->
             val tab = validateTab(
-                el, index, featureIds, screenIds, seenDests, notes
+                el, index, featureIds, screenIds, seenDests, notes,
+                parser, gen3, effectiveIcons
             ) ?: return@forEachIndexed
             seenDests.add(tab.dest)
             tabs.add(tab)
@@ -296,7 +345,28 @@ class FeatureValidator(
             tabs
         }
         val withRecovery = ensureNativeRecoveryTabs(capped, notes)
-        return ValidatedShell(withRecovery, screens.associateBy { it.id })
+        // Generation 3 shell additions: each degrades on its own,
+        // the way deployMenu does. A bad drawer or shell fab drops
+        // with a note; the shell itself survives untouched.
+        var drawer: DrawerDef? = null
+        var shellFab: FabDef? = null
+        if (gen3) {
+            drawer = try {
+                parser.parseDrawer(shellObj, notes)
+            } catch (t: Gen2Reject) {
+                notes.add("shell: drawer dropped: ${t.message}")
+                null
+            }
+            shellFab = try {
+                parser.parseShellFab(shellObj, notes)
+            } catch (t: Gen2Reject) {
+                notes.add("shell: fab dropped: ${t.message}")
+                null
+            }
+        }
+        return ValidatedShell(
+            withRecovery, screens.associateBy { it.id }, drawer, shellFab
+        )
     }
 
     /**
@@ -344,7 +414,10 @@ class FeatureValidator(
         featureIds: Set<String>,
         screenIds: Set<String>,
         seenDests: Set<TabDest>,
-        notes: MutableList<String>
+        notes: MutableList<String>,
+        parser: Gen2Parse = gen2Parser,
+        gen3: Boolean = false,
+        effectiveIcons: Set<String> = iconNames
     ): ShellTab? {
         fun skip(reason: String): ShellTab? {
             notes.add("shell: skipped tab $index: $reason")
@@ -370,12 +443,28 @@ class FeatureValidator(
             ?: return skip("tab $destRaw has no label")
         if (label.length > 24) return skip("tab label is too long: $label")
         val iconRaw = obj.string("icon") ?: return skip("tab $destRaw has no icon")
-        val substituted = iconRaw !in iconNames
+        val substituted = iconRaw !in effectiveIcons
+        // Generation 3: a tab badge parses in format 4 only. A
+        // bad badge drops with a note and the tab survives
+        // without it; the badge never takes the tab down.
+        val badge = if (gen3) {
+            obj.get("badge")?.let { badgeEl ->
+                try {
+                    parser.parseTabBadge(badgeEl, notes)
+                } catch (t: Gen2Reject) {
+                    notes.add("shell: tab $destRaw badge dropped: ${t.message}")
+                    null
+                }
+            }
+        } else {
+            null
+        }
         return ShellTab(
             dest = dest,
             label = label,
             icon = if (substituted) defaultIcon else iconRaw,
-            iconWasSubstituted = substituted
+            iconWasSubstituted = substituted,
+            badge = badge
         )
     }
 
