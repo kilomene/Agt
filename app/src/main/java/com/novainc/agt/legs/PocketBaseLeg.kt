@@ -5,6 +5,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.novainc.agt.core.AgtConfig
+import com.novainc.agt.core.Deployment
 import com.novainc.agt.features.RemoteSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +22,8 @@ import java.util.concurrent.TimeUnit
 /**
  * The PocketBase desk leg: the local desk the app itself runs
  * (see DeskSupervisor) is the truth for signed jobs, host telemetry
- * rows and FeatureHost specs. It speaks the desk's REST API on
+ * rows, FeatureHost specs, deployment rows and deployment log
+ * lines. It speaks the desk's REST API on
  * loopback only, authenticated as the desk superuser whose secret
  * the supervisor generates on first start and keeps in the app's
  * private files. The token is cached in memory and refreshed once
@@ -197,6 +199,10 @@ class PocketBaseLeg(
     private fun getRecord(collection: String, id: String): JsonObject =
         callObject("GET", "/api/collections/$collection/records/$id")
 
+    private fun deleteRecord(collection: String, id: String) {
+        call("DELETE", "/api/collections/$collection/records/$id")
+    }
+
     /** Filter literal quoting for the desk's filter language:
      * backslashes first, then single quotes doubled by escaping,
      * so an id can never break out of its literal. */
@@ -215,7 +221,7 @@ class PocketBaseLeg(
         }
     }
 
-    /** The three desk collections exist: the first start setup's
+    /** The five desk collections exist: the first start setup's
      * verification, run by the supervisor once the desk is healthy. */
     fun verifyCollections(): Boolean {
         return try {
@@ -229,7 +235,12 @@ class PocketBaseLeg(
                 it.takeIf { e -> e.isJsonObject }?.asJsonObject
                     ?.get("name")?.takeIf { n -> n.isJsonPrimitive }?.asString
             }.toSet()
-            names.containsAll(listOf("hosts", "jobs", "feature_specs"))
+            names.containsAll(
+                listOf(
+                    "hosts", "jobs", "feature_specs",
+                    "deployments", "deployment_logs"
+                )
+            )
         } catch (e: Exception) {
             false
         }
@@ -372,6 +383,156 @@ class PocketBaseLeg(
             updateRecord("jobs", jobId, JsonObject().apply {
                 addProperty("status", "failed")
                 add("result", JsonObject().apply { addProperty("error", error) })
+            })
+        }
+        Unit
+    }
+
+    // ---- Deployments ----------------------------------------------
+
+    /**
+     * Create or update one deployment row for this host, carrying
+     * the app's full deployment record. The desk's own record id
+     * is PocketBase's; the app's deployment id rides in
+     * deployment_id, the same discipline as hosts keying on
+     * device_id, and the row is found by (host_id, deployment_id)
+     * before it is written. The slug written is the effective one
+     * and the owner and secret names are the stored ones, exactly
+     * as the leg this replaces wrote them: secret VALUES never
+     * leave the vault, only their names travel.
+     */
+    suspend fun upsertDeployment(hostId: String, deployment: Deployment) =
+        withContext(Dispatchers.IO) {
+            val body = JsonObject().apply {
+                addProperty("host_id", hostId)
+                addProperty("deployment_id", deployment.id)
+                addProperty("name", deployment.name)
+                addProperty("kind", deployment.kind)
+                addProperty("source", deployment.source)
+                addProperty("command", deployment.command)
+                addProperty("workdir", deployment.workdir)
+                add("env", JsonObject().apply {
+                    deployment.env.forEach { (k, v) -> addProperty(k, v) }
+                })
+                addProperty("port", deployment.port)
+                addProperty("auto_restart", deployment.autoRestart)
+                addProperty("battery_guard", deployment.batteryGuard)
+                addProperty("status", deployment.status)
+                addProperty("created_at", deployment.createdAt)
+                // The deployment's unique subdomain slug, the
+                // same one the app shows, instead of a value
+                // re-derived from a name another deployment may
+                // share.
+                addProperty(
+                    "slug",
+                    com.novainc.agt.deploy.DeploymentEngine.effectiveSlug(deployment)
+                )
+                addProperty(
+                    "owner",
+                    com.novainc.agt.deploy.DeploymentEngine.storedOwner(deployment)
+                )
+                add("secrets", com.google.gson.JsonArray().apply {
+                    com.novainc.agt.deploy.DeploymentEngine.storedSecrets(deployment)
+                        .forEach { add(it) }
+                })
+                deployment.deletedAt?.let { addProperty("deleted_at", it) }
+                deployment.deletedWindowDays?.let {
+                    addProperty("deleted_window_days", it)
+                }
+            }
+            val existing = listRecords(
+                "deployments",
+                "host_id=${literal(hostId)} && " +
+                    "deployment_id=${literal(deployment.id)}",
+                perPage = 1
+            )
+            if (existing.isEmpty()) {
+                createRecord("deployments", body)
+            } else {
+                val id = existing[0].get("id")
+                    ?.takeIf { it.isJsonPrimitive }?.asString
+                    ?: throw IllegalStateException(
+                        "Desk deployment row carried no id"
+                    )
+                updateRecord("deployments", id, body)
+            }
+            Unit
+        }
+
+    /**
+     * Delete one deployment row, scoped to this host. Returns
+     * true only when a row was actually removed: a no-op (already
+     * gone) returns false, not an error. This is the missing half
+     * of upsertDeployment: without it a removed deployment's row
+     * froze at its last status forever (ghost rows, 2026-11-19),
+     * and the domain reconciler kept publishing its address.
+     */
+    suspend fun deleteDeployment(
+        hostId: String,
+        deploymentId: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val rows = listRecords(
+            "deployments",
+            "host_id=${literal(hostId)} && " +
+                "deployment_id=${literal(deploymentId)}",
+            perPage = 1
+        )
+        val row = rows.firstOrNull() ?: return@withContext false
+        val id = row.get("id")?.takeIf { it.isJsonPrimitive }?.asString
+            ?: throw IllegalStateException("Desk deployment row carried no id")
+        deleteRecord("deployments", id)
+        true
+    }
+
+    /** The deployment ids the desk currently holds for this host,
+     * used by the sync reconciliation to find ghost rows. Pages
+     * through the collection so a host with more rows than one
+     * page still reconciles completely. */
+    suspend fun listDeploymentIds(hostId: String): Set<String> =
+        withContext(Dispatchers.IO) {
+            val ids = LinkedHashSet<String>()
+            var page = 1
+            while (true) {
+                val rows = listRecords(
+                    "deployments",
+                    "host_id=${literal(hostId)}",
+                    page = page,
+                    perPage = 500
+                )
+                rows.forEach { row ->
+                    row.get("deployment_id")
+                        ?.takeIf { it.isJsonPrimitive }?.asString
+                        ?.let { ids.add(it) }
+                }
+                if (rows.size < 500) break
+                page++
+            }
+            ids
+        }
+
+    // ---- Deployment logs ------------------------------------------
+
+    /**
+     * Append log lines for one deployment, scoped to this host.
+     * The lines arrive already redacted: the supervisor redacts
+     * secrets when it writes the local log the runtime reads
+     * them from, and this leg transports them unchanged. An
+     * empty batch is a no-op, mirroring the leg it replaces.
+     * Lines are written one record each: the desk is on
+     * loopback, and per record writes need no batch facility
+     * enabled on the server.
+     */
+    suspend fun uploadLogs(
+        hostId: String,
+        deploymentId: String,
+        lines: List<String>
+    ) = withContext(Dispatchers.IO) {
+        if (lines.isEmpty()) return@withContext
+        for (line in lines) {
+            createRecord("deployment_logs", JsonObject().apply {
+                addProperty("host_id", hostId)
+                addProperty("deployment_id", deploymentId)
+                addProperty("line", line)
             })
         }
         Unit

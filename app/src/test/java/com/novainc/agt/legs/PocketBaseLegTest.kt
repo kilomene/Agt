@@ -4,6 +4,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.novainc.agt.core.Deployment
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -43,6 +44,8 @@ class PocketBaseLegTest {
     private val hosts = mutableListOf<JsonObject>()
     private val jobs = LinkedHashMap<String, JsonObject>()
     private val specs = mutableListOf<JsonObject>()
+    private val deployments = mutableListOf<JsonObject>()
+    private val deploymentLogs = mutableListOf<JsonObject>()
     private val ids = AtomicInteger(0)
 
     @Volatile
@@ -50,6 +53,9 @@ class PocketBaseLegTest {
 
     @Volatile
     private var failSpecs = false
+
+    @Volatile
+    private var failDeployments = false
 
     @Before
     fun startServer() {
@@ -290,7 +296,10 @@ class PocketBaseLegTest {
                     })
                 path == "/api/collections" ->
                     respond(200, listResponse(
-                        listOf("hosts", "jobs", "feature_specs").map { name ->
+                        listOf(
+                            "hosts", "jobs", "feature_specs",
+                            "deployments", "deployment_logs"
+                        ).map { name ->
                             JsonObject().apply { addProperty("name", name) }
                         }
                     ))
@@ -325,6 +334,11 @@ class PocketBaseLegTest {
                     addProperty("message", "specs are down")
                 })
             }
+            "deployments", "deployment_logs" -> if (failDeployments) {
+                return respond(500, JsonObject().apply {
+                    addProperty("message", "deployments are down")
+                })
+            }
         }
         return when (request.method) {
             "GET" -> {
@@ -351,6 +365,16 @@ class PocketBaseLegTest {
                                 }
                                 .map { it }
                         }
+                        "deployments" -> synchronized(deployments) {
+                            deployments.filter {
+                                deploymentMatches(it, filter)
+                            }.map { it }
+                        }
+                        "deployment_logs" -> synchronized(deploymentLogs) {
+                            deploymentLogs.filter {
+                                deploymentMatches(it, filter)
+                            }.map { it }
+                        }
                         else -> emptyList()
                     }
                     val perPage = query["perPage"]?.toIntOrNull() ?: 100
@@ -364,6 +388,12 @@ class PocketBaseLegTest {
                     "hosts" -> synchronized(hosts) { hosts.add(row) }
                     "jobs" -> synchronized(jobs) { jobs[row.get("id").asString] = row }
                     "feature_specs" -> synchronized(specs) { specs.add(row) }
+                    "deployments" -> synchronized(deployments) {
+                        deployments.add(row)
+                    }
+                    "deployment_logs" -> synchronized(deploymentLogs) {
+                        deploymentLogs.add(row)
+                    }
                 }
                 respond(200, row)
             }
@@ -373,6 +403,11 @@ class PocketBaseLegTest {
                         hosts.firstOrNull { it.get("id")?.asString == recordId }
                     }
                     "jobs" -> synchronized(jobs) { jobs[recordId] }
+                    "deployments" -> synchronized(deployments) {
+                        deployments.firstOrNull {
+                            it.get("id")?.asString == recordId
+                        }
+                    }
                     else -> null
                 }
                 if (row == null) {
@@ -383,6 +418,17 @@ class PocketBaseLegTest {
                     }
                     respond(200, row)
                 }
+            }
+            "DELETE" -> {
+                val removed = when (collection) {
+                    "deployments" -> synchronized(deployments) {
+                        deployments.removeAll {
+                            it.get("id")?.asString == recordId
+                        }
+                    }
+                    else -> false
+                }
+                if (removed) FakeResponse(204, "") else respond(404, JsonObject())
             }
             else -> respond(405, JsonObject())
         }
@@ -402,6 +448,17 @@ class PocketBaseLegTest {
         if (filter.contains("status='pending'")) {
             val status = row.get("status")?.asString
             if (status != "pending" && status != "queued") return false
+        }
+        return true
+    }
+
+    private fun deploymentMatches(row: JsonObject, filter: String): Boolean {
+        val host = Regex("host_id='([^']*)'").find(filter)?.groupValues?.get(1)
+        if (host != null && row.get("host_id")?.asString != host) return false
+        val dep = Regex("deployment_id='([^']*)'").find(filter)
+            ?.groupValues?.get(1)
+        if (dep != null && row.get("deployment_id")?.asString != dep) {
+            return false
         }
         return true
     }
@@ -570,5 +627,110 @@ class PocketBaseLegTest {
         assertNull(leg.fetchLatestFeatureSpec("agt-test"))
         assertTrue(leg.fetchRecentFeatureSpecs("agt-test", 5).isEmpty())
         failSpecs = false
+    }
+
+    private fun deployment(id: String, status: String = "running"): Deployment =
+        Deployment(
+            id = id,
+            name = "web",
+            kind = "git",
+            source = "https://example.com/r.git",
+            command = "run.sh",
+            workdir = "/srv/web",
+            env = mapOf("A" to "1"),
+            port = 8080,
+            status = status,
+            slug = "web"
+        )
+
+    @Test
+    fun deploymentUpsertCreatesThenUpdatesAndListsIds() = runBlocking {
+        leg.upsertDeployment("agt-test", deployment("dep-1"))
+        leg.upsertDeployment("agt-test", deployment("dep-1", status = "stopped"))
+        synchronized(deployments) {
+            assertEquals(1, deployments.size)
+            val row = deployments[0]
+            assertEquals("stopped", row.get("status").asString)
+            assertEquals("agt-test", row.get("host_id").asString)
+            assertEquals("dep-1", row.get("deployment_id").asString)
+            assertEquals("web", row.get("name").asString)
+            assertEquals("git", row.get("kind").asString)
+            assertEquals("run.sh", row.get("command").asString)
+            assertEquals("/srv/web", row.get("workdir").asString)
+            assertEquals(8080, row.get("port").asInt)
+            assertEquals(
+                "1", row.getAsJsonObject("env").get("A").asString
+            )
+            assertTrue(row.get("auto_restart").asBoolean)
+            assertFalse(row.get("battery_guard").asBoolean)
+            assertEquals("web", row.get("slug").asString)
+        }
+        assertEquals(setOf("dep-1"), leg.listDeploymentIds("agt-test"))
+
+        leg.upsertDeployment("agt-test", deployment("dep-2"))
+        assertEquals(
+            setOf("dep-1", "dep-2"), leg.listDeploymentIds("agt-test")
+        )
+        // Another host's rows are not listed for this host.
+        assertTrue(leg.listDeploymentIds("agt-other").isEmpty())
+    }
+
+    @Test
+    fun deploymentDeleteRemovesTheRowAndReports() = runBlocking {
+        leg.upsertDeployment("agt-test", deployment("dep-1"))
+        assertTrue(leg.deleteDeployment("agt-test", "dep-1"))
+        assertTrue(leg.listDeploymentIds("agt-test").isEmpty())
+        synchronized(deployments) { assertTrue(deployments.isEmpty()) }
+        // A second delete is a no-op that reports false, not an
+        // error: the ghost reconciliation relies on that shape.
+        assertFalse(leg.deleteDeployment("agt-test", "dep-1"))
+        // A row owned by another host is not this host's to delete.
+        leg.upsertDeployment("agt-other", deployment("dep-1"))
+        assertFalse(leg.deleteDeployment("agt-test", "dep-1"))
+        assertEquals(setOf("dep-1"), leg.listDeploymentIds("agt-other"))
+    }
+
+    @Test
+    fun logUploadWritesLinesScopedToHostAndDeployment() = runBlocking {
+        leg.uploadLogs("agt-test", "dep-1", listOf("one", "two"))
+        // An empty batch writes nothing.
+        leg.uploadLogs("agt-test", "dep-1", emptyList())
+        leg.uploadLogs("agt-test", "dep-2", listOf("three"))
+        synchronized(deploymentLogs) {
+            assertEquals(3, deploymentLogs.size)
+            assertEquals("one", deploymentLogs[0].get("line").asString)
+            assertEquals(
+                "dep-1", deploymentLogs[0].get("deployment_id").asString
+            )
+            assertEquals(
+                "agt-test", deploymentLogs[0].get("host_id").asString
+            )
+            assertEquals("two", deploymentLogs[1].get("line").asString)
+            assertEquals("three", deploymentLogs[2].get("line").asString)
+            assertEquals(
+                "dep-2", deploymentLogs[2].get("deployment_id").asString
+            )
+        }
+    }
+
+    @Test
+    fun deploymentErrorsThrowWithTheDeskStatus() = runBlocking {
+        failDeployments = true
+        val upsertError = assertThrows(IllegalStateException::class.java) {
+            runBlocking { leg.upsertDeployment("agt-test", deployment("dep-1")) }
+        }
+        assertTrue(upsertError.message?.contains("500") == true)
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { leg.listDeploymentIds("agt-test") }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { leg.deleteDeployment("agt-test", "dep-1") }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                leg.uploadLogs("agt-test", "dep-1", listOf("one"))
+            }
+        }
+        failDeployments = false
     }
 }

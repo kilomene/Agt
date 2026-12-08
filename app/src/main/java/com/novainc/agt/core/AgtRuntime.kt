@@ -321,6 +321,13 @@ class AgtRuntime private constructor(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var syncJob: Job? = null
     private var hostId: String? = null
+
+    /** Per deployment log upload offsets: how many characters of
+     * the deployment's local log have already been shipped to the
+     * desk. In memory only, on purpose: after a service restart
+     * the offset restarts at zero and uploadNewLogLines ships
+     * only the recent tail, never the whole log. */
+    private val logUploadOffsets = mutableMapOf<String, Int>()
     private var alertsWired = false
 
     /** Linux readiness, and it means exactly one thing: a real
@@ -615,17 +622,14 @@ class AgtRuntime private constructor(private val context: Context) {
     }
 
     /** One desk sync cycle: host upsert (timed, it feeds the
-     * latency reading), heartbeat. Jobs and specs key their rows
-     * by the device id, so the job engine and the feature fetcher
-     * are handed the device id; the desk record id the upsert
-     * returns is only the heartbeat's address.
-     *
-     * Deployment rows and deployment logs are NOT synced in this
-     * stage: the stage 1 desk schema holds hosts, jobs and
-     * feature_specs only, and the Supabase deployment sync is
-     * dormant with the rest of that leg. Local deployment state
-     * stays the truth on the phone, exactly as the supervisor
-     * keeps it. */
+     * latency reading), heartbeat, deployment upserts with their
+     * log upload, and ghost reconciliation of the desk's
+     * deployment rows. Jobs and specs key their rows by the
+     * device id, so the job engine and the feature fetcher are
+     * handed the device id; the desk record id the upsert
+     * returns is only the heartbeat's address. Deployment rows
+     * and log lines key by the device id too, the desk's one
+     * discipline for everything Phoenix reads. */
     private suspend fun runSyncCycle() {
         if (!desk.configured) return
         try {
@@ -643,6 +647,38 @@ class AgtRuntime private constructor(private val context: Context) {
             jobEngine.hostId = id
             ensureFeatureFetcher(id)
             desk.heartbeat(recordId, telemetryJson())
+            val deployments = store.loadDeployments()
+            // Soft-deleted deployments (grammar generation 2) are
+            // absent for sync purposes: they are not upserted, and
+            // because localIds below is built from the live set,
+            // their desk rows are reconciled away as ghosts and
+            // their routes drop. Restoring one re-upserts it on
+            // the next cycle and its route returns.
+            val liveDeployments = deployments.filter { it.deletedAt == null }
+            for (d in liveDeployments) {
+                try {
+                    desk.upsertDeployment(
+                        id, d.copy(status = supervisor.displayStatus(d))
+                    )
+                } catch (e: Exception) { }
+                uploadNewLogLines(id, d.id)
+            }
+            // True reconciliation (v1.6.20, ghost-row root fix): the
+            // local store is the single source of truth, so any
+            // desk deployment id with no local row is a ghost and
+            // is deleted. A removed deployment's row froze at its
+            // last status forever (2026-11-19) because the sync
+            // only ever upserted; now the desk converges every
+            // cycle and self-heals every existing ghost. A failed
+            // delete is retried next cycle; one bad id never fails
+            // the sync.
+            try {
+                val localIds = liveDeployments.map { it.id }.toSet()
+                val remoteIds = desk.listDeploymentIds(id)
+                for (ghost in remoteIds - localIds) {
+                    try { desk.deleteDeployment(id, ghost) } catch (e: Exception) { }
+                }
+            } catch (e: Exception) { }
             _lastSyncOkMs.value = System.currentTimeMillis()
             _syncError.value = null
             // Grammar generation 2 housekeeping on the same
@@ -663,6 +699,41 @@ class AgtRuntime private constructor(private val context: Context) {
             // retry on its normal cadence.
             _syncError.value = (e.message ?: e.javaClass.simpleName).take(180)
             throw e
+        }
+    }
+
+    /** Ship the deployment log lines that are new since the last
+     * sync to the desk, so uploadLogs is a live path and the
+     * deployment_logs collection is actually fed. The lines come
+     * from the supervisor's local log, which redacts secrets on
+     * write and on read. The offset advances only after a
+     * successful upload, so a failed cycle retries the same lines
+     * instead of losing them. A first sync ships only the recent
+     * tail, never the whole log. A log failure never fails the
+     * sync cycle itself. */
+    private suspend fun uploadNewLogLines(hostId: String, deploymentId: String) {
+        try {
+            val text = supervisor.readLog(deploymentId)
+            val from = logUploadOffsets[deploymentId] ?: 0
+            if (text.length < from) {
+                logUploadOffsets[deploymentId] = 0
+                return
+            }
+            if (text.length == from) return
+            val segment = if (from == 0 && text.length > 4000) {
+                text.takeLast(4000)
+            } else {
+                text.substring(from)
+            }
+            val lines = segment.lines().filter { it.isNotEmpty() }
+            if (lines.isEmpty()) {
+                logUploadOffsets[deploymentId] = text.length
+                return
+            }
+            desk.uploadLogs(hostId, deploymentId, lines)
+            logUploadOffsets[deploymentId] = text.length
+        } catch (e: Exception) {
+            // Offset untouched: the same lines retry next cycle.
         }
     }
 

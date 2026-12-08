@@ -65,7 +65,7 @@ object AgtConfig {
     // would never replace the old one on an updated phone.
     const val DESK_BUNDLE_ASSET = "desk.bundle"
     const val DESK_BUNDLE_SHA256 =
-        "22ee8cf51e56dec7fb8d03a9c8f8d00cfd78116a9b124deeb05557fc46c2fdd6"
-    const val DESK_BUNDLE_VERSION = "pocketbase-0.40.6-desk-v1"
+        "ce593931a2cf596ab210b046ee1d380955518bb2c8305c53d468f0b31310fdbd"
+    const val DESK_BUNDLE_VERSION = "pocketbase-0.40.6-desk-v2"
     const val DESK_BASE_URL = "http://127.0.0.1:18090"
 }
