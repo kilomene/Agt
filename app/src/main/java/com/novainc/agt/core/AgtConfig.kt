@@ -53,4 +53,19 @@ object AgtConfig {
     // and python/git stayed inside the APK). The phase harness pins
     // this string together with the sha so the pair cannot drift.
     const val BOOTSTRAP_VERSION = "agt-bootstrap-v6"
+    // The PocketBase desk ships inside the APK as one compressed
+    // bundle asset: the stage 1 desk folder (PocketBase 0.40.6,
+    // its start and setup scripts, migrations and hook), staged
+    // byte for byte from the proven bundle. The desk supervisor
+    // verifies this pin before extracting a single file, the same
+    // discipline the Linux bootstrap uses. The version string must
+    // change whenever the bundle contents change, for the same
+    // reason BOOTSTRAP_VERSION must: an installed bundle is trusted
+    // by its recorded version, so a new bundle under an old version
+    // would never replace the old one on an updated phone.
+    const val DESK_BUNDLE_ASSET = "desk.bundle"
+    const val DESK_BUNDLE_SHA256 =
+        "22ee8cf51e56dec7fb8d03a9c8f8d00cfd78116a9b124deeb05557fc46c2fdd6"
+    const val DESK_BUNDLE_VERSION = "pocketbase-0.40.6-desk-v1"
+    const val DESK_BASE_URL = "http://127.0.0.1:18090"
 }

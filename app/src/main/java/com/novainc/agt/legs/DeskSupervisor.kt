@@ -1,0 +1,491 @@
+package com.novainc.agt.legs
+
+import android.content.Context
+import android.system.Os
+import com.novainc.agt.core.AgtConfig
+import com.novainc.agt.linux.NativeLinux
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
+
+/**
+ * The desk's keep: the supervisor that installs the PocketBase
+ * bundle inside the app, starts it as a native process, and keeps
+ * it alive for the life of the foreground service.
+ *
+ * The bundle code is versioned (bundles/<version> under the desk
+ * root) and extracted from the APK asset after a sha256 pin check,
+ * the same discipline as the Linux bootstrap. The desk's DATA is
+ * not in the versioned bundle directory: pb_data and the superuser
+ * secret live directly under the desk root in the app's files
+ * area, and the running bundle reaches its data through a pb_data
+ * symlink, so a newer bundle replaces the code cleanly and the
+ * desk's rows survive the swap.
+ *
+ * Failure law: the desk is one component under the service, never
+ * the service itself. Every failure in here is caught, recorded
+ * as the FAILED state, and retried with the same backoff care the
+ * deployment supervisor uses (1 second, doubling, capped at 30).
+ * Nothing in this class throws into the service's start path.
+ */
+class DeskSupervisor(
+    val deskRoot: File,
+    private val installer: BundleInstaller,
+    private val firstStartSetup: FirstStartSetup,
+    private val processStarter: ProcessStarter,
+    private val healthProbe: () -> Boolean,
+    private val setupVerifier: () -> Boolean,
+    private val dataLinker: (bundleDir: File, dataDir: File) -> Unit =
+        { bundleDir, dataDir -> linkDataDir(bundleDir, dataDir) },
+    private val supervisorScope: CoroutineScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val monitorDelayMs: Long = 5_000L,
+    private val initialBackoffMs: Long = 1_000L,
+    private val maxBackoffMs: Long = 30_000L,
+    private val healthTimeoutMs: Long = 15_000L,
+    private val healthPollMs: Long = 100L,
+    val baseUrl: String = AgtConfig.DESK_BASE_URL,
+    private val credentialsStore: DeskCredentialsStore = DeskCredentialsStore(deskRoot)
+) {
+    enum class State { STOPPED, STARTING, RUNNING, FAILED }
+
+    fun interface BundleInstaller {
+        /** Ensure the pinned bundle is extracted; return its dir. */
+        fun ensureBundle(): File
+    }
+
+    fun interface FirstStartSetup {
+        /** Create the desk superuser from the stored secret.
+         * Returns true when the setup command landed. */
+        fun run(bundleDir: File, dataDir: File): Boolean
+    }
+
+    fun interface ProcessStarter {
+        fun start(bundleDir: File, dataDir: File, logFile: File): DeskProcess
+    }
+
+    interface DeskProcess {
+        fun isAlive(): Boolean
+        fun destroy()
+    }
+
+    val dataDir: File = File(deskRoot, "pb_data")
+    val credentialsFile: File get() = credentialsStore.file
+    private val setupMarker = File(deskRoot, ".desk-setup-complete")
+    private val logFile = File(deskRoot, "desk.log")
+
+    private val _state = MutableStateFlow(State.STOPPED)
+    val state: StateFlow<State> = _state
+
+    @Volatile
+    private var desired: Boolean = false
+
+    private var monitorJob: Job? = null
+    private var process: DeskProcess? = null
+
+    /** The desk superuser credentials, read from the secret file
+     * the first start setup generated. Null until setup has run;
+     * the value is never logged anywhere. */
+    fun credentials(): PocketBaseLeg.Credentials? = credentialsStore.load()
+
+    /** Begin supervising the desk. Idempotent, non blocking, and
+     * never throws: a desk that cannot start reports FAILED and
+     * retries on its backoff while the service runs on. */
+    fun start() {
+        try {
+            if (monitorJob?.isActive == true) return
+            desired = true
+            monitorJob = supervisorScope.launch { supervise() }
+        } catch (e: Exception) {
+            _state.value = State.FAILED
+        }
+    }
+
+    /** End supervision and stop the desk process. The data stays:
+     * stopping the desk never deletes its rows or its secret. */
+    fun stop() {
+        desired = false
+        monitorJob?.cancel()
+        monitorJob = null
+        try {
+            process?.destroy()
+        } catch (e: Exception) {
+        }
+        process = null
+        _state.value = State.STOPPED
+    }
+
+    private suspend fun supervise() {
+        var backoffMs = initialBackoffMs
+        while (isActive && desired) {
+            try {
+                val live = process
+                if (live != null && live.isAlive()) {
+                    _state.value = State.RUNNING
+                    backoffMs = initialBackoffMs
+                    delay(monitorDelayMs)
+                    continue
+                }
+                process = null
+                _state.value = State.STARTING
+                val bundleDir = installer.ensureBundle()
+                dataDir.mkdirs()
+                dataLinker(bundleDir, dataDir)
+                if (!setupMarker.exists()) {
+                    if (!firstStartSetup.run(bundleDir, dataDir)) {
+                        throw IllegalStateException("desk first start setup failed")
+                    }
+                }
+                process = processStarter.start(bundleDir, dataDir, logFile)
+                if (!waitHealthy()) {
+                    throw IllegalStateException("desk did not become healthy")
+                }
+                if (!setupMarker.exists()) {
+                    if (!setupVerifier()) {
+                        throw IllegalStateException(
+                            "desk collections missing after first start setup"
+                        )
+                    }
+                    setupMarker.writeText(AgtConfig.DESK_BUNDLE_VERSION + "\n")
+                }
+                _state.value = State.RUNNING
+                backoffMs = initialBackoffMs
+                delay(monitorDelayMs)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.value = State.FAILED
+                try {
+                    process?.destroy()
+                } catch (ignored: Exception) {
+                }
+                process = null
+                if (!desired) break
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(maxBackoffMs)
+            }
+        }
+    }
+
+    private suspend fun waitHealthy(): Boolean {
+        val deadline = System.currentTimeMillis() + healthTimeoutMs
+        while (System.currentTimeMillis() <= deadline) {
+            if (process?.isAlive() != true) return false
+            if (healthProbe()) return true
+            delay(healthPollMs)
+        }
+        return false
+    }
+
+    companion object {
+        /**
+         * Point a bundle directory's pb_data at the persistent
+         * data directory. JVM implementation (the unit tests run
+         * it); production passes the android.system.Os variant
+         * from create(), the same symlink call the Linux
+         * bootstrap installer uses.
+         */
+        fun linkDataDir(bundleDir: File, dataDir: File) {
+            val link = File(bundleDir, "pb_data")
+            val linkPath = link.toPath()
+            if (java.nio.file.Files.isSymbolicLink(linkPath)) {
+                val target = java.nio.file.Files.readSymbolicLink(linkPath)
+                if (File(bundleDir, target.toString()).canonicalFile ==
+                    dataDir.canonicalFile || target.toFile().canonicalFile ==
+                    dataDir.canonicalFile
+                ) {
+                    return
+                }
+                java.nio.file.Files.delete(linkPath)
+            } else if (link.exists()) {
+                // A real directory where the link belongs (a bundle
+                // extracted over an older layout): keep any rows it
+                // holds by moving them into the data dir, then make
+                // room for the link.
+                if (link.isDirectory && (dataDir.list()?.isEmpty() != false)) {
+                    link.copyRecursively(dataDir, overwrite = true)
+                }
+                link.deleteRecursively()
+            }
+            java.nio.file.Files.createSymbolicLink(linkPath, dataDir.toPath())
+        }
+
+        private fun linkDataDirWithOs(bundleDir: File, dataDir: File) {
+            val link = File(bundleDir, "pb_data")
+            try {
+                val target = Os.readlink(link.absolutePath)
+                if (target == dataDir.absolutePath) return
+                Os.remove(link.absolutePath)
+            } catch (e: Exception) {
+                if (link.exists()) {
+                    if (link.isDirectory &&
+                        (dataDir.list()?.isEmpty() != false)
+                    ) {
+                        link.copyRecursively(dataDir, overwrite = true)
+                    }
+                    link.deleteRecursively()
+                }
+            }
+            Os.symlink(dataDir.absolutePath, link.absolutePath)
+        }
+
+        /** Production wiring: the bundle from the app assets, the
+         * setup and the server process through the app's native
+         * Linux machinery, health and collection checks through a
+         * raw desk client that answers to the stored secret. */
+        fun create(context: Context, linux: NativeLinux): DeskSupervisor {
+            val root = File(context.applicationContext.filesDir, "desk")
+            val credentialsStore = DeskCredentialsStore(root)
+            val installer = AssetDeskBundleInstaller(
+                openBundle = {
+                    context.applicationContext.assets.open(AgtConfig.DESK_BUNDLE_ASSET)
+                },
+                deskRoot = root,
+                version = AgtConfig.DESK_BUNDLE_VERSION,
+                sha256 = AgtConfig.DESK_BUNDLE_SHA256
+            )
+            val rawClient = PocketBaseLeg(
+                baseUrl = AgtConfig.DESK_BASE_URL,
+                credentialProvider = { credentialsStore.load() },
+                availability = { true }
+            )
+            return DeskSupervisor(
+                deskRoot = root,
+                installer = installer,
+                firstStartSetup = NativeDeskFirstStartSetup(linux, credentialsStore),
+                processStarter = NativeDeskProcessStarter(linux),
+                healthProbe = { rawClient.health() },
+                setupVerifier = { rawClient.verifyCollections() },
+                dataLinker = { bundleDir, dataDir ->
+                    linkDataDirWithOs(bundleDir, dataDir)
+                },
+                credentialsStore = credentialsStore
+            )
+        }
+    }
+}
+
+/**
+ * The desk superuser secret: generated once on first start into
+ * .superuser-secret under the desk root, in the stage 1 bundle's
+ * own format (PB_EMAIL and PB_PASS lines), owner readable only as
+ * far as the platform allows, and never printed or logged.
+ */
+class DeskCredentialsStore(private val root: File) {
+    val file: File = File(root, ".superuser-secret")
+
+    @Synchronized
+    fun load(): PocketBaseLeg.Credentials? {
+        if (!file.exists()) return null
+        return try {
+            var email: String? = null
+            var password: String? = null
+            file.readLines().forEach { line ->
+                val t = line.trim()
+                when {
+                    t.startsWith("PB_EMAIL=") -> email = t.removePrefix("PB_EMAIL=")
+                    t.startsWith("PB_PASS=") -> password = t.removePrefix("PB_PASS=")
+                }
+            }
+            val e = email?.takeIf { it.isNotEmpty() } ?: return null
+            val p = password?.takeIf { it.isNotEmpty() } ?: return null
+            PocketBaseLeg.Credentials(e, p)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Load the secret, generating it first when absent. The
+     * generation is the only place the password ever exists
+     * outside the file and the desk's own account store. */
+    @Synchronized
+    fun ensure(): PocketBaseLeg.Credentials {
+        load()?.let { return it }
+        root.mkdirs()
+        val bytes = ByteArray(32)
+        SecureRandom().nextBytes(bytes)
+        val password = bytes.joinToString("") { "%02x".format(it) }
+        val creds = PocketBaseLeg.Credentials("desk@agt.local", password)
+        val tmp = File(root, ".superuser-secret.tmp")
+        tmp.writeText("PB_EMAIL=${creds.email}\nPB_PASS=${creds.password}\n")
+        restrictToOwner(tmp)
+        if (!tmp.renameTo(file)) {
+            tmp.copyTo(file, overwrite = true)
+            tmp.delete()
+        }
+        restrictToOwner(file)
+        return creds
+    }
+
+    private fun restrictToOwner(f: File) {
+        try {
+            f.setReadable(false, false)
+            f.setWritable(false, false)
+            f.setReadable(true, true)
+            f.setWritable(true, true)
+            f.setExecutable(false, false)
+        } catch (e: Exception) {
+        }
+    }
+}
+
+/**
+ * Extract the desk bundle asset into bundles/<version> under the
+ * desk root, staged first and swapped into place, exactly the
+ * Linux bootstrap's install shape. The asset bytes are verified
+ * against the sha256 pin before a single file lands; an existing
+ * extraction whose marker carries the same version and pin is
+ * trusted as installed and left alone.
+ */
+class AssetDeskBundleInstaller(
+    private val openBundle: () -> InputStream,
+    private val deskRoot: File,
+    private val version: String,
+    private val sha256: String
+) : DeskSupervisor.BundleInstaller {
+
+    override fun ensureBundle(): File {
+        val bundlesRoot = File(deskRoot, "bundles").apply { mkdirs() }
+        val target = File(bundlesRoot, version.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+        val marker = File(target, MARKER)
+        if (marker.exists() && File(target, "pocketbase").exists()) {
+            val recorded = try { marker.readText() } catch (e: Exception) { "" }
+            if (recorded.contains(version) && recorded.contains(sha256)) {
+                return target
+            }
+        }
+        val assetBytes = openBundle().use { it.readBytes() }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(assetBytes).joinToString("") { "%02x".format(it) }
+        if (digest != sha256) {
+            throw IllegalStateException(
+                "desk bundle checksum mismatch: the packaged desk " +
+                    "does not match its pin"
+            )
+        }
+        val staging = File(bundlesRoot, ".staging-" + UUID.randomUUID().toString())
+        staging.mkdirs()
+        try {
+            ZipInputStream(assetBytes.inputStream()).use { zip ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    val out = File(staging, entry.name)
+                    check(
+                        out.canonicalPath.startsWith(staging.canonicalPath)
+                    ) { "desk bundle entry escapes its root: ${entry.name}" }
+                    if (entry.isDirectory) {
+                        out.mkdirs()
+                    } else {
+                        out.parentFile?.mkdirs()
+                        out.outputStream().use { stream ->
+                            while (true) {
+                                val n = zip.read(buffer)
+                                if (n < 0) break
+                                stream.write(buffer, 0, n)
+                            }
+                        }
+                        if (entry.name == "pocketbase" || entry.name.endsWith(".sh")) {
+                            out.setExecutable(true, false)
+                        }
+                    }
+                    zip.closeEntry()
+                }
+            }
+            File(staging, MARKER).writeText("$version\n$sha256\n")
+            target.deleteRecursively()
+            if (!staging.renameTo(target)) {
+                staging.copyRecursively(target, overwrite = true)
+                staging.deleteRecursively()
+            }
+            return target
+        } catch (e: Exception) {
+            staging.deleteRecursively()
+            throw e
+        }
+    }
+
+    companion object {
+        const val MARKER = ".agt-desk-bundle"
+    }
+}
+
+/**
+ * First start setup through the native shell, the stage 1
+ * setup.sh steps owned by the app as stage 2 planned: the secret
+ * file is sourced by the shell, so the password itself never
+ * appears in the command string, and the PocketBase CLI creates
+ * (or refreshes) the superuser against the persistent data dir.
+ * The boot and collection verification half of setup.sh is the
+ * supervisor's own health and verify pass after the server starts.
+ */
+class NativeDeskFirstStartSetup(
+    private val linux: NativeLinux,
+    private val credentialsStore: DeskCredentialsStore
+) : DeskSupervisor.FirstStartSetup {
+    override fun run(bundleDir: File, dataDir: File): Boolean {
+        credentialsStore.ensure()
+        dataDir.mkdirs()
+        val result = linux.runOneShot(
+            ". \"\$DESK_SECRET_FILE\" && \"\$DESK_BIN\" superuser upsert " +
+                "\"\$PB_EMAIL\" \"\$PB_PASS\" --dir=\"\$DESK_DATA_DIR\"",
+            workdir = bundleDir.absolutePath,
+            env = mapOf(
+                "DESK_SECRET_FILE" to credentialsStore.file.absolutePath,
+                "DESK_BIN" to File(bundleDir, "pocketbase").absolutePath,
+                "DESK_DATA_DIR" to dataDir.absolutePath
+            ),
+            timeoutSec = 30
+        )
+        return result.exitCode == 0
+    }
+}
+
+/**
+ * The desk server process, started by the stage 1 bundle's own
+ * start.sh through the app's native process machinery (the same
+ * bash and environment every deployment runs under), logging to
+ * the desk log beside its data.
+ */
+class NativeDeskProcessStarter(
+    private val linux: NativeLinux
+) : DeskSupervisor.ProcessStarter {
+    override fun start(
+        bundleDir: File,
+        dataDir: File,
+        logFile: File
+    ): DeskSupervisor.DeskProcess {
+        logFile.parentFile?.mkdirs()
+        val proc = linux.startBackground(
+            "exec bash ./start.sh",
+            bundleDir,
+            mapOf("HOME" to dataDir.absolutePath),
+            logFile
+        )
+        return object : DeskSupervisor.DeskProcess {
+            override fun isAlive(): Boolean = proc.isAlive
+            override fun destroy() {
+                try {
+                    proc.destroy()
+                    if (!proc.waitFor(5, TimeUnit.SECONDS)) {
+                        proc.destroyForcibly()
+                    }
+                } catch (e: Exception) {
+                }
+            }
+        }
+    }
+}

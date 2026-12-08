@@ -5,7 +5,9 @@ import com.google.gson.JsonObject
 import com.novainc.agt.agent.DeviceIdentity
 import com.novainc.agt.agent.JobEngine
 import com.novainc.agt.deploy.DeploymentEngine
+import com.novainc.agt.legs.DeskSupervisor
 import com.novainc.agt.legs.FirebaseLeg
+import com.novainc.agt.legs.PocketBaseLeg
 import com.novainc.agt.legs.SupabaseLeg
 import com.novainc.agt.legs.TunnelLeg
 import com.novainc.agt.linux.NativeLinux
@@ -56,18 +58,28 @@ class AgtRuntime private constructor(private val context: Context) {
     val vault = com.novainc.agt.vault.VaultStore(context.applicationContext)
     val supervisor = ProcessSupervisor(context.applicationContext, store, linux, vault)
     val deployEngine = DeploymentEngine(context.applicationContext, store, supervisor)
+    /** The Supabase leg, compiled and dormant from the desk
+     * stage on: no active path calls it. It stays in the tree
+     * until the desk is proven live on the phone; its removal is
+     * the stage after that. */
     val supabase = SupabaseLeg(store)
+
+    /** The PocketBase desk: its supervisor (bundle, process,
+     * first start setup, health) and the client the active job,
+     * telemetry and spec paths now talk to. */
+    val deskSupervisor = DeskSupervisor.create(context.applicationContext, linux)
+    val desk = PocketBaseLeg(deskSupervisor)
     val tunnel = TunnelLeg(context.applicationContext)
     val firebase = FirebaseLeg(store)
     val identity = DeviceIdentity(context.applicationContext, store)
     val addons = com.novainc.agt.addons.AddonStore(context.applicationContext)
-    val jobEngine = JobEngine(store, supabase, linux, supervisor, deployEngine, identity, vault, addons)
+    val jobEngine = JobEngine(store, desk, linux, supervisor, deployEngine, identity, vault, addons)
 
     // ---- FeatureHost -------------------------------------------------
     // The remotely published, main-key-signed feature system. The
     // components are lazy so constructing the runtime stays cheap;
     // startAll loads the cached spec, and the fetcher is built once
-    // the host's Supabase id is known (first sync cycle).
+    // the host's device id is known (first sync cycle).
 
     val featureRegistry: CapabilityRegistry by lazy {
         CapabilityRegistry.v2(
@@ -155,20 +167,21 @@ class AgtRuntime private constructor(private val context: Context) {
         FeatureHost(featureCache, featureValidator)
     }
 
-    /** The fetch transport: Firebase pointer as the hint, Supabase
-     * feature_specs as the content. Every failure reads as null. */
+    /** The fetch transport: Firebase pointer as the hint, the
+     * desk's feature_specs as the content. Every failure reads
+     * as null. */
     private val featureTransport = object : FeatureTransport {
         override fun pointerVersion(hostId: String): Long? =
             firebase.featurePointerVersion.takeIf { it > 0 }
 
         override fun fetchVersion(hostId: String, version: Long): RemoteSpec? =
-            supabase.fetchFeatureSpec(hostId, version)
+            desk.fetchFeatureSpec(hostId, version)
 
         override fun fetchLatest(hostId: String): RemoteSpec? =
-            supabase.fetchLatestFeatureSpec(hostId)
+            desk.fetchLatestFeatureSpec(hostId)
 
         override fun fetchRecent(hostId: String, limit: Int): List<RemoteSpec> =
-            supabase.fetchRecentFeatureSpecs(hostId, limit)
+            desk.fetchRecentFeatureSpecs(hostId, limit)
     }
 
     @Volatile
@@ -350,7 +363,7 @@ class AgtRuntime private constructor(private val context: Context) {
     private val _installing = MutableStateFlow(false)
     val installing: StateFlow<Boolean> = _installing.asStateFlow()
 
-    /** The Supabase sync truth: the last cycle's error (null when the
+    /** The desk sync truth: the last cycle's error (null when the
      * last cycle landed) and when a cycle last landed. The legs card
      * reads these, so "Live" means a sync actually arrived, never just
      * that a key exists. */
@@ -361,10 +374,6 @@ class AgtRuntime private constructor(private val context: Context) {
     val lastSyncOkMs: StateFlow<Long> = _lastSyncOkMs.asStateFlow()
 
     private var tunnelDownAlerted = false
-
-    /** Per-deployment log upload offsets (chars already shipped to
-     * Supabase), in memory only. See uploadNewLogLines. */
-    private val logUploadOffsets = mutableMapOf<String, Int>()
 
     /** Ensure a device id exists; the id is stable per phone, forever. */
     fun deviceId(): String =
@@ -605,52 +614,35 @@ class AgtRuntime private constructor(private val context: Context) {
         }
     }
 
-    /** One Supabase sync cycle: host upsert (timed, it feeds the legs
-     * card latency), heartbeat, deployment upserts. */
+    /** One desk sync cycle: host upsert (timed, it feeds the
+     * latency reading), heartbeat. Jobs and specs key their rows
+     * by the device id, so the job engine and the feature fetcher
+     * are handed the device id; the desk record id the upsert
+     * returns is only the heartbeat's address.
+     *
+     * Deployment rows and deployment logs are NOT synced in this
+     * stage: the stage 1 desk schema holds hosts, jobs and
+     * feature_specs only, and the Supabase deployment sync is
+     * dormant with the rest of that leg. Local deployment state
+     * stays the truth on the phone, exactly as the supervisor
+     * keeps it. */
     private suspend fun runSyncCycle() {
-        if (!supabase.configured) return
+        if (!desk.configured) return
         try {
             val id = deviceId()
             val t0 = System.currentTimeMillis()
-            // The host name carries the device id: hosts.name has a
-            // unique constraint, so a fixed name made every fresh
-            // install collide with the row an earlier install (or the
-            // FCM token service) had already created, and the upsert
-            // failed with 409 on every cycle (field failure, v1.6.0).
-            val hid = supabase.upsertHost(id, "AGT host $id", identity.publicKeyBase64(), telemetryJson())
-            supabase.noteLatency(System.currentTimeMillis() - t0)
-            hostId = hid
-            jobEngine.hostId = hid
-            ensureFeatureFetcher(hid)
-            supabase.heartbeat(hid, telemetryJson())
-            val deployments = store.loadDeployments()
-            // Soft-deleted deployments (grammar generation 2) are
-            // absent for sync purposes: they are not upserted, and
-            // because localIds below is built from the live set,
-            // their remote rows are reconciled away as ghosts and
-            // their routes drop. Restoring one re-upserts it on
-            // the next cycle and its route returns.
-            val liveDeployments = deployments.filter { it.deletedAt == null }
-            for (d in liveDeployments) {
-                try { supabase.upsertDeployment(hid, d.copy(status = supervisor.displayStatus(d))) } catch (e: Exception) { }
-                uploadNewLogLines(d.id)
-            }
-            // True reconciliation (v1.6.20, ghost-row root fix): the
-            // local store is the single source of truth, so any
-            // remote deployment id with no local row is a ghost and
-            // is deleted. A removed deployment's row froze at its
-            // last status forever (2026-11-19) because the sync
-            // only ever upserted; now the table converges every
-            // cycle and self-heals every existing ghost. A failed
-            // delete is retried next cycle; one bad id never fails
-            // the sync.
-            try {
-                val localIds = liveDeployments.map { it.id }.toSet()
-                val remoteIds = supabase.listDeploymentIds(hid)
-                for (ghost in remoteIds - localIds) {
-                    try { supabase.deleteDeployment(hid, ghost) } catch (e: Exception) { }
-                }
-            } catch (e: Exception) { }
+            // The host name carries the device id, the same
+            // uniqueness discipline as before: hosts.name was
+            // unique in the old store, and a fixed name made
+            // every fresh install collide with an earlier row.
+            val recordId = desk.upsertHost(
+                id, "AGT host $id", identity.publicKeyBase64(), telemetryJson()
+            )
+            desk.noteLatency(System.currentTimeMillis() - t0)
+            hostId = recordId
+            jobEngine.hostId = id
+            ensureFeatureFetcher(id)
+            desk.heartbeat(recordId, telemetryJson())
             _lastSyncOkMs.value = System.currentTimeMillis()
             _syncError.value = null
             // Grammar generation 2 housekeeping on the same
@@ -674,41 +666,8 @@ class AgtRuntime private constructor(private val context: Context) {
         }
     }
 
-    /** Ship the deployment log lines that are new since the last
-     * sync to Supabase, so uploadLogs is a live path and the
-     * deployment_logs table is actually fed. The offset advances
-     * only after a successful upload, so a failed cycle retries the
-     * same lines instead of losing them. A first sync ships only
-     * the recent tail, never the whole log. A log failure never
-     * fails the sync cycle itself. */
-    private suspend fun uploadNewLogLines(deploymentId: String) {
-        try {
-            val text = supervisor.readLog(deploymentId)
-            val from = logUploadOffsets[deploymentId] ?: 0
-            if (text.length < from) {
-                logUploadOffsets[deploymentId] = 0
-                return
-            }
-            if (text.length == from) return
-            val segment = if (from == 0 && text.length > 4000) {
-                text.takeLast(4000)
-            } else {
-                text.substring(from)
-            }
-            val lines = segment.lines().filter { it.isNotEmpty() }
-            if (lines.isEmpty()) {
-                logUploadOffsets[deploymentId] = text.length
-                return
-            }
-            supabase.uploadLogs(deploymentId, lines)
-            logUploadOffsets[deploymentId] = text.length
-        } catch (e: Exception) {
-            // Offset untouched: the same lines retry next cycle.
-        }
-    }
-
-    /** Quick action: sync to Supabase right now instead of waiting
-     * out the 30 second cycle. */
+    /** Quick action: sync to the desk right now instead of
+     * waiting out the 30 second cycle. */
     fun syncNow() {
         scope.launch {
             try { runSyncCycle() } catch (e: Exception) { }
@@ -734,6 +693,13 @@ class AgtRuntime private constructor(private val context: Context) {
                 com.novainc.agt.agent.AgentTrust.MAIN_AGENT_ID
             )
         } catch (e: Exception) { }
+        // The desk: bundle install, first start setup and the
+        // PocketBase process all start under their supervisor,
+        // which catches its own failures and retries on its
+        // backoff. A desk that cannot start never holds up the
+        // host's start; the job engine and the sync cycle simply
+        // find it unconfigured until it is running.
+        try { deskSupervisor.start() } catch (e: Exception) { }
         // Unique subdomains: deployments stored by older builds
         // carry no slug and would share the name-derived address
         // with any same-named deployment. Fill the slugs in before
@@ -809,7 +775,7 @@ class AgtRuntime private constructor(private val context: Context) {
                 try { featureFetcher?.poll() } catch (e: Exception) { }
             }
         }
-        jobEngine.hostId = hostId
+        jobEngine.hostId = deviceId()
         jobEngine.start(scope)
         syncJob?.cancel()
         syncJob = scope.launch {
@@ -825,7 +791,7 @@ class AgtRuntime private constructor(private val context: Context) {
     }
 
     /** Ask FCM for this device's registration token and store it. The
-     * token also rides every Supabase heartbeat inside telemetry, which is
+     * token also rides every desk heartbeat inside telemetry, which is
      * how Phoenix learns where to push. Rotations are handled by
      * AgtMessagingService.onNewToken. */
     private fun refreshFcmToken() {
@@ -840,7 +806,7 @@ class AgtRuntime private constructor(private val context: Context) {
                 }
         } catch (e: Exception) {
             // Firebase not initialized (local build without
-            // google-services.json): the RTDB doorbell and Supabase poll
+            // google-services.json): the RTDB doorbell and desk poll
             // still cover wake-ups, and the state is visible in Settings.
         }
     }
@@ -895,6 +861,7 @@ class AgtRuntime private constructor(private val context: Context) {
     fun stopAll() {
         syncJob?.cancel()
         jobEngine.stop()
+        try { deskSupervisor.stop() } catch (e: Exception) { }
         firebase.stop()
         tunnel.stop()
         supervisor.stopAll()

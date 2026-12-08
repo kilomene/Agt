@@ -14,7 +14,7 @@ import com.novainc.agt.addons.AddonManifest
 import com.novainc.agt.addons.AddonStore
 import com.novainc.agt.deploy.DeploymentEngine
 import com.novainc.agt.deploy.Templates
-import com.novainc.agt.legs.SupabaseLeg
+import com.novainc.agt.legs.PocketBaseLeg
 import com.novainc.agt.linux.ProcessSupervisor
 import com.novainc.agt.linux.NativeLinux
 import com.novainc.agt.vault.SecretRedactor
@@ -29,18 +29,18 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 /**
- * The agent connection: Phoenix writes signed jobs to Supabase, the phone
+ * The agent connection: Phoenix writes signed jobs to the desk, the phone
  * polls them, verifies the Ed25519 signature against the trusted agents
  * list (the main agent first, then each admitted agent's own key),
  * executes, and writes the result back. No inbound port, no SSH:
- * everything rides the outbound Supabase channel. A job with a bad
+ * everything rides the local desk channel. A job with a bad
  * or missing signature is refused and marked failed, never run.
  * Every verified job is attributed to the agent whose key signed it:
  * the agentId lands on the job feed entry and in the result JSON.
  */
 class JobEngine(
     private val store: AgtStore,
-    private val supabase: SupabaseLeg,
+    private val desk: PocketBaseLeg,
     private val linux: NativeLinux,
     private val supervisor: ProcessSupervisor,
     private val deployEngine: DeploymentEngine,
@@ -65,12 +65,12 @@ class JobEngine(
 
     /**
      * Job ids this process has already taken ownership of. The
-     * atomic Supabase claim is the real guard; this set is the
+     * checked desk claim is the real guard; this set is the
      * in-process second lock, so a job id handed to handle() twice
      * in one process lifetime (overlapping poll loops around a leg
      * restart) is executed exactly once here as well. Bounded: the
      * oldest ids fall out past the cap, and by then the row's
-     * terminal state in Supabase is the standing guard.
+     * terminal state in the desk is the standing guard.
      */
     private val ownedJobIds: MutableSet<String> =
         java.util.Collections.synchronizedSet(
@@ -98,8 +98,8 @@ class JobEngine(
             while (isActive) {
                 try {
                     val hid = hostId
-                    if (hid != null && supabase.configured) {
-                        val jobs = supabase.pollJobs(hid)
+                    if (hid != null && desk.configured) {
+                        val jobs = desk.pollJobs(hid)
                         for (job in jobs) handle(job)
                     }
                 } catch (e: Exception) {
@@ -138,7 +138,7 @@ class JobEngine(
         // "no such agent" even though the revoke had landed.)
         if (!ownedJobIds.add(jobId)) return
         try {
-            if (!supabase.claimJob(jobId)) return
+            if (!desk.claimJob(jobId)) return
             val settings = store.loadSettings()
             // Trust root: the trusted agents list. Verification tries
             // the main agent's key first (the paired key when there is
@@ -166,7 +166,7 @@ class JobEngine(
                     }
                 }
             }
-            supabase.completeJob(jobId, result)
+            desk.completeJob(jobId, result)
             store.addJob(
                 JobFeedEntry(
                     UUID.randomUUID().toString(), kind, "done",
@@ -196,7 +196,7 @@ class JobEngine(
             // the atomic claim refuses any second execution.
             ownedJobIds.remove(jobId)
             try {
-                supabase.failJob(jobId, e.message ?: "job failed")
+                desk.failJob(jobId, e.message ?: "job failed")
             } catch (ignored: Exception) {
             }
             store.addJob(JobFeedEntry(UUID.randomUUID().toString(), kind, "failed", e.message ?: "job failed"))
@@ -417,19 +417,12 @@ class JobEngine(
                     return fail("no such deployment")
                 }
                 deployEngine.delete(id)
-                // Instant path (v1.6.20, ghost-row root fix): the
-                // remote row is deleted in the same job, per the
-                // instant-realtime law, so the address stops
-                // publishing at once instead of waiting for the
-                // next sync cycle. Best effort only: a failure
-                // here never fails the remove, the sync
-                // reconciliation is the guaranteed net beneath it.
-                try {
-                    val hid = hostId
-                    if (hid != null && supabase.configured) {
-                        supabase.deleteDeployment(hid, id)
-                    }
-                } catch (e: Exception) { }
+                // The desk has no deployments collection in this
+                // stage (its schema is hosts, jobs and feature
+                // specs), so there is no remote deployment row to
+                // delete here: the local delete is the whole act,
+                // and the dormant Supabase sync that used to
+                // reconcile ghost rows no longer runs.
                 JsonObject().apply { addProperty("removed", true) }
             }
             "firebase_token" -> {

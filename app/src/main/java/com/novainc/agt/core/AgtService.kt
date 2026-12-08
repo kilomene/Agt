@@ -172,7 +172,7 @@ class AgtService : Service() {
                     val runtime = AgtRuntime.get(applicationContext)
                     val legs = "tunnel=${runtime.tunnel.state.value} " +
                         "firebase=${runtime.firebase.state.value} " +
-                        "supabase=${if (runtime.supabase.configured) "ready" else "not-configured"}"
+                        "desk=${runtime.deskSupervisor.state.value.name.lowercase()}"
                     // The wake lock is the host's lifeline: verify it
                     // every beat and re-acquire on the spot if the
                     // system ever dropped it.

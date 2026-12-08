@@ -2,7 +2,6 @@ package com.novainc.agt.legs
 
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import com.google.gson.JsonObject
 import com.novainc.agt.core.AgtService
 import com.novainc.agt.core.AgtStore
 import com.novainc.agt.core.AlertNotifier
@@ -22,11 +21,11 @@ import kotlinx.coroutines.launch
  *    high importance phone notification through AlertNotifier, even when
  *    the app process was dead: FCM wakes it to deliver here.
  * 2. Data only {type: "wake"}: silently starts the foreground host
- *    service so the job engine polls Supabase at once instead of waiting
+ *    service so the job engine polls the desk at once instead of waiting
  *    for the next cycle.
  *
  * Token lifecycle: onNewToken stores the registration token in settings;
- * it rides every Supabase host heartbeat inside telemetry (fcmToken),
+ * it rides every desk host heartbeat inside telemetry (fcmToken),
  * which is the address Phoenix pushes to. Nothing about the token is a
  * secret: it is a device address, scoped to this app and project.
  */
@@ -39,33 +38,19 @@ class AgtMessagingService : FirebaseMessagingService() {
         val store = AgtStore(applicationContext)
         if (store.loadSettings().fcmToken == token) return
         store.updateSettings { s -> if (s.fcmToken == token) s else s.copy(fcmToken = token) }
-        // Publish the new address at once instead of waiting for the next
-        // 60 second heartbeat: upsert the host row with fresh telemetry.
+        // Publish the new address at once instead of waiting for
+        // the next heartbeat: ask the running runtime for a desk
+        // sync now, which upserts the host row with the fresh
+        // telemetry (the token included). When no runtime is up
+        // there is nothing to publish through yet: the token is
+        // stored above, and the first sync after the service
+        // starts carries it.
         svcScope.launch {
             try {
-                // The token can land before the runtime has ever run,
-                // when settings still hold no device id. Upserting with
-                // an empty id created a dead host row keyed by "" that
-                // nothing else could ever match, so ensure the id the
-                // same way AgtRuntime.deviceId() does before writing.
-                val deviceId = store.updateSettings { s ->
-                    if (s.deviceId.isNotEmpty()) s
-                    else s.copy(deviceId = "agt-" + java.util.UUID.randomUUID().toString().take(8))
-                }.deviceId
-                val telemetry = JsonObject().apply {
-                    addProperty("fcmToken", token)
-                    addProperty("fcmRotatedAt", System.currentTimeMillis())
-                }
-                val publicKey = try {
-                    com.novainc.agt.agent.DeviceIdentity(applicationContext, store)
-                        .publicKeyBase64()
-                } catch (e: Exception) {
-                    store.loadSettings().devicePublicKey
-                }
-                SupabaseLeg(store).upsertHost(deviceId, "AGT host $deviceId", publicKey, telemetry)
+                com.novainc.agt.core.AgtRuntime.peek()?.syncNow()
             } catch (e: Exception) {
-                // Not configured yet or offline: the regular heartbeat
-                // carries the token as soon as the leg is live.
+                // The regular heartbeat carries the token as soon
+                // as the desk is live.
             }
         }
     }

@@ -1,0 +1,217 @@
+package com.novainc.agt.legs
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * The desk supervisor's lifecycle, driven with fakes: the bundle
+ * installer, the first start setup, the server process, health
+ * and collection verification are all stand ins, so what is under
+ * test is the supervision itself: setup runs exactly once across
+ * restarts, a dead desk process is restarted, and a desk that
+ * cannot start reports FAILED without anything throwing into the
+ * caller (the foreground service's start path).
+ */
+class DeskSupervisorTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private class FakeProcess : DeskSupervisor.DeskProcess {
+        @Volatile
+        var alive: Boolean = true
+        val destroys = AtomicInteger(0)
+        override fun isAlive(): Boolean = alive
+        override fun destroy() {
+            destroys.incrementAndGet()
+            alive = false
+        }
+    }
+
+    private class FakeStarter : DeskSupervisor.ProcessStarter {
+        val processes = mutableListOf<FakeProcess>()
+        @Volatile
+        var fail: Boolean = false
+
+        override fun start(
+            bundleDir: File,
+            dataDir: File,
+            logFile: File
+        ): DeskSupervisor.DeskProcess {
+            if (fail) throw IllegalStateException("process would not start")
+            val proc = FakeProcess()
+            synchronized(processes) { processes.add(proc) }
+            return proc
+        }
+
+        fun count(): Int = synchronized(processes) { processes.size }
+        fun last(): FakeProcess = synchronized(processes) { processes.last() }
+    }
+
+    private fun waitUntil(what: String, timeoutMs: Long = 5_000, cond: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (cond()) return
+            Thread.sleep(10)
+        }
+        throw AssertionError("timed out waiting for: $what")
+    }
+
+    private fun newSupervisor(
+        scope: CoroutineScope,
+        installer: DeskSupervisor.BundleInstaller,
+        starter: FakeStarter,
+        setupCalls: AtomicInteger,
+        verifierCalls: AtomicInteger
+    ): DeskSupervisor {
+        val root = File(tmp.root, "desk-" + System.nanoTime())
+        return DeskSupervisor(
+            deskRoot = root,
+            installer = installer,
+            firstStartSetup = DeskSupervisor.FirstStartSetup { _, _ ->
+                setupCalls.incrementAndGet()
+                true
+            },
+            processStarter = starter,
+            healthProbe = { true },
+            setupVerifier = {
+                verifierCalls.incrementAndGet()
+                true
+            },
+            dataLinker = { _, _ -> },
+            supervisorScope = scope,
+            monitorDelayMs = 20,
+            initialBackoffMs = 10,
+            maxBackoffMs = 20,
+            healthTimeoutMs = 1_000,
+            healthPollMs = 5
+        )
+    }
+
+    private fun okInstaller(root: File): DeskSupervisor.BundleInstaller =
+        DeskSupervisor.BundleInstaller {
+            File(root, "bundle").apply { mkdirs() }
+        }
+
+    @Test
+    fun deadDeskIsRestartedAndSetupRunsExactlyOnce() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val starter = FakeStarter()
+        val setupCalls = AtomicInteger(0)
+        val verifierCalls = AtomicInteger(0)
+        val supervisor = newSupervisor(
+            scope, okInstaller(tmp.root), starter, setupCalls, verifierCalls
+        )
+        try {
+            supervisor.start()
+            waitUntil("desk running") {
+                starter.count() >= 1 &&
+                    supervisor.state.value == DeskSupervisor.State.RUNNING
+            }
+            assertEquals(1, setupCalls.get())
+            assertEquals(1, verifierCalls.get())
+
+            // The desk process dies: the supervisor restarts it,
+            // and the first start setup does NOT run again.
+            starter.last().alive = false
+            waitUntil("desk restarted") {
+                starter.count() >= 2 &&
+                    supervisor.state.value == DeskSupervisor.State.RUNNING
+            }
+            assertEquals(1, setupCalls.get())
+            assertEquals(1, verifierCalls.get())
+        } finally {
+            supervisor.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun failingBundleInstallReportsFailedAndNeverThrows() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val starter = FakeStarter()
+        val setupCalls = AtomicInteger(0)
+        val verifierCalls = AtomicInteger(0)
+        val supervisor = newSupervisor(
+            scope,
+            DeskSupervisor.BundleInstaller {
+                throw IllegalStateException("bundle asset unreadable")
+            },
+            starter, setupCalls, verifierCalls
+        )
+        try {
+            // The service's start path calls this and carries on:
+            // the proof it was not taken down is that the lines
+            // after the call run at all.
+            supervisor.start()
+            var serviceContinued = true
+            assertTrue(serviceContinued)
+            waitUntil("desk failed state reported") {
+                supervisor.state.value == DeskSupervisor.State.FAILED
+            }
+            assertEquals(0, starter.count())
+        } finally {
+            supervisor.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun failingProcessStartReportsFailedAndNeverThrows() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val starter = FakeStarter().apply { fail = true }
+        val setupCalls = AtomicInteger(0)
+        val verifierCalls = AtomicInteger(0)
+        val supervisor = newSupervisor(
+            scope, okInstaller(tmp.root), starter, setupCalls, verifierCalls
+        )
+        try {
+            supervisor.start()
+            waitUntil("desk failed state reported") {
+                supervisor.state.value == DeskSupervisor.State.FAILED
+            }
+            // Setup never completed (no server ever came up), so
+            // its marker was never written and a later retry runs
+            // it again: exactly once applies to a setup that
+            // actually landed, not to attempts that failed.
+            assertEquals(0, verifierCalls.get())
+        } finally {
+            supervisor.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun stopDestroysTheDeskProcessAndKeepsTheData() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val starter = FakeStarter()
+        val setupCalls = AtomicInteger(0)
+        val verifierCalls = AtomicInteger(0)
+        val supervisor = newSupervisor(
+            scope, okInstaller(tmp.root), starter, setupCalls, verifierCalls
+        )
+        try {
+            supervisor.start()
+            waitUntil("desk running") {
+                starter.count() >= 1 &&
+                    supervisor.state.value == DeskSupervisor.State.RUNNING
+            }
+            supervisor.stop()
+            assertEquals(DeskSupervisor.State.STOPPED, supervisor.state.value)
+            assertTrue(starter.last().destroys.get() >= 1)
+            assertTrue(supervisor.dataDir.exists())
+        } finally {
+            supervisor.stop()
+            scope.cancel()
+        }
+    }
+}
