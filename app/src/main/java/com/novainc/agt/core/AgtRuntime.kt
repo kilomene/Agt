@@ -150,8 +150,22 @@ class AgtRuntime private constructor(private val context: Context) {
             },
             actionLogLines = { featureActionLog.readLines() }
         )
+    /** The dashboard terminal's shells (deploy platform,
+     * item 24): one keeper session per dashboard session,
+     * raised by the native layer in the home directory, the
+     * same ShellSession the Console screen uses. The server
+     * owns their closing: sign out closes the signing out
+     * session's shell and the server stopping closes them
+     * all, so these sessions deliberately live outside the
+     * console's registry above, whose shells answer to the
+     * console's own rule (nothing but the service teardown
+     * ends them). */
+    val dashboardTerminal: com.novainc.agt.dashboard.DashboardTerminal =
+        com.novainc.agt.dashboard.SessionTerminals(
+            shellFactory = { linux.startShell(linux.homeDir) }
+        )
     val dashboardServer = com.novainc.agt.dashboard.DashboardServer(
-        dashboardStore, dashboardData, AgtConfig.DASHBOARD_PORT,
+        dashboardStore, dashboardData, dashboardTerminal, AgtConfig.DASHBOARD_PORT,
         log = { line -> HeartbeatLog.append(context.applicationContext, line) }
     )
     /** Desktop MacroPads (deploy platform, item 31): the

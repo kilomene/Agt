@@ -48,7 +48,7 @@ object Html {
  * auto fitting grid, the deployments table scrolls sideways
  * inside its own wrapper rather than breaking the page, and
  * under 640px the header stacks and the navigation becomes
- * a four column grid of full height tap targets.
+ * a five column grid of full height tap targets.
  */
 object DashboardPages {
 
@@ -68,6 +68,9 @@ object DashboardPages {
     )
     private val ICON_CLOCK = icon(
         """<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"""
+    )
+    private val ICON_TERMINAL = icon(
+        """<path d="M5 5l7 7-7 7"/><path d="M13 19h7"/>"""
     )
     private val ICON_LOCK = icon(
         """<path d="M5 11h14v10H5z"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>"""
@@ -136,12 +139,15 @@ h3{margin:20px 0 8px;font-size:16px}
 .panel form{margin-top:18px;text-align:left}
 label{display:block;font-size:13px;color:var(--dim);margin-bottom:6px}
 input[type=password]{width:100%;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:16px}
+.term-form{display:flex;gap:8px;margin-top:4px}
+.term-form input[type=text]{flex:1;min-width:0;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:15px;font-family:ui-monospace,Menlo,Consolas,monospace}
+.term-form button.primary{width:auto;margin-top:0;padding:12px 22px}
 button.primary{width:100%;margin-top:14px;padding:12px;border:none;border-radius:10px;background:var(--gold);color:#0A0A0B;font-size:16px;font-weight:700;cursor:pointer}
 .error{color:var(--danger);font-size:14px;margin-top:12px;text-align:left}
 .empty{color:var(--dim);background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px}
 @media (max-width:640px){
 .bar{gap:8px;padding:10px 12px}
-nav{order:3;flex-basis:100%;display:grid;grid-template-columns:repeat(4,1fr)}
+nav{order:3;flex-basis:100%;display:grid;grid-template-columns:repeat(5,1fr)}
 nav a{flex-direction:column;gap:4px;font-size:12px;padding:8px 2px;justify-content:center}
 main{padding:16px 12px 36px}
 h1{font-size:21px}
@@ -177,6 +183,7 @@ h1{font-size:21px}
                 item("deployments", "/deployments", ICON_LAYERS, "Deployments") +
                 item("logs", "/logs", ICON_LOGS, "Logs") +
                 item("timeline", "/timeline", ICON_CLOCK, "Timeline") +
+                item("terminal", "/terminal", ICON_TERMINAL, "Terminal") +
                 "</nav>"
         } else {
             "<nav></nav>"
@@ -318,6 +325,52 @@ $items
 </ul>"""
         }
         return shell("Timeline", theme, "timeline", authed = true, body = body)
+    }
+
+    /** The terminal page (deploy platform, item 24): the
+     * session shell's transcript in a pre block, escaped
+     * like every other value on every other page, and a
+     * plain form that posts one command line back to the
+     * same address. No JavaScript: the round trip is the
+     * form post, and the answer is this page re-rendered
+     * with the transcript as it then stands. The form is
+     * offered only while a shell is live; a shell that
+     * failed to start shows its failure and no form, since
+     * there is nothing to run a command in. */
+    fun terminal(view: TerminalView, theme: String): String {
+        val sb = StringBuilder()
+        sb.append("<h1>Terminal</h1>\n")
+        sb.append(
+            """<p class="sub">A shell in this phone's Linux layer, open """ +
+                """for this sign in. It closes after 15 minutes idle, """ +
+                """when you sign out, or when the dashboard stops.</p>"""
+        ).append("\n")
+        if (view.notice != null) {
+            if (view.failed) {
+                sb.append("""<div class="error">""")
+                    .append(Html.esc(view.notice)).append("</div>\n")
+            } else {
+                sb.append("""<p class="note">""")
+                    .append(Html.esc(view.notice)).append("</p>\n")
+            }
+        }
+        if (view.transcript.isBlank()) {
+            sb.append(
+                """<div class="empty">Nothing has run in this shell yet.</div>"""
+            ).append("\n")
+        } else {
+            sb.append("<pre>").append(Html.esc(view.transcript)).append("</pre>\n")
+        }
+        if (view.running) {
+            sb.append(
+                """<form method="post" action="/terminal" class="term-form">""" +
+                    """<input type="text" name="command" autocomplete="off" """ +
+                    """maxlength="${SessionTerminals.MAX_COMMAND_CHARS}" """ +
+                    """aria-label="Command">""" +
+                    """<button type="submit" class="primary">Run</button></form>"""
+            ).append("\n")
+        }
+        return shell("Terminal", theme, "terminal", authed = true, body = sb.toString())
     }
 
     /** The plain failure page: a rendering or store failure

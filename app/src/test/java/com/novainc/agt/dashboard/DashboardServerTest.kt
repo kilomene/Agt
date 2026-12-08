@@ -78,6 +78,21 @@ class DashboardServerTest {
         )
     }
 
+    /** A terminal seam that never starts a shell: these
+     * tests cover the gate and the read pages; the terminal
+     * itself is covered by DashboardTerminalTest. */
+    private class FakeTerminal : DashboardTerminal {
+        override fun view(sessionKey: String) =
+            TerminalView("", running = true, notice = null, failed = false)
+
+        override fun runCommand(sessionKey: String, command: String) =
+            view(sessionKey)
+
+        override fun closeSession(sessionKey: String) { }
+
+        override fun closeAll() { }
+    }
+
     private class Fixture(setPassword: Boolean) {
         val dir: File = Files.createTempDirectory("dashboard-server-test").toFile()
         val store = DashboardStore(File(dir, "dashboard.json"))
@@ -85,6 +100,7 @@ class DashboardServerTest {
         val server = DashboardServer(
             store = store,
             data = FakeData(),
+            terminal = FakeTerminal(),
             port = 0,
             nowMs = { clock.get() },
             sessionTtlMs = 60_000L,

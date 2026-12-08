@@ -28,6 +28,12 @@ import java.util.Collections
  * owns only the HTTP, the password gate, sessions and the
  * sign in rate limit.
  *
+ * The terminal page (item 24) rides the same gate as every
+ * other page and works through the DashboardTerminal seam,
+ * keyed by the live session's token hash: signing out
+ * closes that session's shell with the session, and
+ * stopping the server closes every shell it holds.
+ *
  * The gate, in order, for every request:
  * 1. No password set (DashboardStore.passwordRecord is
  *    null): every page is refused with the locked notice.
@@ -66,6 +72,7 @@ import java.util.Collections
 class DashboardServer(
     private val store: DashboardStore,
     private val data: DashboardData,
+    private val terminal: DashboardTerminal,
     val port: Int = DEFAULT_PORT,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val random: SecureRandom = SecureRandom(),
@@ -116,9 +123,12 @@ class DashboardServer(
         return true
     }
 
-    /** Stop listening and drop every in flight connection. */
+    /** Stop listening, drop every in flight connection and
+     * close every terminal shell: a shell belongs to the
+     * dashboard, so none outlives its server. */
     @Synchronized
     fun stop() {
+        try { terminal.closeAll() } catch (e: Exception) { }
         val socket = server
         server = null
         acceptThread = null
@@ -329,7 +339,8 @@ class DashboardServer(
     }
 
     private fun routeGet(request: Request, theme: String): Response {
-        val authed = currentSession(request) != null
+        val session = currentSession(request)
+        val authed = session != null
         return when (request.path) {
             "/signin" -> if (authed) {
                 redirect("/")
@@ -359,6 +370,14 @@ class DashboardServer(
             } else {
                 redirect("/signin")
             }
+            "/terminal" -> if (session != null) {
+                Response(
+                    200,
+                    DashboardPages.terminal(terminal.view(session.tokenHash), theme)
+                )
+            } else {
+                redirect("/signin")
+            }
             else -> if (authed) {
                 Response(404, DashboardPages.notFound(theme, authed = true))
             } else {
@@ -370,9 +389,29 @@ class DashboardServer(
     private fun routePost(request: Request, theme: String, source: String): Response =
         when (request.path) {
             "/signin" -> signIn(request, theme, source)
+            "/terminal" -> {
+                val session = currentSession(request)
+                if (session == null) {
+                    redirect("/signin")
+                } else {
+                    val command = request.form["command"] ?: ""
+                    Response(
+                        200,
+                        DashboardPages.terminal(
+                            terminal.runCommand(session.tokenHash, command),
+                            theme
+                        )
+                    )
+                }
+            }
             "/signout" -> {
                 request.cookie(COOKIE_NAME)?.let {
-                    store.removeSession(PasswordChain.hashToken(it))
+                    val tokenHash = PasswordChain.hashToken(it)
+                    // The session's shell dies with the
+                    // session: sign out is one of its three
+                    // closing paths.
+                    try { terminal.closeSession(tokenHash) } catch (e: Exception) { }
+                    store.removeSession(tokenHash)
                 }
                 Response(
                     303, "",
@@ -477,6 +516,7 @@ class DashboardServer(
         private const val MAX_LINE_BYTES = 8192
         private const val MAX_HEADER_BYTES = 16_384
         private const val MAX_BODY_BYTES = 65_536
-        private val KNOWN_PATHS = setOf("/", "/deployments", "/logs", "/timeline", "/signin")
+        private val KNOWN_PATHS =
+            setOf("/", "/deployments", "/logs", "/timeline", "/terminal", "/signin")
     }
 }
