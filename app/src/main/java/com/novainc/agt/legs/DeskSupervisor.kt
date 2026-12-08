@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -130,7 +131,7 @@ class DeskSupervisor(
 
     private suspend fun supervise() {
         var backoffMs = initialBackoffMs
-        while (isActive && desired) {
+        while (currentCoroutineContext().isActive && desired) {
             try {
                 val live = process
                 if (live != null && live.isAlive()) {
