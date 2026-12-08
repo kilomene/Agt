@@ -47,6 +47,13 @@ class NativeLinux(
     // process the app spawns.
     val addonsBinDir: File = File(context.filesDir, "addons/bin")
     val addonsLibDir: File = File(context.filesDir, "addons/lib")
+    // The provisioned runtimes' shared root (see
+    // runtimes/RuntimeManager): also outside the prefix, for
+    // the add-ons' reason (a bootstrap reinstall deletes the
+    // prefix whole), and named here because environment() below
+    // is what puts every installed runtime's bin and lib on the
+    // paths for every process the app spawns.
+    val runtimesDir: File = File(context.filesDir, "runtimes")
     val tmpDir: File = File(prefixDir, "tmp")
     val homeDir: File = File(context.filesDir, "home")
     private val stagingDir: File = File(context.filesDir, "usr-staging")
@@ -180,27 +187,62 @@ class NativeLinux(
         !ownerAgentId.isNullOrEmpty() &&
             ownerAgentId != com.novainc.agt.agent.AgentTrust.MAIN_AGENT_ID
 
+    /**
+     * The bin (or lib) directories of the provisioned runtimes:
+     * files/runtimes/<name>/bin for every runtime directory
+     * present, in name order, so the paths are deterministic.
+     * Only catalog names join (runtimes/RuntimeCatalog): the
+     * staging scratch under the same root is never a runtime,
+     * and no directory a hand placed there under a random name
+     * gets path standing either. A runtime whose tree lacks
+     * the subdirectory simply contributes nothing.
+     */
+    private fun runtimePathDirs(kind: String): List<String> {
+        val dirs = runtimesDir.listFiles()
+            ?.filter {
+                it.isDirectory &&
+                    com.novainc.agt.runtimes.RuntimeCatalog.isKnown(it.name)
+            }
+            ?.sortedBy { it.name } ?: return emptyList()
+        return dirs.mapNotNull { rt ->
+            val sub = File(rt, kind)
+            if (sub.isDirectory) sub.absolutePath else null
+        }
+    }
+
     private fun buildEnvironment(
         ownerAgentId: String?,
         extra: Map<String, String>
     ): Map<String, String> {
+        val runtimeBins = runtimePathDirs("bin")
+        val runtimeLibs = runtimePathDirs("lib")
         val env = linkedMapOf(
             "HOME" to homeDir.absolutePath,
             "PREFIX" to prefixDir.absolutePath,
             // Add-on tools come first on PATH: an add-on exists
             // to be the tool a command reaches for, and installs
             // are admin-only, so what stands here was put here
-            // deliberately. The prefix's own bin follows, then
-            // the system paths, exactly as before.
-            "PATH" to "${addonsBinDir.absolutePath}:${binDir.absolutePath}:/system/bin:/system/xbin",
+            // deliberately. Provisioned runtimes follow: a
+            // runtime the host provisioned on purpose is the
+            // tool its language's commands should reach, so it
+            // shadows the bootstrap's own binaries of the same
+            // name (the bootstrap's python3 stays reachable by
+            // its absolute path, which is what the add-on
+            // console tool's shebang uses). The prefix's own bin
+            // follows, then the system paths, exactly as before.
+            "PATH" to (listOf(addonsBinDir.absolutePath) + runtimeBins +
+                listOf(binDir.absolutePath, "/system/bin", "/system/xbin"))
+                .joinToString(":"),
             "TMPDIR" to tmpDir.absolutePath,
             "TERM" to "xterm-256color",
             "LANG" to "C.UTF-8",
             "SHELL" to bashPath,
             // The prefix lib keeps first place on the library
             // path (the shell's own libncurses must never be
-            // shadowed); add-on libraries resolve after it.
-            "LD_LIBRARY_PATH" to "${libDir.absolutePath}:${addonsLibDir.absolutePath}",
+            // shadowed); add-on libraries resolve after it, and
+            // provisioned runtimes' libraries after those.
+            "LD_LIBRARY_PATH" to (listOf(libDir.absolutePath, addonsLibDir.absolutePath) +
+                runtimeLibs).joinToString(":"),
             // TLS trust for every tool in the prefix points at the
             // CA bundle shipped in the bootstrap (etc/tls/cert.pem):
             // OpenSSL (Python ssl) reads SSL_CERT_FILE, libcurl

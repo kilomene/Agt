@@ -97,9 +97,33 @@ class AgtRuntime private constructor(private val context: Context) {
         noteLog = { id, line -> supervisor.noteLog(id, line) },
         onGroupsChanged = { groupBalancers.reconcile() }
     )
+
+    /** Runtime provisioning (deploy platform, item 13): the
+     * manager that installs and manages language runtimes on
+     * the native layer. Its seams are the native layer itself:
+     * probes run one command line through NativeLinux's bash
+     * with NativeLinux.environment() as the base environment
+     * (stdout and stderr combined, because a version answer may
+     * ride either stream), and fetches are the streaming,
+     * hashing download both payload doors use. The runtimes
+     * root is NativeLinux.runtimesDir, the one directory both
+     * the manager writes and environment() reads. */
+    val runtimeManager = com.novainc.agt.runtimes.RuntimeManager(
+        rootDir = linux.runtimesDir,
+        runner = { command, extra ->
+            val r = linux.runOneShot(command, "", extra, 60)
+            com.novainc.agt.runtimes.RuntimeManager.ProbeResult(
+                r.exitCode, r.stdout + r.stderr
+            )
+        },
+        fetch = { url, dest ->
+            com.novainc.agt.runtimes.RuntimeDownloads.fetch(url, dest)
+        },
+        baseEnv = { linux.environment() }
+    )
     val jobEngine = JobEngine(
         store, desk, linux, supervisor, deployEngine, identity, vault, addons,
-        groupService
+        groupService, runtimeManager
     )
 
     /** The live candidate ports for one group's balancer, in

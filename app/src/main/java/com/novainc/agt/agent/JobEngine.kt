@@ -22,6 +22,9 @@ import com.novainc.agt.deploy.Templates
 import com.novainc.agt.legs.PocketBaseLeg
 import com.novainc.agt.linux.ProcessSupervisor
 import com.novainc.agt.linux.NativeLinux
+import com.novainc.agt.runtimes.RuntimeCatalog
+import com.novainc.agt.runtimes.RuntimeManager
+import com.novainc.agt.runtimes.RuntimeRecords
 import com.novainc.agt.vault.SecretRedactor
 import com.novainc.agt.vault.VaultNames
 import com.novainc.agt.vault.VaultStore
@@ -52,7 +55,8 @@ class JobEngine(
     private val identity: DeviceIdentity,
     private val vault: VaultStore,
     private val addons: AddonStore,
-    private val groups: InstanceGroupService
+    private val groups: InstanceGroupService,
+    private val runtimes: RuntimeManager
 ) {
     private val gson = Gson()
     private var loop: Job? = null
@@ -366,7 +370,7 @@ class JobEngine(
                     )
                 }
                 supervisor.start(deployment)
-                JsonObject().apply {
+                val result = JsonObject().apply {
                     addProperty("deploymentId", deployment.id)
                     addProperty("name", deployment.name)
                     // The stored status the supervisor derived, not
@@ -378,6 +382,45 @@ class JobEngine(
                             .firstOrNull { it.id == deployment.id }?.status ?: "starting"
                     )
                 }
+                // Runtime provisioning (deploy platform, item
+                // 13): report the runtime this deployment's own
+                // files call for, and whether the host has it
+                // provisioned, through the two paths that already
+                // carry such facts: fields on this result, and a
+                // note in the deployment's own log when the
+                // runtime is missing. The deploy is never gated
+                // on it: the deployment stands or falls on its
+                // own start, and this report is how the missing
+                // runtime becomes visible (and provisionable)
+                // instead of surfacing as a dead process later.
+                // Detection and the presence probe are both
+                // best-effort here: a failure to look must never
+                // fail a deploy that already landed.
+                val detected = try {
+                    com.novainc.agt.deploy.RuntimeDetector.detect(
+                        store.deploymentDir(deployment.id)
+                    )
+                } catch (e: Exception) {
+                    null
+                }
+                if (detected != null && detected.runtime != "unknown") {
+                    val present = try {
+                        runtimes.isPresent(detected.runtime)
+                    } catch (e: Exception) {
+                        false
+                    }
+                    result.addProperty("runtime", detected.runtime)
+                    result.addProperty("runtimePresent", present)
+                    if (!present) {
+                        supervisor.noteLog(
+                            deployment.id,
+                            "detected runtime ${detected.runtime} " +
+                                "(from ${detected.evidence}) is not " +
+                                "provisioned on this host"
+                        )
+                    }
+                }
+                result
             }
             "restart" -> {
                 val id = payload.get("deploymentId")?.asString ?: return fail("deploymentId missing")
@@ -825,6 +868,82 @@ class JobEngine(
                     addProperty("id", id)
                 }
             }
+            "runtime_list" -> {
+                // The provisioned runtimes: ANY verified agent
+                // may read what the host carries (the addon_list
+                // discipline: listing is open, installing is
+                // not). Each record rides with its live presence,
+                // probed at this moment by the manager: the
+                // record says what was proven at install, the
+                // present flag says whether the runtime still
+                // answers now, so a runtime whose files were
+                // lost never coasts on its paperwork.
+                val arr = com.google.gson.JsonArray()
+                for (rec in runtimes.list()) {
+                    val obj = RuntimeRecords.recordToJson(rec)
+                    val present = try {
+                        runtimes.isPresent(rec.name)
+                    } catch (e: Exception) {
+                        false
+                    }
+                    obj.addProperty("present", present)
+                    arr.add(obj)
+                }
+                JsonObject().apply { add("runtimes", arr) }
+            }
+            "runtime_install" -> {
+                // Installing a runtime is the main agent's act
+                // alone, at the same trust level as addon_install:
+                // a runtime is executable code every deployment
+                // on the phone may end up running, so an admitted
+                // agent can use every provisioned runtime and can
+                // never put one there. The payload carries the
+                // runtime name (RuntimeDetector's vocabulary),
+                // the payload url and its sha256 pin; the
+                // signature over that payload is what makes the
+                // pin trustworthy, and the manager verifies the
+                // pin before anything is unpacked and probes the
+                // staged tree before anything is installed.
+                if (AgentTrust.storedRole(signer) != AgentKey.ROLE_MAIN) {
+                    return fail("runtime_install requires the main agent")
+                }
+                val name = payload.get("runtime")?.asString
+                    ?: return fail("runtime missing")
+                val url = payload.get("url")?.asString ?: return fail("url missing")
+                val sha = payload.get("sha256")?.asString ?: return fail("sha256 missing")
+                try {
+                    val rec = runtimes.install(
+                        name, url, sha, AgentTrust.agentIdOf(signer)
+                    )
+                    JsonObject().apply {
+                        addProperty("installed", true)
+                        addProperty("runtime", rec.name)
+                        addProperty("version", rec.version)
+                    }
+                } catch (e: Exception) {
+                    fail(e.message ?: "runtime install failed")
+                }
+            }
+            "runtime_remove" -> {
+                // Same gate as runtime_install: removal is the
+                // main agent's act alone. An unknown runtime name
+                // and a runtime that is not installed answer with
+                // their own refusals, and neither reveals anything
+                // about any other runtime.
+                if (AgentTrust.storedRole(signer) != AgentKey.ROLE_MAIN) {
+                    return fail("runtime_remove requires the main agent")
+                }
+                val name = payload.get("runtime")?.asString
+                    ?: return fail("runtime missing")
+                if (!RuntimeCatalog.isKnown(name)) {
+                    return fail("unknown runtime $name")
+                }
+                if (!runtimes.remove(name)) return fail("no such runtime")
+                JsonObject().apply {
+                    addProperty("removed", true)
+                    addProperty("runtime", name)
+                }
+            }
             else -> fail("unknown job kind $kind")
         }
     }
@@ -855,6 +974,11 @@ class JobEngine(
             "addon_list" -> "add-ons listed"
             "addon_install" -> "add-on installed: ${result.get("id")?.asString ?: ""}"
             "addon_remove" -> "add-on removed"
+            "runtime_list" -> "runtimes listed"
+            "runtime_install" -> "runtime installed: " +
+                "${result.get("runtime")?.asString ?: ""} " +
+                (result.get("version")?.asString ?: "")
+            "runtime_remove" -> "runtime removed: ${result.get("runtime")?.asString ?: ""}"
             else -> kind
         }
     }
