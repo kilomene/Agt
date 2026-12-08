@@ -18,6 +18,11 @@ import com.novainc.agt.deploy.EnvProfiles
 import com.novainc.agt.deploy.GroupOutcome
 import com.novainc.agt.deploy.InstanceGroupService
 import com.novainc.agt.deploy.InstanceGroups
+import com.novainc.agt.deploy.Macro
+import com.novainc.agt.deploy.MacroOutcome
+import com.novainc.agt.deploy.MacroRunOutcome
+import com.novainc.agt.deploy.MacroService
+import com.novainc.agt.deploy.Macros
 import com.novainc.agt.deploy.Templates
 import com.novainc.agt.legs.PocketBaseLeg
 import com.novainc.agt.linux.ProcessSupervisor
@@ -57,7 +62,8 @@ class JobEngine(
     private val addons: AddonStore,
     private val groups: InstanceGroupService,
     private val runtimes: RuntimeManager,
-    private val dashboard: com.novainc.agt.dashboard.DashboardStore
+    private val dashboard: com.novainc.agt.dashboard.DashboardStore,
+    private val macros: MacroService
 ) {
     private val gson = Gson()
     private var loop: Job? = null
@@ -229,6 +235,20 @@ class JobEngine(
             val arr = com.google.gson.JsonArray()
             InstanceGroups.storedInstances(group).forEach { arr.add(it) }
             add("instances", arr)
+        }
+
+    /** The macro job result: the macro as recorded (its name,
+     * icon, command and stamps). A macro record holds no values
+     * that could need redaction: the command is the button's
+     * own definition, set by the main agent. */
+    private fun macroResult(macro: Macro): JsonObject =
+        JsonObject().apply {
+            addProperty("macro", macro.name)
+            addProperty("icon", Macros.storedIcon(macro))
+            addProperty("command", Macros.storedCommand(macro))
+            addProperty("createdBy", Macros.storedCreatedBy(macro))
+            addProperty("createdAt", macro.createdAt)
+            addProperty("updatedAt", Macros.storedUpdatedAt(macro))
         }
 
     /**
@@ -642,6 +662,95 @@ class JobEngine(
                     }
                 }
             }
+            "macro_define" -> {
+                // Define a desktop macro pad button (deploy
+                // platform, item 31). Defining a button is the
+                // main agent's act alone, at the same trust
+                // level as addon_install: a macro is a stored
+                // shell command, so an admitted agent can run
+                // the macros it may access and can never write
+                // one. The record's creator is the verified
+                // signer, never a payload field. Validation
+                // (name shape, icon in the vocabulary, command
+                // present and within its cap) runs inside the
+                // service and refuses whole.
+                if (AgentTrust.storedRole(signer) != AgentKey.ROLE_MAIN) {
+                    return fail("macro_define requires the main agent")
+                }
+                val name = payload.get("macro")?.asString
+                    ?: return fail("macro missing")
+                val icon = payload.get("icon")?.asString
+                    ?: Macros.DEFAULT_ICON
+                val command = payload.get("command")?.asString
+                    ?: return fail("command missing")
+                when (val outcome = macros.define(
+                    name, icon, command, AgentTrust.agentIdOf(signer)
+                )) {
+                    is MacroOutcome.Refused -> fail(outcome.reason)
+                    is MacroOutcome.Done -> macroResult(outcome.macro)
+                    is MacroOutcome.Listed -> fail("unexpected macro outcome")
+                }
+            }
+            "macro_delete" -> {
+                // Delete a macro pad button: same main agent
+                // gate as macro_define. The record goes and its
+                // run log goes with it; a macro with a run in
+                // flight refuses until the run settles.
+                if (AgentTrust.storedRole(signer) != AgentKey.ROLE_MAIN) {
+                    return fail("macro_delete requires the main agent")
+                }
+                val name = payload.get("macro")?.asString
+                    ?: return fail("macro missing")
+                when (val outcome = macros.delete(name)) {
+                    is MacroOutcome.Refused -> fail(outcome.reason)
+                    is MacroOutcome.Done -> JsonObject().apply {
+                        addProperty("macro", outcome.macro.name)
+                        addProperty("deleted", true)
+                    }
+                    is MacroOutcome.Listed -> fail("unexpected macro outcome")
+                }
+            }
+            "macro_run" -> {
+                // Run one macro (item 31), behind the same
+                // ownership gate as stop and restart, applied
+                // inside the service: a missing macro and
+                // another agent's macro answer identically. A
+                // run answers with its real exit code and the
+                // output tail; a macro already running refuses
+                // the second run with that reason.
+                val name = payload.get("macro")?.asString
+                    ?: return fail("macro missing")
+                when (val outcome = macros.run(
+                    name,
+                    AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer)
+                )) {
+                    is MacroRunOutcome.Refused -> fail(outcome.reason)
+                    is MacroRunOutcome.StartFailed -> fail(outcome.reason)
+                    is MacroRunOutcome.Ran -> JsonObject().apply {
+                        addProperty("macro", outcome.macro.name)
+                        addProperty("exit", outcome.exitCode)
+                        addProperty("output", outcome.tail)
+                    }
+                }
+            }
+            "macro_list" -> {
+                // The macros this signer may see (item 31):
+                // the ownership gate applied per record inside
+                // the service, so the main agent lists every
+                // macro and an admitted agent lists only its
+                // own.
+                when (val outcome = macros.list(
+                    AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer)
+                )) {
+                    is MacroOutcome.Refused -> fail(outcome.reason)
+                    is MacroOutcome.Done -> fail("unexpected macro outcome")
+                    is MacroOutcome.Listed -> JsonObject().apply {
+                        val arr = com.google.gson.JsonArray()
+                        outcome.macros.forEach { arr.add(macroResult(it)) }
+                        add("macros", arr)
+                    }
+                }
+            }
             "logs" -> {
                 val id = payload.get("deploymentId")?.asString ?: return fail("deploymentId missing")
                 val d = store.loadDeployments().firstOrNull { it.id == id }
@@ -987,6 +1096,11 @@ class JobEngine(
             "group_add_instance" -> "instance added to ${result.get("group")?.asString ?: ""}"
             "group_remove_instance" -> "instance removed from ${result.get("group")?.asString ?: ""}"
             "group_delete" -> "group deleted: ${result.get("group")?.asString ?: ""}"
+            "macro_define" -> "macro defined: ${result.get("macro")?.asString ?: ""}"
+            "macro_delete" -> "macro deleted: ${result.get("macro")?.asString ?: ""}"
+            "macro_run" -> "macro ran: ${result.get("macro")?.asString ?: ""} " +
+                "exit ${result.get("exit")?.asInt}"
+            "macro_list" -> "macros listed"
             "logs" -> "logs pulled"
             "remove" -> "removed"
             "firebase_token" -> "token saved"

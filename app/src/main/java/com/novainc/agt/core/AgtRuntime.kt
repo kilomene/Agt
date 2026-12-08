@@ -154,9 +154,35 @@ class AgtRuntime private constructor(private val context: Context) {
         dashboardStore, dashboardData, AgtConfig.DASHBOARD_PORT,
         log = { line -> HeartbeatLog.append(context.applicationContext, line) }
     )
+    /** Desktop MacroPads (deploy platform, item 31): the
+     * macro store (records in files/agt/macros.json, one run
+     * log per macro beside it) and the macro service the job
+     * plane's macro jobs run. A run executes through the
+     * native layer's one shot run with the command job's own
+     * 120 second bound, in the native layer's home directory,
+     * and its captured output passes the vault redactor
+     * before it lands in the run log or a job result, the
+     * per-agent Vault rule 5 discipline every other output
+     * path follows. */
+    val macroStore = com.novainc.agt.deploy.MacroStore(
+        File(context.applicationContext.filesDir, "agt")
+    )
+    val macroService = com.novainc.agt.deploy.MacroService(
+        loadMacros = { macroStore.load() },
+        saveMacros = { list -> macroStore.save(list) },
+        executor = { command ->
+            val r = linux.runOneShot(command, "", emptyMap(), 120)
+            com.novainc.agt.deploy.MacroRunResult(r.exitCode, r.stdout, r.stderr)
+        },
+        appendRunLog = { id, text -> macroStore.appendRunLog(id, text) },
+        deleteRunLog = { id -> macroStore.deleteRunLog(id) },
+        redact = { text ->
+            com.novainc.agt.vault.SecretRedactor.redact(text, vault.allValues())
+        }
+    )
     val jobEngine = JobEngine(
         store, desk, linux, supervisor, deployEngine, identity, vault, addons,
-        groupService, runtimeManager, dashboardStore
+        groupService, runtimeManager, dashboardStore, macroService
     )
 
     /** The live candidate ports for one group's balancer, in
