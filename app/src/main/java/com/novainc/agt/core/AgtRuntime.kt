@@ -121,9 +121,42 @@ class AgtRuntime private constructor(private val context: Context) {
         },
         baseEnv = { linux.environment() }
     )
+    /** The web dashboard (deploy platform, items 15 to 17):
+     * its settings store (the password chain's output, the
+     * theme choice, the live sessions, all in
+     * files/agt/dashboard.json beside the other state), its
+     * data seam over the same stores the telemetry and the
+     * spec data layer read, and its loopback web server. The
+     * server starts and stops with the runtime and is wrapped
+     * so a dashboard failure can never take the foreground
+     * service down; its own failures land in the heartbeat
+     * log, where the Console screen shows them. */
+    val dashboardStore = com.novainc.agt.dashboard.DashboardStore(
+        File(context.applicationContext.filesDir, "agt/dashboard.json")
+    )
+    val dashboardData: com.novainc.agt.dashboard.DashboardData =
+        com.novainc.agt.dashboard.RuntimeDashboardData(
+            loadDeployments = { store.loadDeployments() },
+            displayStatus = { d -> supervisor.displayStatus(d) },
+            readDeploymentLog = { id -> supervisor.readLog(id) },
+            jobsTotal = { store.loadJobs().size },
+            addonsTotal = { addons.list().size },
+            specVersion = { featureHost.current?.specVersion ?: 0L },
+            deviceId = { store.loadSettings().deviceId },
+            exitRecords = {
+                com.novainc.agt.features.ExitInfoStore(
+                    context.applicationContext.filesDir
+                ).readRecords()
+            },
+            actionLogLines = { featureActionLog.readLines() }
+        )
+    val dashboardServer = com.novainc.agt.dashboard.DashboardServer(
+        dashboardStore, dashboardData, AgtConfig.DASHBOARD_PORT,
+        log = { line -> HeartbeatLog.append(context.applicationContext, line) }
+    )
     val jobEngine = JobEngine(
         store, desk, linux, supervisor, deployEngine, identity, vault, addons,
-        groupService, runtimeManager
+        groupService, runtimeManager, dashboardStore
     )
 
     /** The live candidate ports for one group's balancer, in
@@ -914,6 +947,10 @@ class AgtRuntime private constructor(private val context: Context) {
         // the restore is ordering enough; a group whose port is
         // momentarily taken retries on the sync cadence below.
         try { groupBalancers.reconcile() } catch (e: Exception) { }
+        // The dashboard's web server: loopback only, behind
+        // its password gate. A bind failure is logged by the
+        // server itself and never gates the start.
+        try { dashboardServer.start() } catch (e: Exception) { }
         // The tunnel token is baked into the build from the CI secret.
         // No Settings entry exists and none is needed.
         tunnel.start(scope, AgtConfig.TUNNEL_TOKEN)
@@ -1070,6 +1107,7 @@ class AgtRuntime private constructor(private val context: Context) {
         triggersJob?.cancel()
         jobEngine.stop()
         try { groupBalancers.stopAll() } catch (e: Exception) { }
+        try { dashboardServer.stop() } catch (e: Exception) { }
         try { deskSupervisor.stop() } catch (e: Exception) { }
         firebase.stop()
         tunnel.stop()

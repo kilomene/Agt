@@ -1,0 +1,482 @@
+package com.novainc.agt.dashboard
+
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.security.SecureRandom
+import java.util.Collections
+
+/**
+ * The dashboard's web server (deploy platform, item 15):
+ * a plain socket HTTP server inside the app, bound to
+ * loopback on [port] (AgtConfig.DASHBOARD_PORT in
+ * production). The tunnel is what makes it reachable from
+ * outside: it routes the dashboard's subdomain to this
+ * port, the same way it routes every deployment's slug to
+ * that deployment's port. The server itself never binds a
+ * public interface.
+ *
+ * Plain sockets, no new dependencies, the LoadBalancer's
+ * in tree pattern: a daemon accept thread, one daemon
+ * thread per connection, and a stop that closes the
+ * listener and every in flight socket. Pages are rendered
+ * by DashboardPages from the DashboardData seam; this class
+ * owns only the HTTP, the password gate, sessions and the
+ * sign in rate limit.
+ *
+ * The gate, in order, for every request:
+ * 1. No password set (DashboardStore.passwordRecord is
+ *    null): every page is refused with the locked notice.
+ *    There is no default password and no open mode.
+ * 2. Password set, no live session: everything except the
+ *    sign in page, the sign in post and the theme post
+ *    redirects to the sign in page.
+ * 3. Live session: the pages render.
+ *
+ * Sessions: a successful sign in mints a random token
+ * (PasswordChain.newSessionToken). Only its SHA-256 hex is
+ * stored, with an expiry; the token rides a cookie with
+ * HttpOnly and SameSite=Strict. Sign out destroys the
+ * stored session, so the cookie dies with it.
+ *
+ * Rate limiting: failed sign ins count per source address
+ * in memory. At [maxFailures] consecutive failures the
+ * source cools down for [cooldownMs]: during the delay its
+ * sign in posts answer 429, even a correct password, so a
+ * guessing source cannot ride out the limit by waiting for
+ * the counter to be checked less often. A success clears
+ * the source's count.
+ *
+ * The theme post is the one state change allowed without a
+ * session: it flips only the theme field of the settings
+ * record, and the theme switch sits on every page,
+ * including the sign in and locked pages, by the owner's
+ * item 16 wording (switchable from every page). It reads
+ * and writes nothing else.
+ *
+ * Failure isolation: a connection that fails (a malformed
+ * request, a store that throws, a rendering bug) answers
+ * 500 for that request and is logged; the accept loop and
+ * the app around it are untouched.
+ */
+class DashboardServer(
+    private val store: DashboardStore,
+    private val data: DashboardData,
+    val port: Int = DEFAULT_PORT,
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val random: SecureRandom = SecureRandom(),
+    private val sessionTtlMs: Long = SESSION_TTL_MS,
+    private val maxFailures: Int = MAX_SIGN_IN_FAILURES,
+    private val cooldownMs: Long = SIGN_IN_COOLDOWN_MS,
+    private val log: (String) -> Unit = {}
+) {
+    @Volatile
+    private var server: ServerSocket? = null
+
+    @Volatile
+    private var acceptThread: Thread? = null
+
+    private val active: MutableSet<Socket> =
+        Collections.synchronizedSet(HashSet())
+
+    val isListening: Boolean
+        get() = server?.isClosed == false
+
+    /** The port actually bound: the configured port, or the
+     * ephemeral port the OS chose when built on port 0 (the
+     * tests). */
+    val localPort: Int
+        get() = server?.localPort ?: port
+
+    /** Bind and start accepting. False, with the reason
+     * logged, when the port cannot be bound: the server
+     * stays down and the failure never reaches the caller
+     * as an exception. */
+    @Synchronized
+    fun start(): Boolean {
+        if (isListening) return true
+        val socket = ServerSocket()
+        try {
+            socket.reuseAddress = true
+            socket.bind(InetSocketAddress("127.0.0.1", port))
+        } catch (e: Exception) {
+            try { socket.close() } catch (ignored: Exception) { }
+            log("dashboard server could not listen on port $port: ${e.message}")
+            return false
+        }
+        server = socket
+        val thread = Thread({ acceptLoop(socket) }, "agt-dashboard")
+        thread.isDaemon = true
+        acceptThread = thread
+        thread.start()
+        return true
+    }
+
+    /** Stop listening and drop every in flight connection. */
+    @Synchronized
+    fun stop() {
+        val socket = server
+        server = null
+        acceptThread = null
+        if (socket != null) {
+            try { socket.close() } catch (ignored: Exception) { }
+        }
+        val open = synchronized(active) { active.toList() }
+        for (s in open) {
+            try { s.close() } catch (ignored: Exception) { }
+        }
+    }
+
+    private fun acceptLoop(socket: ServerSocket) {
+        while (!socket.isClosed) {
+            val client = try {
+                socket.accept()
+            } catch (e: Exception) {
+                if (socket.isClosed) return
+                continue
+            }
+            val thread = Thread({ serve(client) }, "agt-dashboard-conn")
+            thread.isDaemon = true
+            thread.start()
+        }
+    }
+
+    // ---- request handling ----
+
+    private class Request(
+        val method: String,
+        val path: String,
+        val headers: Map<String, String>,
+        val form: Map<String, String>
+    ) {
+        fun cookie(name: String): String? {
+            val header = headers["cookie"] ?: return null
+            for (part in header.split(';')) {
+                val kv = part.trim().split('=', limit = 2)
+                if (kv.size == 2 && kv[0] == name) return kv[1]
+            }
+            return null
+        }
+    }
+
+    private class Response(
+        val status: Int,
+        val body: String,
+        val headers: Map<String, String> = emptyMap()
+    )
+
+    private fun serve(client: Socket) {
+        active += client
+        try {
+            client.soTimeout = SOCKET_TIMEOUT_MS
+            val request = readRequest(client.getInputStream()) ?: return
+            val response = try {
+                route(request, client.inetAddress?.hostAddress ?: "unknown")
+            } catch (e: Exception) {
+                log("dashboard request failed: ${e.message}")
+                Response(500, DashboardPages.error(store.theme()))
+            }
+            writeResponse(client, response)
+        } catch (e: Exception) {
+            // A dead or malformed connection ends quietly:
+            // there is nobody left to answer.
+        } finally {
+            try { client.close() } catch (ignored: Exception) { }
+            active -= client
+        }
+    }
+
+    /** Read one request: the request line, the headers and,
+     * when a content length says so, the body, parsed as a
+     * form when the content type is the form encoding.
+     * Anything over the caps, or a request line that does
+     * not parse, answers null and the connection closes. */
+    private fun readRequest(input: InputStream): Request? {
+        val buffered = BufferedInputStream(input)
+        val requestLine = readLine(buffered, MAX_LINE_BYTES) ?: return null
+        val parts = requestLine.split(' ')
+        if (parts.size < 2) return null
+        val method = parts[0].uppercase()
+        val target = parts[1]
+        val headers = HashMap<String, String>()
+        var headerBytes = 0
+        while (true) {
+            val line = readLine(buffered, MAX_LINE_BYTES) ?: return null
+            if (line.isEmpty()) break
+            headerBytes += line.length
+            if (headerBytes > MAX_HEADER_BYTES) return null
+            val colon = line.indexOf(':')
+            if (colon <= 0) continue
+            headers[line.substring(0, colon).trim().lowercase()] =
+                line.substring(colon + 1).trim()
+        }
+        var form = emptyMap<String, String>()
+        if (method == "POST") {
+            val length = headers["content-length"]?.toIntOrNull() ?: 0
+            if (length < 0 || length > MAX_BODY_BYTES) return null
+            if (length > 0) {
+                val body = ByteArray(length)
+                var read = 0
+                while (read < length) {
+                    val n = buffered.read(body, read, length - read)
+                    if (n < 0) return null
+                    read += n
+                }
+                val type = headers["content-type"] ?: ""
+                if (type.startsWith("application/x-www-form-urlencoded")) {
+                    form = parseForm(String(body, Charsets.UTF_8))
+                }
+            }
+        }
+        val path = target.substringBefore('?').ifEmpty { "/" }
+        return Request(method, path, headers, form)
+    }
+
+    /** One CRLF (or bare LF) terminated line, capped. */
+    private fun readLine(input: InputStream, cap: Int): String? {
+        val out = ByteArrayOutputStream()
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (out.size() == 0) null else out.toString("UTF-8")
+            if (b == '\n'.code) break
+            if (b != '\r'.code) {
+                out.write(b)
+                if (out.size() > cap) return null
+            }
+        }
+        return out.toString("UTF-8")
+    }
+
+    private fun parseForm(body: String): Map<String, String> {
+        val out = HashMap<String, String>()
+        for (pair in body.split('&')) {
+            if (pair.isEmpty()) continue
+            val kv = pair.split('=', limit = 2)
+            val key = URLDecoder.decode(kv[0], "UTF-8")
+            val value = if (kv.size == 2) URLDecoder.decode(kv[1], "UTF-8") else ""
+            out[key] = value
+        }
+        return out
+    }
+
+    private fun writeResponse(client: Socket, response: Response) {
+        val body = response.body.toByteArray(Charsets.UTF_8)
+        val head = StringBuilder()
+        head.append("HTTP/1.1 ").append(response.status).append(' ')
+            .append(reasonFor(response.status)).append("\r\n")
+        head.append("Content-Type: text/html; charset=utf-8\r\n")
+        head.append("Content-Length: ").append(body.size).append("\r\n")
+        head.append("Connection: close\r\n")
+        head.append("X-Content-Type-Options: nosniff\r\n")
+        for ((k, v) in response.headers) {
+            head.append(k).append(": ").append(v).append("\r\n")
+        }
+        head.append("\r\n")
+        val out = client.getOutputStream()
+        out.write(head.toString().toByteArray(Charsets.UTF_8))
+        out.write(body)
+        out.flush()
+    }
+
+    private fun reasonFor(status: Int): String = when (status) {
+        200 -> "OK"
+        303 -> "See Other"
+        400 -> "Bad Request"
+        401 -> "Unauthorized"
+        403 -> "Forbidden"
+        404 -> "Not Found"
+        405 -> "Method Not Allowed"
+        429 -> "Too Many Requests"
+        else -> "Internal Server Error"
+    }
+
+    // ---- routing ----
+
+    private fun route(request: Request, source: String): Response {
+        val theme = store.theme()
+        // The theme switch sits on every page, so its post is
+        // answered in every gate state (see the class doc).
+        if (request.method == "POST" && request.path == "/theme") {
+            request.form["theme"]?.let { store.setTheme(it) }
+            return redirect(request.headers["referer"]?.let { localPath(it) } ?: "/")
+        }
+        val record = store.passwordRecord()
+            ?: return Response(403, DashboardPages.locked(theme))
+        return when (request.method) {
+            "GET" -> routeGet(request, theme)
+            "POST" -> routePost(request, theme, source)
+            else -> Response(405, DashboardPages.notFound(theme, authed = false))
+        }
+    }
+
+    /** The path of a same host referer, so the theme post
+     * returns the owner to the page they switched from; any
+     * other referer (another host, a full URL that does not
+     * parse as a local path) falls back to the home page. */
+    private fun localPath(referer: String): String? {
+        val afterHost = if (referer.contains("://")) {
+            referer.substringAfter("://").substringAfter('/', "")
+        } else {
+            referer
+        }
+        val path = afterHost.substringBefore('?')
+        val candidate = if (path.startsWith("/")) path else "/$path"
+        return candidate.takeIf { it in KNOWN_PATHS }
+    }
+
+    private fun routeGet(request: Request, theme: String): Response {
+        val authed = currentSession(request) != null
+        return when (request.path) {
+            "/signin" -> if (authed) {
+                redirect("/")
+            } else {
+                Response(200, DashboardPages.signIn(theme, null))
+            }
+            "/" -> if (authed) {
+                Response(200, DashboardPages.home(data.hostStatus(), theme))
+            } else {
+                redirect("/signin")
+            }
+            "/deployments" -> if (authed) {
+                Response(200, DashboardPages.deployments(data.deployments(), theme))
+            } else {
+                redirect("/signin")
+            }
+            "/logs" -> if (authed) {
+                Response(
+                    200,
+                    DashboardPages.logs(data.deploymentLogs(), data.actionLog(), theme)
+                )
+            } else {
+                redirect("/signin")
+            }
+            "/timeline" -> if (authed) {
+                Response(200, DashboardPages.timeline(data.timeline(), theme))
+            } else {
+                redirect("/signin")
+            }
+            else -> if (authed) {
+                Response(404, DashboardPages.notFound(theme, authed = true))
+            } else {
+                redirect("/signin")
+            }
+        }
+    }
+
+    private fun routePost(request: Request, theme: String, source: String): Response =
+        when (request.path) {
+            "/signin" -> signIn(request, theme, source)
+            "/signout" -> {
+                request.cookie(COOKIE_NAME)?.let {
+                    store.removeSession(PasswordChain.hashToken(it))
+                }
+                Response(
+                    303, "",
+                    mapOf(
+                        "Location" to "/signin",
+                        "Set-Cookie" to "$COOKIE_NAME=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+                    )
+                )
+            }
+            else -> Response(404, DashboardPages.notFound(theme, authed = false))
+        }
+
+    private fun signIn(request: Request, theme: String, source: String): Response {
+        val now = nowMs()
+        val limiter = signInLimiter(source, now)
+        if (limiter.cooldownUntil > now) {
+            val seconds = (limiter.cooldownUntil - now + 999) / 1000
+            return Response(
+                429, DashboardPages.tooManyAttempts(theme, seconds),
+                mapOf("Retry-After" to seconds.toString())
+            )
+        }
+        val record = store.passwordRecord()
+            ?: return Response(403, DashboardPages.locked(theme))
+        val presented = request.form["password"] ?: ""
+        if (!PasswordChain.verify(presented, record)) {
+            synchronized(limiter) {
+                limiter.failures += 1
+                if (limiter.failures >= maxFailures) {
+                    limiter.failures = 0
+                    limiter.cooldownUntil = now + cooldownMs
+                }
+            }
+            return Response(
+                401, DashboardPages.signIn(theme, "That password does not match.")
+            )
+        }
+        synchronized(limiter) {
+            limiter.failures = 0
+            limiter.cooldownUntil = 0
+        }
+        val token = PasswordChain.newSessionToken(random)
+        store.addSession(
+            PasswordChain.hashToken(token), now, now + sessionTtlMs
+        )
+        return Response(
+            303, "",
+            mapOf(
+                "Location" to "/",
+                "Set-Cookie" to "$COOKIE_NAME=$token; Path=/; HttpOnly; SameSite=Strict"
+            )
+        )
+    }
+
+    /** The live session record behind the request's cookie,
+     * or null: no cookie, a cookie whose hash is unknown, or
+     * a session past its expiry all read the same way. */
+    private fun currentSession(request: Request): DashboardSessionRecord? {
+        val token = request.cookie(COOKIE_NAME) ?: return null
+        if (token.isEmpty()) return null
+        return store.findSession(PasswordChain.hashToken(token), nowMs())
+    }
+
+    private fun redirect(location: String): Response =
+        Response(303, "", mapOf("Location" to location))
+
+    // ---- sign in rate limiting ----
+
+    private class Limiter {
+        @Volatile var failures: Int = 0
+        @Volatile var cooldownUntil: Long = 0L
+    }
+
+    private val limiters = HashMap<String, Limiter>()
+
+    @Synchronized
+    private fun signInLimiter(source: String, now: Long): Limiter {
+        // Sources that have neither failures nor a live
+        // cooldown are dropped, so a long running server does
+        // not accumulate one entry per address that ever
+        // signed in successfully.
+        val it = limiters.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            if (entry.value.failures == 0 && entry.value.cooldownUntil <= now) {
+                it.remove()
+            }
+        }
+        return limiters.getOrPut(source) { Limiter() }
+    }
+
+    companion object {
+        /** The production port lives in AgtConfig (the value
+         * this default mirrors is asserted against it by the
+         * server test, so the two cannot drift apart). */
+        const val DEFAULT_PORT = 18790
+        const val COOKIE_NAME = "agt_dash_session"
+        const val SESSION_TTL_MS = 12L * 60 * 60 * 1000
+        const val MAX_SIGN_IN_FAILURES = 5
+        const val SIGN_IN_COOLDOWN_MS = 60_000L
+        private const val SOCKET_TIMEOUT_MS = 10_000
+        private const val MAX_LINE_BYTES = 8192
+        private const val MAX_HEADER_BYTES = 16_384
+        private const val MAX_BODY_BYTES = 65_536
+        private val KNOWN_PATHS = setOf("/", "/deployments", "/logs", "/timeline", "/signin")
+    }
+}

@@ -68,4 +68,13 @@ object AgtConfig {
         "ce593931a2cf596ab210b046ee1d380955518bb2c8305c53d468f0b31310fdbd"
     const val DESK_BUNDLE_VERSION = "pocketbase-0.40.6-desk-v2"
     const val DESK_BASE_URL = "http://127.0.0.1:18090"
+    // The dashboard's web server (deploy platform, item 15):
+    // a plain socket HTTP server inside the app, bound to
+    // loopback on this port. 18790 is chosen clear of the
+    // desk (18090), the watch gate (18788) and every template
+    // port, high and fixed so the tunnel ingress Phoenix
+    // wires for agt.novamail.store can name it exactly. The
+    // server binds loopback only; the tunnel is the public
+    // door, and the password gate is the lock on it.
+    const val DASHBOARD_PORT = 18790
 }

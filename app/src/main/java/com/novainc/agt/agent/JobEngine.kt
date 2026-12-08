@@ -56,7 +56,8 @@ class JobEngine(
     private val vault: VaultStore,
     private val addons: AddonStore,
     private val groups: InstanceGroupService,
-    private val runtimes: RuntimeManager
+    private val runtimes: RuntimeManager,
+    private val dashboard: com.novainc.agt.dashboard.DashboardStore
 ) {
     private val gson = Gson()
     private var loop: Job? = null
@@ -944,6 +945,29 @@ class JobEngine(
                     addProperty("runtime", name)
                 }
             }
+            "dashboard_password" -> {
+                // Setting the dashboard password is the main
+                // agent's act alone, at the same trust level
+                // as addon_install: the password gates the
+                // dashboard the tunnel exposes, so an admitted
+                // agent can never choose it. The payload's
+                // password arrives once over this signed job
+                // plane and runs straight through the password
+                // chain in the dashboard store: only the
+                // chain's output (salt, iteration count, final
+                // encoded hash) is kept, and the result carries
+                // a set flag, never the password.
+                if (AgentTrust.storedRole(signer) != AgentKey.ROLE_MAIN) {
+                    return fail("dashboard_password requires the main agent")
+                }
+                val password = payload.get("password")?.asString
+                    ?: return fail("password missing")
+                if (password.isBlank()) return fail("password missing")
+                dashboard.setPassword(password)
+                JsonObject().apply {
+                    addProperty("set", true)
+                }
+            }
             else -> fail("unknown job kind $kind")
         }
     }
@@ -979,6 +1003,7 @@ class JobEngine(
                 "${result.get("runtime")?.asString ?: ""} " +
                 (result.get("version")?.asString ?: "")
             "runtime_remove" -> "runtime removed: ${result.get("runtime")?.asString ?: ""}"
+            "dashboard_password" -> "dashboard password set"
             else -> kind
         }
     }
