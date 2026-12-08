@@ -4,8 +4,6 @@ import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -15,7 +13,11 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import java.net.InetSocketAddress
+import java.io.BufferedInputStream
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.net.URLDecoder
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -26,11 +28,16 @@ import java.util.concurrent.atomic.AtomicInteger
  * hosts, jobs and feature_specs. The fake keeps real state, so
  * submit, poll, claim, complete and read back are exercised as a
  * flow, not as isolated stubs.
+ *
+ * The fake is a raw socket server written for this test: the
+ * Android unit test classpath has no jdk.httpserver module, so
+ * com.sun.net.httpserver is not available here. Only java.net
+ * and java.io are used, which the unit test runtime always has.
  */
 class PocketBaseLegTest {
 
     private val gson = Gson()
-    private lateinit var server: HttpServer
+    private lateinit var server: FakeDeskServer
     private lateinit var leg: PocketBaseLeg
 
     private val hosts = mutableListOf<JsonObject>()
@@ -46,11 +53,10 @@ class PocketBaseLegTest {
 
     @Before
     fun startServer() {
-        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/api") { exchange -> handle(exchange) }
+        server = FakeDeskServer { request -> handle(request) }
         server.start()
         leg = PocketBaseLeg(
-            baseUrl = "http://127.0.0.1:${server.address.port}",
+            baseUrl = "http://127.0.0.1:${server.port}",
             credentialProvider = {
                 PocketBaseLeg.Credentials("desk@agt.local", "test-secret")
             },
@@ -60,105 +66,296 @@ class PocketBaseLegTest {
 
     @After
     fun stopServer() {
-        server.stop(0)
+        server.stop()
+    }
+
+    // ---- the fake desk transport ---------------------------------
+
+    private class FakeRequest(
+        val method: String,
+        val path: String,
+        val rawQuery: String?,
+        private val headers: Map<String, String>,
+        val bodyText: String
+    ) {
+        fun header(name: String): String? = headers[name.lowercase()]
+    }
+
+    private class FakeResponse(val code: Int, val bodyText: String)
+
+    private class FakeDeskServer(
+        private val handler: (FakeRequest) -> FakeResponse
+    ) {
+        private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+
+        @Volatile
+        private var running = false
+
+        val port: Int get() = socket.localPort
+
+        fun start() {
+            running = true
+            Thread {
+                while (running) {
+                    try {
+                        val conn = socket.accept()
+                        Thread { serve(conn) }
+                            .apply { isDaemon = true }
+                            .start()
+                    } catch (e: Exception) {
+                        if (!running) break
+                    }
+                }
+            }.apply { isDaemon = true }.start()
+        }
+
+        fun stop() {
+            running = false
+            try {
+                socket.close()
+            } catch (e: Exception) {
+            }
+        }
+
+        private fun serve(conn: Socket) {
+            try {
+                val request = readRequest(BufferedInputStream(conn.getInputStream()))
+                val response = if (request == null) {
+                    FakeResponse(400, "{}")
+                } else {
+                    try {
+                        handler(request)
+                    } catch (e: Exception) {
+                        FakeResponse(500, "{}")
+                    }
+                }
+                writeResponse(conn, response)
+            } catch (e: Exception) {
+                // A broken connection is not a test failure; the
+                // client side reports its own errors.
+            } finally {
+                try {
+                    conn.close()
+                } catch (e: Exception) {
+                }
+            }
+        }
+
+        private fun readRequest(input: BufferedInputStream): FakeRequest? {
+            val headerBytes = readHeaderBlock(input) ?: return null
+            val lines = headerBytes.toString(Charsets.ISO_8859_1)
+                .split("\r\n")
+            val requestLine = lines.firstOrNull()?.split(" ") ?: return null
+            if (requestLine.size < 2) return null
+            val headers = mutableMapOf<String, String>()
+            var contentLength = 0
+            var chunked = false
+            for (line in lines.drop(1)) {
+                val idx = line.indexOf(':')
+                if (idx < 0) continue
+                val name = line.substring(0, idx).trim().lowercase()
+                val value = line.substring(idx + 1).trim()
+                headers[name] = value
+                if (name == "content-length") {
+                    contentLength = value.toIntOrNull() ?: 0
+                }
+                if (name == "transfer-encoding" &&
+                    value.contains("chunked", ignoreCase = true)
+                ) {
+                    chunked = true
+                }
+            }
+            val bodyBytes = when {
+                chunked -> readChunked(input)
+                contentLength > 0 -> readExactly(input, contentLength)
+                else -> ByteArray(0)
+            }
+            val target = requestLine[1]
+            val q = target.indexOf('?')
+            val path = if (q < 0) target else target.substring(0, q)
+            val rawQuery = if (q < 0) null else target.substring(q + 1)
+            return FakeRequest(
+                requestLine[0], path, rawQuery, headers,
+                bodyBytes.toString(Charsets.UTF_8)
+            )
+        }
+
+        private fun readHeaderBlock(input: InputStream): ByteArray? {
+            val out = java.io.ByteArrayOutputStream()
+            var matched = 0
+            val terminator = byteArrayOf(13, 10, 13, 10)
+            while (true) {
+                val b = input.read()
+                if (b < 0) return if (out.size() == 0) null else out.toByteArray()
+                out.write(b)
+                matched = if (b.toByte() == terminator[matched]) matched + 1 else 0
+                if (matched == terminator.size) return out.toByteArray()
+                if (out.size() > 64 * 1024) return out.toByteArray()
+            }
+        }
+
+        private fun readExactly(input: InputStream, count: Int): ByteArray {
+            val buf = ByteArray(count)
+            var read = 0
+            while (read < count) {
+                val n = input.read(buf, read, count - read)
+                if (n < 0) break
+                read += n
+            }
+            return if (read == count) buf else buf.copyOf(read)
+        }
+
+        private fun readChunked(input: BufferedInputStream): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            while (true) {
+                val sizeLine = readLine(input) ?: break
+                val size = sizeLine.trim().split(";")[0]
+                    .toIntOrNull(16) ?: break
+                if (size == 0) {
+                    // Trailer lines end with a blank line.
+                    while (true) {
+                        val line = readLine(input)
+                        if (line.isNullOrEmpty()) break
+                    }
+                    break
+                }
+                out.write(readExactly(input, size))
+                readLine(input) // trailing CRLF after the chunk
+            }
+            return out.toByteArray()
+        }
+
+        private fun readLine(input: InputStream): String? {
+            val out = java.io.ByteArrayOutputStream()
+            while (true) {
+                val b = input.read()
+                if (b < 0) return if (out.size() == 0) null else out.toString("ISO-8859-1")
+                if (b == 10) break
+                if (b != 13) out.write(b)
+            }
+            return out.toString("ISO-8859-1")
+        }
+
+        private fun writeResponse(conn: Socket, response: FakeResponse) {
+            val bytes = response.bodyText.toByteArray(Charsets.UTF_8)
+            val reason = when (response.code) {
+                200 -> "OK"
+                400 -> "Bad Request"
+                403 -> "Forbidden"
+                404 -> "Not Found"
+                405 -> "Method Not Allowed"
+                500 -> "Internal Server Error"
+                else -> "Status"
+            }
+            val head = "HTTP/1.1 ${response.code} $reason\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Content-Length: ${bytes.size}\r\n" +
+                "Connection: close\r\n\r\n"
+            val out = conn.getOutputStream()
+            out.write(head.toByteArray(Charsets.ISO_8859_1))
+            out.write(bytes)
+            out.flush()
+        }
     }
 
     // ---- the fake desk -------------------------------------------
 
-    private fun handle(exchange: HttpExchange) {
+    private fun handle(request: FakeRequest): FakeResponse {
         try {
-            val path = exchange.requestURI.path
-            val bodyText = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
+            val path = request.path
+            val bodyText = request.bodyText
             val body = if (bodyText.isBlank()) JsonObject()
             else JsonParser.parseString(bodyText).asJsonObject
-            when {
+            return when {
                 path == "/api/health" ->
-                    respond(exchange, 200, JsonObject().apply {
+                    respond(200, JsonObject().apply {
                         addProperty("message", "ok")
                     })
                 path == "/api/collections/_superusers/auth-with-password" -> {
                     if (body.get("identity")?.asString == "desk@agt.local" &&
                         body.get("password")?.asString == "test-secret"
                     ) {
-                        respond(exchange, 200, JsonObject().apply {
+                        respond(200, JsonObject().apply {
                             addProperty("token", "test-token")
                         })
                     } else {
-                        respond(exchange, 403, JsonObject().apply {
+                        respond(403, JsonObject().apply {
                             addProperty("message", "forbidden")
                         })
                     }
                 }
-                exchange.requestHeaders.getFirst("Authorization") != "test-token" ->
-                    respond(exchange, 403, JsonObject().apply {
+                request.header("Authorization") != "test-token" ->
+                    respond(403, JsonObject().apply {
                         addProperty("message", "forbidden")
                     })
                 path == "/api/collections" ->
-                    respond(exchange, 200, listResponse(
+                    respond(200, listResponse(
                         listOf("hosts", "jobs", "feature_specs").map { name ->
                             JsonObject().apply { addProperty("name", name) }
                         }
                     ))
                 path.startsWith("/api/collections/") ->
-                    handleRecords(exchange, path, body)
-                else -> respond(exchange, 404, JsonObject())
+                    handleRecords(request, path, body)
+                else -> respond(404, JsonObject())
             }
         } catch (e: Exception) {
-            respond(exchange, 500, JsonObject().apply {
+            return respond(500, JsonObject().apply {
                 addProperty("message", e.message ?: "fake server error")
             })
         }
     }
 
-    private fun handleRecords(exchange: HttpExchange, path: String, body: JsonObject) {
+    private fun handleRecords(
+        request: FakeRequest,
+        path: String,
+        body: JsonObject
+    ): FakeResponse {
         val parts = path.removePrefix("/api/collections/").split("/")
         val collection = parts[0]
         val recordId = parts.getOrNull(2)
-        val query = parseQuery(exchange.requestURI.rawQuery)
+        val query = parseQuery(request.rawQuery)
         when (collection) {
             "jobs" -> if (failJobs) {
-                respond(exchange, 500, JsonObject().apply {
+                return respond(500, JsonObject().apply {
                     addProperty("message", "jobs are down")
                 })
-                return
             }
             "feature_specs" -> if (failSpecs) {
-                respond(exchange, 500, JsonObject().apply {
+                return respond(500, JsonObject().apply {
                     addProperty("message", "specs are down")
                 })
-                return
             }
         }
-        when (exchange.requestMethod) {
+        return when (request.method) {
             "GET" -> {
                 if (recordId != null) {
                     val row = when (collection) {
                         "jobs" -> synchronized(jobs) { jobs[recordId] }
                         else -> null
                     }
-                    if (row == null) respond(exchange, 404, JsonObject())
-                    else respond(exchange, 200, row)
-                    return
+                    if (row == null) respond(404, JsonObject())
+                    else respond(200, row)
+                } else {
+                    val filter = query["filter"] ?: ""
+                    val rows: List<JsonObject> = when (collection) {
+                        "hosts" -> synchronized(hosts) {
+                            hosts.filter { hostMatches(it, filter) }.map { it }
+                        }
+                        "jobs" -> synchronized(jobs) {
+                            jobs.values.filter { jobMatches(it, filter) }.map { it }
+                        }
+                        "feature_specs" -> synchronized(specs) {
+                            specs.filter { specMatches(it, filter) }
+                                .sortedByDescending {
+                                    it.get("spec_version")?.asLong ?: 0L
+                                }
+                                .map { it }
+                        }
+                        else -> emptyList()
+                    }
+                    val perPage = query["perPage"]?.toIntOrNull() ?: 100
+                    respond(200, listResponse(rows.take(perPage)))
                 }
-                val filter = query["filter"] ?: ""
-                val rows: List<JsonObject> = when (collection) {
-                    "hosts" -> synchronized(hosts) {
-                        hosts.filter { hostMatches(it, filter) }.map { it }
-                    }
-                    "jobs" -> synchronized(jobs) {
-                        jobs.values.filter { jobMatches(it, filter) }.map { it }
-                    }
-                    "feature_specs" -> synchronized(specs) {
-                        specs.filter { specMatches(it, filter) }
-                            .sortedByDescending {
-                                it.get("spec_version")?.asLong ?: 0L
-                            }
-                            .map { it }
-                    }
-                    else -> emptyList()
-                }
-                val perPage = query["perPage"]?.toIntOrNull() ?: 100
-                respond(exchange, 200, listResponse(rows.take(perPage)))
             }
             "POST" -> {
                 val row = body.deepCopy()
@@ -168,7 +365,7 @@ class PocketBaseLegTest {
                     "jobs" -> synchronized(jobs) { jobs[row.get("id").asString] = row }
                     "feature_specs" -> synchronized(specs) { specs.add(row) }
                 }
-                respond(exchange, 200, row)
+                respond(200, row)
             }
             "PATCH" -> {
                 val row = when (collection) {
@@ -179,15 +376,15 @@ class PocketBaseLegTest {
                     else -> null
                 }
                 if (row == null) {
-                    respond(exchange, 404, JsonObject())
-                    return
+                    respond(404, JsonObject())
+                } else {
+                    synchronized(row) {
+                        for ((key, value) in body.entrySet()) row.add(key, value)
+                    }
+                    respond(200, row)
                 }
-                synchronized(row) {
-                    for ((key, value) in body.entrySet()) row.add(key, value)
-                }
-                respond(exchange, 200, row)
             }
-            else -> respond(exchange, 405, JsonObject())
+            else -> respond(405, JsonObject())
         }
     }
 
@@ -240,11 +437,8 @@ class PocketBaseLegTest {
         }.toMap()
     }
 
-    private fun respond(exchange: HttpExchange, code: Int, body: JsonObject) {
-        val bytes = gson.toJson(body).toByteArray(Charsets.UTF_8)
-        exchange.responseHeaders.set("Content-Type", "application/json")
-        exchange.sendResponseHeaders(code, bytes.size.toLong())
-        exchange.responseBody.use { it.write(bytes) }
+    private fun respond(code: Int, body: JsonObject): FakeResponse {
+        return FakeResponse(code, gson.toJson(body))
     }
 
     // ---- tests -----------------------------------------------------
