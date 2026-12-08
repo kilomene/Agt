@@ -100,7 +100,31 @@ data class Deployment(
     // Recorded only after a redeploy actually lands, so the
     // timeline never claims a trigger that failed.
     val lastTriggerSource: String? = null,
-    val lastTriggerAt: Long? = null
+    val lastTriggerAt: Long? = null,
+    // Environment profiles (deploy platform, item 8): named sets
+    // of environment values this deployment can run under. The
+    // three standard names (development, staging, production)
+    // are always available; any other name stored here is a
+    // profile defined on this deployment. Values live only here
+    // and in the process environment at start: they are never
+    // written to a log or a job result. Null on rows written
+    // before profiles existed; every read goes through
+    // EnvProfiles.storedProfiles.
+    val envProfiles: Map<String, Map<String, String>>? = null,
+    // The one active profile's name, or null or blank for no
+    // profile: the deployment then runs on its record env alone,
+    // exactly as it did before profiles existed. Exactly one
+    // profile is active at a time by construction: this single
+    // field is the whole state.
+    val activeProfile: String? = null,
+    // The last profile switch: when it landed and who made it
+    // (the verified signer of the profile_switch job, or the
+    // local source of an on-phone switch). Recorded on every
+    // switch so the timeline can show it later. The switch note
+    // in the deployment log carries the profile name and the
+    // source only, never a profile value.
+    val profileSwitchedAt: Long? = null,
+    val profileSwitchedBy: String? = null
 )
 
 data class ProcessRecord(

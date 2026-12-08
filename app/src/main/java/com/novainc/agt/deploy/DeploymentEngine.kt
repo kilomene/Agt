@@ -305,6 +305,82 @@ class DeploymentEngine(
         return true
     }
 
+    /**
+     * Define (or redefine, or clear) one environment profile's
+     * values on a live deployment (item 8). Returns the fresh
+     * stored record, or null when no live deployment has this
+     * id. Throws IllegalArgumentException on an invalid profile
+     * name. Redefining the ACTIVE profile of a running
+     * deployment re-applies the environment at once, through
+     * [reapplyIfRunning], when the effective environment
+     * actually changed: the record never claims values the
+     * running process is not running with.
+     */
+    fun setProfile(
+        deploymentId: String, name: String,
+        values: Map<String, String>
+    ): Deployment? {
+        AgtStore.requireSafeId(deploymentId)
+        val list = store.loadDeployments()
+        val target = list.firstOrNull { it.id == deploymentId }
+        if (target == null || target.deletedAt != null) return null
+        val updated = EnvProfiles.define(target, name, values)
+        store.saveDeployments(
+            list.map { if (it.id == deploymentId) updated else it }
+        )
+        if (EnvProfiles.storedActiveProfile(updated) == name) {
+            reapplyIfRunning(target, updated)
+        }
+        return updated
+    }
+
+    /**
+     * Switch a live deployment's active environment profile
+     * (item 8). The switch is recorded on the record (active
+     * profile, time, source) and noted in the deployment's log
+     * by profile name and source only, never a value. A running
+     * deployment restarts onto the new profile's values when
+     * the effective environment changed; a stopped deployment
+     * just records the switch and picks the values up on its
+     * next start. Returns the fresh stored record, or null when
+     * no live deployment has this id. Throws
+     * IllegalArgumentException on an unknown or invalid profile
+     * name: the refusal happens before anything is saved, so a
+     * refused switch changes nothing.
+     */
+    fun switchProfile(
+        deploymentId: String, name: String, source: String,
+        now: Long = System.currentTimeMillis()
+    ): Deployment? {
+        AgtStore.requireSafeId(deploymentId)
+        val list = store.loadDeployments()
+        val target = list.firstOrNull { it.id == deploymentId }
+        if (target == null || target.deletedAt != null) return null
+        val updated = EnvProfiles.switch(target, name, now, source)
+        store.saveDeployments(
+            list.map { if (it.id == deploymentId) updated else it }
+        )
+        supervisor.noteLog(deploymentId, EnvProfiles.switchNote(updated))
+        reapplyIfRunning(target, updated)
+        return updated
+    }
+
+    /** Re-apply the environment after a profile change: restart
+     * a running deployment onto its new effective environment.
+     * A stopped deployment, or a change that leaves the
+     * effective environment identical, is left exactly as it
+     * stands. The supervisor's start re-derives the environment
+     * from the fresh record through EnvProfiles.effectiveEnv and
+     * merges the owner's vault secrets over it, as always. */
+    private fun reapplyIfRunning(before: Deployment, after: Deployment) {
+        if (EnvProfiles.shouldRestart(
+                supervisor.isRunning(after.id), before, after
+            )
+        ) {
+            supervisor.start(after)
+        }
+    }
+
     /** Create from a bundle file (tar.gz) the user picked. */
     suspend fun createFromBundle(
         bundle: File, name: String, command: String, port: Int,

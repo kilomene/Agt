@@ -7,6 +7,7 @@ import com.novainc.agt.core.AgtStore
 import com.novainc.agt.core.Deployment
 import com.novainc.agt.core.ProcessRecord
 import com.novainc.agt.deploy.DeploymentEngine
+import com.novainc.agt.deploy.EnvProfiles
 import com.novainc.agt.vault.SecretRedactor
 import com.novainc.agt.vault.VaultNames
 import com.novainc.agt.vault.VaultStore
@@ -149,7 +150,16 @@ class ProcessSupervisor(
         // shows nothing, and a deployment whose owner has no such
         // secret simply starts without it, with the miss noted in
         // its log by name only.
-        val effectiveEnv = deployment.env.toMutableMap()
+        // Environment profiles (item 8): the record env is the
+        // base and the active profile's values go on top, the
+        // same precedence discipline the vault merge below
+        // already follows (base first, the more specific layer
+        // overriding). EnvProfiles.effectiveEnv is the one place
+        // that merge is defined. The vault secrets then merge
+        // over the result, last and winning, exactly as they win
+        // over the record env today: profiles compose with the
+        // vault, they never bypass it.
+        val effectiveEnv = EnvProfiles.effectiveEnv(deployment).toMutableMap()
         val v = vault
         if (v != null) {
             val owner = DeploymentEngine.storedOwner(deployment)

@@ -13,6 +13,7 @@ import com.novainc.agt.core.JobFeedEntry
 import com.novainc.agt.addons.AddonManifest
 import com.novainc.agt.addons.AddonStore
 import com.novainc.agt.deploy.DeploymentEngine
+import com.novainc.agt.deploy.EnvProfiles
 import com.novainc.agt.deploy.Templates
 import com.novainc.agt.legs.PocketBaseLeg
 import com.novainc.agt.linux.ProcessSupervisor
@@ -400,6 +401,95 @@ class JobEngine(
                 }
                 JsonObject().apply { addProperty("status", "stopped") }
             }
+            "profile_set" -> {
+                // Define one environment profile's values on a
+                // deployment the signer may access (deploy
+                // platform, item 8). Same ownership gate as stop
+                // and restart: a missing, soft-deleted or foreign
+                // deployment answers identically. The result
+                // carries the profile name and its key NAMES
+                // only: profile values, like secret values, never
+                // ride in a job result.
+                val id = payload.get("deploymentId")?.asString ?: return fail("deploymentId missing")
+                val d = store.loadDeployments().firstOrNull { it.id == id }
+                if (d == null || d.deletedAt != null || !AgentOwnership.canAccess(
+                        AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer), d
+                    )
+                ) {
+                    return fail("no such deployment")
+                }
+                val profile = payload.get("profile")?.asString
+                    ?: return fail("profile missing")
+                if (!EnvProfiles.isValidName(profile)) {
+                    return fail("bad profile name")
+                }
+                val values = LinkedHashMap<String, String>()
+                val valuesEl = payload.get("values")
+                if (valuesEl != null && valuesEl.isJsonObject) {
+                    for ((k, v) in valuesEl.asJsonObject.entrySet()) {
+                        if (v.isJsonPrimitive && v.asJsonPrimitive.isString) {
+                            values[k] = v.asString
+                        }
+                    }
+                }
+                val updated = deployEngine.setProfile(id, profile, values)
+                    ?: return fail("no such deployment")
+                JsonObject().apply {
+                    addProperty("deploymentId", id)
+                    addProperty("profile", profile)
+                    val keys = com.google.gson.JsonArray()
+                    EnvProfiles.valuesOf(updated, profile).keys.sorted()
+                        .forEach { keys.add(it) }
+                    add("keys", keys)
+                    addProperty(
+                        "active",
+                        EnvProfiles.storedActiveProfile(updated) == profile
+                    )
+                    addProperty(
+                        "status",
+                        store.loadDeployments()
+                            .firstOrNull { it.id == id }?.status ?: "stopped"
+                    )
+                }
+            }
+            "profile_switch" -> {
+                // Switch a deployment's active environment
+                // profile (item 8). The switch is recorded on
+                // the deployment record with the VERIFIED SIGNER
+                // as its source, never a payload field; a running
+                // deployment restarts onto the new values, a
+                // stopped one picks them up on its next start.
+                // An unknown or invalid profile is refused by
+                // the engine before anything is saved, and the
+                // refusal is the result.
+                val id = payload.get("deploymentId")?.asString ?: return fail("deploymentId missing")
+                val d = store.loadDeployments().firstOrNull { it.id == id }
+                if (d == null || d.deletedAt != null || !AgentOwnership.canAccess(
+                        AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer), d
+                    )
+                ) {
+                    return fail("no such deployment")
+                }
+                val profile = payload.get("profile")?.asString ?: ""
+                val updated = try {
+                    deployEngine.switchProfile(
+                        id, profile, AgentTrust.agentIdOf(signer)
+                    )
+                } catch (e: IllegalArgumentException) {
+                    return fail(e.message ?: "profile switch refused")
+                } ?: return fail("no such deployment")
+                JsonObject().apply {
+                    addProperty("deploymentId", id)
+                    addProperty(
+                        "profile", EnvProfiles.storedActiveProfile(updated)
+                    )
+                    addProperty(
+                        "status",
+                        store.loadDeployments()
+                            .firstOrNull { it.id == id }?.status ?: "stopped"
+                    )
+                }
+            }
             "logs" -> {
                 val id = payload.get("deploymentId")?.asString ?: return fail("deploymentId missing")
                 val d = store.loadDeployments().firstOrNull { it.id == id }
@@ -639,6 +729,9 @@ class JobEngine(
             "deploy_hook" -> "redeployed by ${result.get("trigger")?.asString ?: "deploy hook"}"
             "restart" -> "restarted"
             "stop" -> "stopped"
+            "profile_set" -> "profile ${result.get("profile")?.asString ?: ""} set"
+            "profile_switch" -> "profile switched to " +
+                (result.get("profile")?.asString?.ifEmpty { "none" } ?: "none")
             "logs" -> "logs pulled"
             "remove" -> "removed"
             "firebase_token" -> "token saved"
