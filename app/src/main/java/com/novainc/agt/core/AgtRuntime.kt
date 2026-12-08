@@ -75,6 +75,29 @@ class AgtRuntime private constructor(private val context: Context) {
     val addons = com.novainc.agt.addons.AddonStore(context.applicationContext)
     val jobEngine = JobEngine(store, desk, linux, supervisor, deployEngine, identity, vault, addons)
 
+    /** Deploy triggers (deploy platform, items 2, 3, 4 and 7):
+     * the git auto deploy watcher over the same store and deploy
+     * path everything else uses. Its redeploy callback routes
+     * through DeploymentEngine.redeployGit, the one landing every
+     * trigger road ends at, and restores the deployment's prior
+     * run state: a running deployment restarts on the new tree,
+     * a stopped one only has its files updated. */
+    private val gitHeadFetcher = com.novainc.agt.deploy.GitHeadFetcher()
+    val gitAutoDeploy = com.novainc.agt.deploy.GitAutoDeployWatcher(
+        loadDeployments = { store.loadDeployments() },
+        saveDeployments = { list -> store.saveDeployments(list) },
+        fetchHead = { ref -> gitHeadFetcher.head(ref) },
+        redeploy = { deployment, _ ->
+            val wasRunning = supervisor.displayStatus(deployment) == "running"
+            deployEngine.redeployGit(deployment, startAfter = wasRunning)
+            supervisor.noteLog(
+                deployment.id,
+                "redeployed by ${com.novainc.agt.deploy.DeployTriggers.SOURCE_GIT_AUTO_DEPLOY}"
+            )
+        }
+    )
+    private var triggersJob: Job? = null
+
     // ---- FeatureHost -------------------------------------------------
     // The remotely published, main-key-signed feature system. The
     // components are lazy so constructing the runtime stays cheap;
@@ -848,6 +871,23 @@ class AgtRuntime private constructor(private val context: Context) {
         }
         jobEngine.hostId = deviceId()
         jobEngine.start(scope)
+        // The git auto deploy watcher rides its own slow loop:
+        // the pass itself is cheap (every deployment decides its
+        // own due time from its recorded last check and its own
+        // poll interval), so a minute's cadence here never means
+        // a minute's polling of any remote.
+        triggersJob?.cancel()
+        triggersJob = scope.launch {
+            while (isActive) {
+                try {
+                    gitAutoDeploy.checkOnce()
+                } catch (e: Exception) {
+                    // A watcher failure is not fatal: the next
+                    // pass retries on its normal cadence.
+                }
+                delay(60_000)
+            }
+        }
         syncJob?.cancel()
         syncJob = scope.launch {
             while (isActive) {
@@ -931,6 +971,7 @@ class AgtRuntime private constructor(private val context: Context) {
 
     fun stopAll() {
         syncJob?.cancel()
+        triggersJob?.cancel()
         jobEngine.stop()
         try { deskSupervisor.stop() } catch (e: Exception) { }
         firebase.stop()

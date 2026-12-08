@@ -89,9 +89,48 @@ class DeploymentEngine(
     }
 
     /**
-     * Create from a git URL. The repo is fetched as a tarball from the
-     * host (GitHub codeload) and extracted into the deployment directory.
-     * The guest workdir mirrors the same relative path under /root.
+     * Download one archive URL into [tmp], counting the bytes as
+     * they land against the download cap (P0.9). Shared by the
+     * git create path and the trigger redeploy path, so both
+     * fetch under exactly the same discipline.
+     */
+    private fun downloadArchive(archiveUrl: String, tmp: File) {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+        val req = Request.Builder().url(archiveUrl).build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("Git download HTTP ${resp.code}")
+            resp.body?.byteStream()?.use { input ->
+                FileOutputStream(tmp).use { out ->
+                    val buffer = ByteArray(8192)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        if (AgentQuotas.exceedsDownload(total)) {
+                            throw IllegalStateException(
+                                "git download exceeds the size limit"
+                            )
+                        }
+                        out.write(buffer, 0, n)
+                    }
+                }
+            } ?: throw IllegalStateException("Empty git download")
+        }
+    }
+
+    /**
+     * Create from a git URL. The repo is fetched as an archive
+     * from its host (GitHub codeload, or the GitLab project
+     * archive) and extracted into the deployment directory. The
+     * guest workdir mirrors the same relative path under /root.
+     * A git deployment may opt into auto deployment at creation:
+     * the watcher then tracks [branch] (the branch named in the
+     * URL when none is given) on its own poll interval.
      */
     suspend fun createFromGit(
         url: String, name: String, command: String, port: Int,
@@ -99,43 +138,21 @@ class DeploymentEngine(
         autoRestart: Boolean = true,
         batteryGuard: Boolean = false,
         owner: String = "",
-        secrets: List<String> = emptyList()
+        secrets: List<String> = emptyList(),
+        branch: String = "",
+        autoDeploy: Boolean = false,
+        gitPollSeconds: Int = DEFAULT_GIT_POLL_SECONDS
     ): Deployment =
         withContext(Dispatchers.IO) {
-            val tarballUrl = gitTarballUrl(url)
+            val parsed = GitRemote.parse(url)
+                ?: throw IllegalArgumentException("Not a GitHub or GitLab repo URL: $url")
+            val ref = if (branch.isBlank()) parsed
+                else parsed.copy(branch = branch.trim())
             val id = UUID.randomUUID().toString()
             val dir = store.deploymentDir(id)
-            val client = OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(0, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .build()
-            val req = Request.Builder().url(tarballUrl).build()
             val tmp = File.createTempFile("git-", ".tar.gz", context.cacheDir)
             try {
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IllegalStateException("Git download HTTP ${resp.code}")
-                    resp.body?.byteStream()?.use { input ->
-                        FileOutputStream(tmp).use { out ->
-                            // Download size cap (P0.9): count the
-                            // bytes as they land and abort the moment
-                            // the cap is passed.
-                            val buffer = ByteArray(8192)
-                            var total = 0L
-                            while (true) {
-                                val n = input.read(buffer)
-                                if (n < 0) break
-                                total += n
-                                if (AgentQuotas.exceedsDownload(total)) {
-                                    throw IllegalStateException(
-                                        "git download exceeds the size limit"
-                                    )
-                                }
-                                out.write(buffer, 0, n)
-                            }
-                        }
-                    } ?: throw IllegalStateException("Empty git download")
-                }
+                downloadArchive(ref.archiveUrl(), tmp)
                 extractTarball(tmp, dir, AgentQuotas.maxDownloadBytes)
             } catch (e: Exception) {
                 // Abort and clean up: no partial deployment
@@ -160,12 +177,133 @@ class DeploymentEngine(
                 batteryGuard = batteryGuard,
                 slug = uniqueSlug(name, id, list.map { effectiveSlug(it) }.toSet()),
                 owner = owner,
-                secrets = secrets
+                secrets = secrets,
+                gitBranch = ref.branch,
+                autoDeploy = autoDeploy,
+                gitPollSeconds = gitPollSeconds.coerceAtLeast(MIN_GIT_POLL_SECONDS)
             )
             list.add(deployment)
             store.saveDeployments(list)
             deployment
         }
+
+    /**
+     * Redeploy an existing git deployment onto the current head
+     * of its tracked branch: the trigger landing every trigger
+     * road ends at. The new archive is downloaded and extracted
+     * into a staging directory beside the live one first, so a
+     * failed download or a refused archive leaves the running
+     * deployment exactly as it was. Only once the new tree is
+     * whole does the swap happen: the process stops, the staging
+     * tree takes the live directory's place, the old tree is
+     * dropped, and the process starts again when [startAfter]
+     * (the caller passes the deployment's prior run state, so a
+     * trigger updates a stopped deployment's files without
+     * resurrecting it). A swap that fails midway puts the old
+     * tree back and restarts it before the failure propagates.
+     * Returns the fresh stored record.
+     */
+    suspend fun redeployGit(deployment: Deployment, startAfter: Boolean): Deployment =
+        withContext(Dispatchers.IO) {
+            // Validate before any path is built from the id
+            // (P0.8), exactly as delete does.
+            AgtStore.requireSafeId(deployment.id)
+            require(deployment.kind == "git") { "not a git deployment: ${deployment.id}" }
+            val ref = GitRemote.parse(deployment.source)
+                ?.copy(branch = storedGitBranch(deployment))
+                ?: throw IllegalArgumentException(
+                    "Not a GitHub or GitLab repo URL: ${deployment.source}"
+                )
+            val dir = store.deploymentDir(deployment.id)
+            val parent = dir.parentFile
+                ?: throw IllegalStateException("deployment directory has no parent")
+            val staging = File(parent, "${deployment.id}.staging")
+            val backup = File(parent, "${deployment.id}.old")
+            staging.deleteRecursively()
+            backup.deleteRecursively()
+            val tmp = File.createTempFile("git-", ".tar.gz", context.cacheDir)
+            try {
+                downloadArchive(ref.archiveUrl(), tmp)
+                extractTarball(tmp, staging, AgentQuotas.maxDownloadBytes)
+            } catch (e: Exception) {
+                tmp.delete()
+                staging.deleteRecursively()
+                throw e
+            }
+            tmp.delete()
+            supervisor.stop(deployment.id)
+            try {
+                if (dir.exists() && !dir.renameTo(backup)) {
+                    throw IllegalStateException("could not set the old tree aside")
+                }
+                if (!staging.renameTo(dir)) {
+                    // Rename refused (crossing filesystems cannot
+                    // happen for siblings, but a partial copy is
+                    // still better than no tree): copy, then drop.
+                    staging.copyRecursively(dir, overwrite = true)
+                    staging.deleteRecursively()
+                }
+            } catch (e: Exception) {
+                // Put the old tree back and bring it back up
+                // before the failure reaches the caller. The live
+                // directory is only replaced when the old tree
+                // was actually set aside: when setting it aside
+                // is what failed, the live tree is still whole
+                // and is left exactly as it stands.
+                if (backup.exists()) {
+                    dir.deleteRecursively()
+                    backup.renameTo(dir)
+                }
+                if (startAfter) {
+                    store.loadDeployments()
+                        .firstOrNull { it.id == deployment.id }
+                        ?.let { supervisor.start(it) }
+                }
+                throw e
+            }
+            backup.deleteRecursively()
+            val fresh = store.loadDeployments()
+                .firstOrNull { it.id == deployment.id } ?: deployment
+            if (startAfter) supervisor.start(fresh)
+            fresh
+        }
+
+    /**
+     * Mint (or regenerate) the deploy hook token for one live
+     * deployment. The raw token is returned once, to this caller
+     * alone; the record keeps only its hash. Regenerating is
+     * also the revoke: the previous token stops verifying the
+     * moment the new hash lands. Returns null when no live
+     * deployment has this id.
+     */
+    fun mintHookToken(deploymentId: String): String? {
+        AgtStore.requireSafeId(deploymentId)
+        val list = store.loadDeployments()
+        val target = list.firstOrNull { it.id == deploymentId }
+        if (target == null || target.deletedAt != null) return null
+        val token = HookTokens.generate()
+        val updated = target.copy(hookTokenHash = HookTokens.hash(token))
+        store.saveDeployments(
+            list.map { if (it.id == deploymentId) updated else it }
+        )
+        return token
+    }
+
+    /** Revoke a deployment's hook token outright: the stored
+     * hash is cleared and every outstanding token stops
+     * verifying. Returns false when no live deployment has
+     * this id. */
+    fun revokeHookToken(deploymentId: String): Boolean {
+        AgtStore.requireSafeId(deploymentId)
+        val list = store.loadDeployments()
+        val target = list.firstOrNull { it.id == deploymentId }
+        if (target == null || target.deletedAt != null) return false
+        val updated = target.copy(hookTokenHash = "")
+        store.saveDeployments(
+            list.map { if (it.id == deploymentId) updated else it }
+        )
+        return true
+    }
 
     /** Create from a bundle file (tar.gz) the user picked. */
     suspend fun createFromBundle(
@@ -366,18 +504,75 @@ class DeploymentEngine(
             return "$base-${id.take(8)}"
         }
 
+        /** The fastest any deployment may poll its upstream, and
+         * the default interval for one that names none: a quarter
+         * hour between head checks per deployment, so the watcher
+         * never hammers a remote. */
+        const val MIN_GIT_POLL_SECONDS = 300
+        const val DEFAULT_GIT_POLL_SECONDS = 900
+
+        /** The git branch stored on a row, with the same Gson
+         * tolerance as storedSlug: a row written before triggers
+         * existed reads back null, which falls back to the branch
+         * named in the source URL and then to the host default. */
+        fun storedGitBranch(d: Deployment): String {
+            val raw: String? = d.gitBranch
+            if (!raw.isNullOrBlank()) return raw
+            return GitRemote.parse(d.source)?.branch ?: GitRemote.DEFAULT_BRANCH
+        }
+
+        /** Whether the git auto deploy watcher covers this row:
+         * a pre-trigger row reads back null, which means off. */
+        fun storedAutoDeploy(d: Deployment): Boolean = d.autoDeploy == true
+
+        /** The upstream head last recorded for this row: empty
+         * until the watcher's first sighting sets the baseline. */
+        fun storedGitHead(d: Deployment): String {
+            val raw: String? = d.gitHead
+            return if (raw.isNullOrBlank()) "" else raw
+        }
+
+        /** When the watcher last checked this row's upstream,
+         * epoch millis; 0 when it never has. */
+        fun storedLastGitCheckAt(d: Deployment): Long = d.lastGitCheckAt ?: 0L
+
+        /** This row's poll interval in seconds, clamped to the
+         * floor so no stored value can make the watcher poll a
+         * remote faster than the floor allows. */
+        fun storedGitPollSeconds(d: Deployment): Int {
+            val raw: Int? = d.gitPollSeconds
+            return (raw ?: DEFAULT_GIT_POLL_SECONDS)
+                .coerceAtLeast(MIN_GIT_POLL_SECONDS)
+        }
+
+        /** The deploy hook token hash stored on a row: empty
+         * when no hook is armed for the deployment. */
+        fun storedHookTokenHash(d: Deployment): String {
+            val raw: String? = d.hookTokenHash
+            return if (raw.isNullOrBlank()) "" else raw
+        }
+
+        /** The last recorded trigger source on a row, empty when
+         * no trigger has ever redeployed it. */
+        fun storedLastTriggerSource(d: Deployment): String {
+            val raw: String? = d.lastTriggerSource
+            return if (raw.isNullOrBlank()) "" else raw
+        }
+
+        /** When the last recorded trigger landed, epoch millis;
+         * 0 when none has. */
+        fun storedLastTriggerAt(d: Deployment): Long = d.lastTriggerAt ?: 0L
+
         /**
-         * Turn a repo URL into its codeload tarball URL. Accepts
-         * https://github.com/owner/repo and .../tree/branch forms.
+         * Turn a repo URL into its archive tarball URL. GitHub
+         * repos resolve to codeload, GitLab repos to the project
+         * archive path; both accept the plain repo URL and the
+         * branch form. A URL on any other host is refused.
          */
         fun gitTarballUrl(url: String): String {
-            val cleaned = url.trim().removeSuffix("/").removeSuffix(".git")
-            val parts = cleaned.removePrefix("https://github.com/").split("/")
-            require(parts.size >= 2) { "Not a GitHub repo URL: $url" }
-            val owner = parts[0]
-            val repo = parts[1]
-            val branch = if (parts.size >= 4 && parts[2] == "tree") parts[3] else "main"
-            return "https://codeload.github.com/$owner/$repo/tar.gz/refs/heads/$branch"
+            val ref = GitRemote.parse(url)
+            require(ref != null) { "Not a GitHub or GitLab repo URL: $url" }
+            return ref.archiveUrl()
         }
 
         fun extractTarball(tarball: File, dest: File, maxBytes: Long = Long.MAX_VALUE) {

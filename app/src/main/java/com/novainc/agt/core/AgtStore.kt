@@ -59,7 +59,48 @@ data class Deployment(
     // soft-deleted (1 to 30, grammar generation 2). Nullable for
     // the same Gson reason as deletedAt; null reads as the
     // default window of 7 days.
-    val deletedWindowDays: Int? = null
+    val deletedWindowDays: Int? = null,
+    // Deploy triggers (deploy platform, items 2, 3, 4 and 7): the
+    // git branch this deployment tracks, when its source URL did
+    // not name one. Null on rows written before triggers existed;
+    // every read goes through DeploymentEngine.storedGitBranch,
+    // which falls back to the branch named in the source URL and
+    // then to the host default.
+    val gitBranch: String? = null,
+    // True when the git auto deploy watcher covers this
+    // deployment: it polls the upstream head on its own interval
+    // and redeploys through the existing deploy path when the
+    // head moves. Null on older rows, which reads as off.
+    val autoDeploy: Boolean? = null,
+    // The upstream head commit the watcher last recorded for
+    // this deployment. Empty until the watcher's first sighting,
+    // which only sets the baseline: a redeploy needs a recorded
+    // head that then moves.
+    val gitHead: String? = null,
+    // When the watcher last checked the upstream head, epoch
+    // millis. Recorded on every check, landed or failed, so the
+    // per deployment poll interval throttles retries too.
+    val lastGitCheckAt: Long? = null,
+    // This deployment's own poll interval for the watcher, in
+    // seconds. Null reads as the default in
+    // DeploymentEngine.storedGitPollSeconds; the value is
+    // clamped there so no row can make the watcher hammer a
+    // remote.
+    val gitPollSeconds: Int? = null,
+    // The SHA-256 hex of this deployment's deploy hook token.
+    // The token itself is shown once when it is minted and is
+    // never stored anywhere; only this hash lives on the record.
+    // A deploy_hook job whose token hashes to anything else is
+    // refused and the refusal is logged. Null or empty means no
+    // hook is armed for this deployment.
+    val hookTokenHash: String? = null,
+    // The last trigger that redeployed this deployment: one of
+    // the DeployTriggers source names (git auto deploy, a GitHub
+    // or GitLab webhook, a deploy hook), with lastTriggerAt.
+    // Recorded only after a redeploy actually lands, so the
+    // timeline never claims a trigger that failed.
+    val lastTriggerSource: String? = null,
+    val lastTriggerAt: Long? = null
 )
 
 data class ProcessRecord(

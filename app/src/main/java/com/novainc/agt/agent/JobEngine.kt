@@ -339,7 +339,11 @@ class JobEngine(
                     val command = payload.get("command")?.asString ?: "python3 -m http.server 8080"
                     val port = payload.get("port")?.asInt ?: 0
                     deployEngine.createFromGit(
-                        git, name, command, port, owner = owner, secrets = secretNames
+                        git, name, command, port, owner = owner, secrets = secretNames,
+                        branch = payload.get("branch")?.asString ?: "",
+                        autoDeploy = payload.get("autoDeploy")?.asBoolean ?: false,
+                        gitPollSeconds = payload.get("gitPollSeconds")?.asInt
+                            ?: DeploymentEngine.DEFAULT_GIT_POLL_SECONDS
                     )
                 }
                 supervisor.start(deployment)
@@ -424,6 +428,71 @@ class JobEngine(
                 // and the dormant Supabase sync that used to
                 // reconcile ghost rows no longer runs.
                 JsonObject().apply { addProperty("removed", true) }
+            }
+            "deploy_hook" -> {
+                // The webhook and pipeline hook receiver. The app
+                // serves no inbound HTTP listener of its own, so a
+                // GitHub or GitLab webhook, or an external
+                // pipeline's deploy call, reaches the phone as a
+                // job on this signed plane, forwarded by Phoenix
+                // or the pipeline integration. The job's signature
+                // is the plane's own gate; the payload's hook
+                // token is the second, narrower gate: it is scoped
+                // to this one deployment and the deploy action
+                // only, it lives on the record as a hash alone,
+                // and a wrong, stale or cross-deployment token
+                // does nothing but leave its refusal in the
+                // deployment's log.
+                val id = payload.get("deploymentId")?.asString
+                    ?: return fail("deploymentId missing")
+                val d = store.loadDeployments().firstOrNull { it.id == id }
+                if (d == null || d.deletedAt != null || !AgentOwnership.canAccess(
+                        AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer), d
+                    )
+                ) {
+                    return fail("no such deployment")
+                }
+                if (d.kind != "git") return fail("deployment is not a git deployment")
+                val token = payload.get("token")?.asString
+                if (!com.novainc.agt.deploy.HookTokens.verify(
+                        token, DeploymentEngine.storedHookTokenHash(d)
+                    )
+                ) {
+                    supervisor.noteLog(
+                        id, "deploy hook refused: the presented token does not verify"
+                    )
+                    return fail("hook token refused")
+                }
+                val source = com.novainc.agt.deploy.DeployTriggers.hookSourceName(
+                    d, payload.get("provider")?.asString
+                )
+                val wasRunning = supervisor.displayStatus(d) == "running"
+                deployEngine.redeployGit(d, startAfter = wasRunning)
+                val now = System.currentTimeMillis()
+                val head = payload.get("sha")?.asString
+                val list = store.loadDeployments()
+                val fresh = list.firstOrNull { it.id == id }
+                if (fresh != null) {
+                    store.saveDeployments(list.map {
+                        if (it.id == id) {
+                            com.novainc.agt.deploy.DeployTriggers.recordTrigger(
+                                it, source, now, head
+                            )
+                        } else {
+                            it
+                        }
+                    })
+                }
+                supervisor.noteLog(id, "redeployed by $source")
+                JsonObject().apply {
+                    addProperty("deploymentId", id)
+                    addProperty("trigger", source)
+                    addProperty(
+                        "status",
+                        store.loadDeployments()
+                            .firstOrNull { it.id == id }?.status ?: "starting"
+                    )
+                }
             }
             "firebase_token" -> {
                 val token = payload.get("token")?.asString ?: return fail("token missing")
@@ -567,6 +636,7 @@ class JobEngine(
         return when (kind) {
             "command" -> "exit ${result.get("exit")?.asInt}"
             "deploy" -> "deployed ${result.get("name")?.asString}"
+            "deploy_hook" -> "redeployed by ${result.get("trigger")?.asString ?: "deploy hook"}"
             "restart" -> "restarted"
             "stop" -> "stopped"
             "logs" -> "logs pulled"

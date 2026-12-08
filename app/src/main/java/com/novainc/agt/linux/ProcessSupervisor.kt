@@ -516,6 +516,15 @@ class ProcessSupervisor(
         return SecretRedactor.redact(tail, v.allValues())
     }
 
+    /** Append one system note to a deployment's log: the audit
+     * trail other components leave on the deployment itself
+     * (deploy trigger landings and refusals), in the same
+     * [agt] voice as the supervisor's own notes. The line is
+     * the caller's; nothing secret may ride in it. */
+    fun noteLog(deploymentId: String, line: String) {
+        appendLog(deploymentId, "[agt] $line\n")
+    }
+
     private fun appendLog(deploymentId: String, text: String) {
         try {
             val file = store.logFileFor(deploymentId)
