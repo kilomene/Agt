@@ -270,12 +270,28 @@ class LoadBalancerTest {
         groups = emptyList()
         manager.reconcile()
         assertEquals(emptySet<Int>(), manager.listeningPorts())
-        try {
-            Socket().use { s ->
-                s.connect(InetSocketAddress("127.0.0.1", publicPort), 1000)
+        // The port refuses at the TCP level once the listener is
+        // gone. Poll briefly instead of a single connect: on a
+        // shared runner a just freed ephemeral port can still
+        // answer one stray connect while the close propagates,
+        // and a listener that is genuinely still up answers
+        // every attempt, so polling keeps the assertion honest
+        // instead of flaky. CI run 48148503164 failed here on
+        // one such connect while the same code passed the two
+        // runs before it.
+        val refusedBy = System.currentTimeMillis() + 2000
+        while (true) {
+            try {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress("127.0.0.1", publicPort), 200)
+                }
+            } catch (expected: ConnectException) {
+                break
             }
-            fail("connecting to a deleted group's port should be refused")
-        } catch (expected: ConnectException) {
+            if (System.currentTimeMillis() >= refusedBy) {
+                fail("connecting to a deleted group's port should be refused")
+            }
+            Thread.sleep(100)
         }
     }
 }
