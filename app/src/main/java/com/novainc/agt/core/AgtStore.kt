@@ -127,6 +127,52 @@ data class Deployment(
     val profileSwitchedBy: String? = null
 )
 
+/**
+ * One instance group (deploy platform, item 12): several
+ * deployments registered as instances of one service, fronted by
+ * one local balancer listener on the group's public port (the
+ * port the tunnel routes the group's slug to). The group record
+ * is the membership's home: the group name, its unique slug, the
+ * public port and the ordered instance list all live here, so a
+ * timeline can show the group's whole state from the records.
+ * The balancer itself holds no state worth persisting: it reads
+ * this record (and the supervisor's live process state) fresh
+ * for every connection.
+ */
+data class InstanceGroup(
+    val id: String,
+    val name: String,
+    // The group's unique subdomain slug under novamail.store,
+    // assigned once at creation from the same slug space as
+    // deployments, so a group address and a deployment address
+    // can never collide. Empty on a row written by a build from
+    // before the slug was recorded; every read goes through
+    // InstanceGroups.storedSlug.
+    val slug: String = "",
+    // The local port the group's balancer listens on: the one
+    // public port the tunnel routes the group's slug to. The
+    // instances keep their own ports behind it.
+    val publicPort: Int = 0,
+    // The member deployment ids, in rotation order. Null on
+    // rows written before membership existed; every read goes
+    // through InstanceGroups.storedInstances.
+    val instanceIds: List<String>? = emptyList(),
+    // The agent that owns this group: the verified signer of
+    // the group_create job, or empty for a group created on the
+    // phone itself. The ownership gate for group jobs reads it
+    // through InstanceGroups.storedOwner, with the same Gson
+    // tolerance as Deployment.owner.
+    val owner: String? = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    // The last membership change: when it landed and who made
+    // it (the verified signer of the group job, or a local
+    // source name). Recorded on every change so the timeline
+    // can show it later. Null on rows written before the stamps
+    // existed.
+    val updatedAt: Long? = null,
+    val updatedBy: String? = null
+)
+
 data class ProcessRecord(
     val id: String,
     val deploymentId: String,
@@ -265,6 +311,7 @@ class AgtStore(context: Context) {
 
     private val settingsFile = File(dir, "settings.json")
     private val deploymentsFile = File(dir, "deployments.json")
+    private val groupsFile = File(dir, "groups.json")
     private val processesFile = File(dir, "processes.json")
     private val jobsFile = File(dir, "jobs.json")
 
@@ -335,6 +382,22 @@ class AgtStore(context: Context) {
     @Synchronized
     fun saveDeployments(list: List<Deployment>) {
         deploymentsFile.writeText(gson.toJson(list))
+    }
+
+    @Synchronized
+    fun loadGroups(): MutableList<InstanceGroup> {
+        if (!groupsFile.exists()) return mutableListOf()
+        return try {
+            val type = object : TypeToken<MutableList<InstanceGroup>>() {}.type
+            gson.fromJson(groupsFile.readText(), type) ?: mutableListOf()
+        } catch (e: Exception) {
+            mutableListOf()
+        }
+    }
+
+    @Synchronized
+    fun saveGroups(list: List<InstanceGroup>) {
+        groupsFile.writeText(gson.toJson(list))
     }
 
     @Synchronized

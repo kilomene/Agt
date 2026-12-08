@@ -73,7 +73,69 @@ class AgtRuntime private constructor(private val context: Context) {
     val firebase = FirebaseLeg(store)
     val identity = DeviceIdentity(context.applicationContext, store)
     val addons = com.novainc.agt.addons.AddonStore(context.applicationContext)
-    val jobEngine = JobEngine(store, desk, linux, supervisor, deployEngine, identity, vault, addons)
+
+    /** Instance groups (deploy platform, item 12): the balancer
+     * manager holding one loopback listener per group on its
+     * public port, and the group service the job plane's group
+     * jobs run. The manager's target read is the supervisor's
+     * own process state and nothing else: an instance is a
+     * candidate exactly while its process handle is alive, its
+     * record is live and it carries a port, resolved fresh from
+     * the stored membership for every connection. Refusals and
+     * bind failures are noted into the member deployments' own
+     * logs, the records involved, through the supervisor's note
+     * path. */
+    val groupBalancers = com.novainc.agt.deploy.GroupBalancers(
+        loadGroups = { store.loadGroups() },
+        targetsFor = { groupId -> liveInstancePorts(groupId) },
+        log = { groupId, line -> noteGroupLog(groupId, line) }
+    )
+    val groupService = com.novainc.agt.deploy.InstanceGroupService(
+        loadDeployments = { store.loadDeployments() },
+        loadGroups = { store.loadGroups() },
+        saveGroups = { list -> store.saveGroups(list) },
+        noteLog = { id, line -> supervisor.noteLog(id, line) },
+        onGroupsChanged = { groupBalancers.reconcile() }
+    )
+    val jobEngine = JobEngine(
+        store, desk, linux, supervisor, deployEngine, identity, vault, addons,
+        groupService
+    )
+
+    /** The live candidate ports for one group's balancer, in
+     * membership order: the stored instances whose deployment
+     * is live (not soft-deleted), whose process the supervisor
+     * reports running, and that carry a port. Read fresh on
+     * every connection, so a process death, a restore and a
+     * membership change all take effect on the next connection
+     * with no reconcile in between. */
+    private fun liveInstancePorts(groupId: String): List<Int> {
+        val group = store.loadGroups().firstOrNull { it.id == groupId }
+            ?: return emptyList()
+        val deployments = store.loadDeployments()
+        return com.novainc.agt.deploy.InstanceGroups
+            .storedInstances(group).mapNotNull { id ->
+                val d = deployments.firstOrNull { it.id == id }
+                    ?: return@mapNotNull null
+                if (d.deletedAt != null) return@mapNotNull null
+                if (!supervisor.isRunning(id)) return@mapNotNull null
+                if (d.port <= 0) return@mapNotNull null
+                d.port
+            }
+    }
+
+    /** Note one balancer line (a refusal, a bind failure) into
+     * every current member's deployment log, so the record of
+     * the group's behaviour lives on the records involved. A
+     * group with no members has nowhere to note to and the line
+     * is dropped. */
+    private fun noteGroupLog(groupId: String, line: String) {
+        val group = store.loadGroups().firstOrNull { it.id == groupId }
+            ?: return
+        for (id in com.novainc.agt.deploy.InstanceGroups.storedInstances(group)) {
+            try { supervisor.noteLog(id, line) } catch (e: Exception) { }
+        }
+    }
 
     /** Deploy triggers (deploy platform, items 2, 3, 4 and 7):
      * the git auto deploy watcher over the same store and deploy
@@ -710,6 +772,10 @@ class AgtRuntime private constructor(private val context: Context) {
             // successful sync proves connectivity), and evaluate
             // the active spec's declarative monitors.
             try { deployEngine.purgeExpired() } catch (e: Exception) { }
+            // Balancer convergence on the same cadence: a group
+            // created while its port was taken gets its listener
+            // once the port frees, with no restart.
+            try { groupBalancers.reconcile() } catch (e: Exception) { }
             try {
                 featureExecutor.drainQueue { featureHost.current }
             } catch (e: Exception) { }
@@ -818,6 +884,12 @@ class AgtRuntime private constructor(private val context: Context) {
                 .toSet()
         }
         supervisor.restoreAll()
+        // Instance group balancers (item 12): one listener per
+        // stored group on its public port. Targets are read
+        // live per connection, so starting the listeners after
+        // the restore is ordering enough; a group whose port is
+        // momentarily taken retries on the sync cadence below.
+        try { groupBalancers.reconcile() } catch (e: Exception) { }
         // The tunnel token is baked into the build from the CI secret.
         // No Settings entry exists and none is needed.
         tunnel.start(scope, AgtConfig.TUNNEL_TOKEN)
@@ -973,6 +1045,7 @@ class AgtRuntime private constructor(private val context: Context) {
         syncJob?.cancel()
         triggersJob?.cancel()
         jobEngine.stop()
+        try { groupBalancers.stopAll() } catch (e: Exception) { }
         try { deskSupervisor.stop() } catch (e: Exception) { }
         firebase.stop()
         tunnel.stop()

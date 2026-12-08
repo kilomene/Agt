@@ -8,12 +8,16 @@ import com.novainc.agt.core.AgentQuotas
 import com.novainc.agt.core.AgentWorkspace
 import com.novainc.agt.core.AgtSettings
 import com.novainc.agt.core.AgtStore
+import com.novainc.agt.core.InstanceGroup
 import com.novainc.agt.core.NotifyKind
 import com.novainc.agt.core.JobFeedEntry
 import com.novainc.agt.addons.AddonManifest
 import com.novainc.agt.addons.AddonStore
 import com.novainc.agt.deploy.DeploymentEngine
 import com.novainc.agt.deploy.EnvProfiles
+import com.novainc.agt.deploy.GroupOutcome
+import com.novainc.agt.deploy.InstanceGroupService
+import com.novainc.agt.deploy.InstanceGroups
 import com.novainc.agt.deploy.Templates
 import com.novainc.agt.legs.PocketBaseLeg
 import com.novainc.agt.linux.ProcessSupervisor
@@ -47,7 +51,8 @@ class JobEngine(
     private val deployEngine: DeploymentEngine,
     private val identity: DeviceIdentity,
     private val vault: VaultStore,
-    private val addons: AddonStore
+    private val addons: AddonStore,
+    private val groups: InstanceGroupService
 ) {
     private val gson = Gson()
     private var loop: Job? = null
@@ -207,6 +212,19 @@ class JobEngine(
 
     private fun fail(message: String): JsonObject =
         JsonObject().apply { addProperty("error", message) }
+
+    /** The group job result: the group as recorded (its name,
+     * slug, public port and ordered instance list). A group
+     * record holds no values that could need redaction. */
+    private fun groupResult(group: InstanceGroup): JsonObject =
+        JsonObject().apply {
+            addProperty("group", group.name)
+            addProperty("slug", InstanceGroups.storedSlug(group))
+            addProperty("publicPort", group.publicPort)
+            val arr = com.google.gson.JsonArray()
+            InstanceGroups.storedInstances(group).forEach { arr.add(it) }
+            add("instances", arr)
+        }
 
     /**
      * Pairing, two doors over the one outstanding code. A code the
@@ -490,6 +508,96 @@ class JobEngine(
                     )
                 }
             }
+            "group_create" -> {
+                // Create an instance group (deploy platform, item
+                // 12): several deployments fronted by one local
+                // balancer on the group's public port. The
+                // group's owner is the verified signer, never a
+                // payload field, and every named instance passes
+                // the ownership gate inside the group service: a
+                // missing, soft-deleted or foreign deployment
+                // answers "no such deployment", exactly as the
+                // other deployment jobs answer. The result
+                // carries the group's name, slug, public port and
+                // instance list as recorded.
+                val name = payload.get("group")?.asString
+                    ?: return fail("group missing")
+                val portEl = payload.get("publicPort")
+                val publicPort = if (portEl != null && portEl.isJsonPrimitive &&
+                    portEl.asJsonPrimitive.isNumber
+                ) {
+                    portEl.asInt
+                } else {
+                    0
+                }
+                val ids = mutableListOf<String>()
+                val idsEl = payload.get("instances")
+                if (idsEl != null && idsEl.isJsonArray) {
+                    for (el in idsEl.asJsonArray) {
+                        if (el.isJsonPrimitive && el.asJsonPrimitive.isString) {
+                            ids.add(el.asString)
+                        }
+                    }
+                }
+                when (val outcome = groups.create(
+                    name, publicPort, ids,
+                    AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer)
+                )) {
+                    is GroupOutcome.Refused -> fail(outcome.reason)
+                    is GroupOutcome.Done -> groupResult(outcome.group)
+                }
+            }
+            "group_add_instance" -> {
+                // Add one instance to a group the signer may
+                // access; the instance passes the same gate as
+                // every deployment job (item 12).
+                val name = payload.get("group")?.asString
+                    ?: return fail("group missing")
+                val id = payload.get("deploymentId")?.asString
+                    ?: return fail("deploymentId missing")
+                when (val outcome = groups.addInstance(
+                    name, id,
+                    AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer)
+                )) {
+                    is GroupOutcome.Refused -> fail(outcome.reason)
+                    is GroupOutcome.Done -> groupResult(outcome.group)
+                }
+            }
+            "group_remove_instance" -> {
+                // Remove one instance from a group the signer
+                // may access (item 12). The group record keeps
+                // the removal (membership, time, source) and the
+                // instance's own log keeps the note.
+                val name = payload.get("group")?.asString
+                    ?: return fail("group missing")
+                val id = payload.get("deploymentId")?.asString
+                    ?: return fail("deploymentId missing")
+                when (val outcome = groups.removeInstance(
+                    name, id,
+                    AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer)
+                )) {
+                    is GroupOutcome.Refused -> fail(outcome.reason)
+                    is GroupOutcome.Done -> groupResult(outcome.group)
+                }
+            }
+            "group_delete" -> {
+                // Delete a group the signer may access (item
+                // 12): the record goes, its balancer stops, and
+                // the instances keep running under their own
+                // addresses, untouched.
+                val name = payload.get("group")?.asString
+                    ?: return fail("group missing")
+                when (val outcome = groups.deleteGroup(
+                    name,
+                    AgentTrust.agentIdOf(signer), AgentTrust.storedRole(signer)
+                )) {
+                    is GroupOutcome.Refused -> fail(outcome.reason)
+                    is GroupOutcome.Done -> JsonObject().apply {
+                        addProperty("group", outcome.group.name)
+                        addProperty("deleted", true)
+                    }
+                }
+            }
             "logs" -> {
                 val id = payload.get("deploymentId")?.asString ?: return fail("deploymentId missing")
                 val d = store.loadDeployments().firstOrNull { it.id == id }
@@ -732,6 +840,10 @@ class JobEngine(
             "profile_set" -> "profile ${result.get("profile")?.asString ?: ""} set"
             "profile_switch" -> "profile switched to " +
                 (result.get("profile")?.asString?.ifEmpty { "none" } ?: "none")
+            "group_create" -> "group created: ${result.get("group")?.asString ?: ""}"
+            "group_add_instance" -> "instance added to ${result.get("group")?.asString ?: ""}"
+            "group_remove_instance" -> "instance removed from ${result.get("group")?.asString ?: ""}"
+            "group_delete" -> "group deleted: ${result.get("group")?.asString ?: ""}"
             "logs" -> "logs pulled"
             "remove" -> "removed"
             "firebase_token" -> "token saved"

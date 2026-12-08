@@ -429,6 +429,19 @@ class DeploymentEngine(
         val list = store.loadDeployments()
         list.removeAll { it.id == deploymentId }
         store.saveDeployments(list)
+        // Instance groups (item 12): a hard-deleted deployment
+        // leaves every group it served in, so no group record
+        // carries a dead id forever. (A SOFT delete does not do
+        // this: the balancer's target read already treats a
+        // soft-deleted deployment as absent, and restoring it
+        // restores its membership with it.)
+        val groups = store.loadGroups()
+        if (groups.any { InstanceGroups.isInstance(it, deploymentId) }) {
+            val now = System.currentTimeMillis()
+            store.saveGroups(groups.map {
+                InstanceGroups.withoutInstance(it, deploymentId, now, "deployment removed")
+            })
+        }
         store.deploymentDir(deploymentId).deleteRecursively()
         store.logFileFor(deploymentId).delete()
     }
