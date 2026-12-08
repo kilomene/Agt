@@ -24,6 +24,10 @@ import com.novainc.agt.deploy.MacroRunOutcome
 import com.novainc.agt.deploy.MacroService
 import com.novainc.agt.deploy.Macros
 import com.novainc.agt.deploy.Templates
+import com.novainc.agt.installs.InstallProgress
+import com.novainc.agt.installs.InstallProgressStore
+import com.novainc.agt.installs.UpdateAll
+import com.novainc.agt.installs.UpdateAllService
 import com.novainc.agt.legs.PocketBaseLeg
 import com.novainc.agt.linux.ProcessSupervisor
 import com.novainc.agt.linux.NativeLinux
@@ -63,7 +67,9 @@ class JobEngine(
     private val groups: InstanceGroupService,
     private val runtimes: RuntimeManager,
     private val dashboard: com.novainc.agt.dashboard.DashboardStore,
-    private val macros: MacroService
+    private val macros: MacroService,
+    private val installProgress: InstallProgressStore,
+    private val updates: UpdateAllService
 ) {
     private val gson = Gson()
     private var loop: Job? = null
@@ -1077,6 +1083,36 @@ class JobEngine(
                     addProperty("set", true)
                 }
             }
+            "install_progress" -> {
+                // Installation progress (deploy platform,
+                // item 20): ANY verified agent may read it,
+                // the addon_list discipline (listing is open,
+                // installing is not). The result is the
+                // progress store's retained records in its
+                // read order: live installs first, then the
+                // recent ones, each with its stages and an
+                // honest percent only where a real denominator
+                // exists.
+                InstallProgress.resultJson(installProgress.list())
+            }
+            "update_all" -> {
+                // Update all (deploy platform, item 21): the
+                // main agent's act alone, at the same trust
+                // level as addon_install, because the walk
+                // installs add-on and runtime payloads and
+                // redeploys deployments. The walk decides
+                // every item from on device information only
+                // and reports the full per item list: updated,
+                // already current, not checkable with the
+                // reason, or failed with the reason. One
+                // item's failure never stops the rest, and the
+                // walk itself does not fail the job.
+                if (AgentTrust.storedRole(signer) != AgentKey.ROLE_MAIN) {
+                    return fail("update_all requires the main agent")
+                }
+                val report = updates.runAll(AgentTrust.agentIdOf(signer))
+                UpdateAll.resultJson(report)
+            }
             else -> fail("unknown job kind $kind")
         }
     }
@@ -1118,6 +1154,12 @@ class JobEngine(
                 (result.get("version")?.asString ?: "")
             "runtime_remove" -> "runtime removed: ${result.get("runtime")?.asString ?: ""}"
             "dashboard_password" -> "dashboard password set"
+            "install_progress" -> "install progress listed"
+            "update_all" -> "update all: " +
+                "${result.get("updated")?.asInt ?: 0} updated, " +
+                "${result.get("alreadyCurrent")?.asInt ?: 0} current, " +
+                "${result.get("notCheckable")?.asInt ?: 0} not checkable, " +
+                "${result.get("failed")?.asInt ?: 0} failed"
             else -> kind
         }
     }

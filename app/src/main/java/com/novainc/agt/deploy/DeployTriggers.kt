@@ -37,6 +37,9 @@ object DeployTriggers {
     const val SOURCE_GITHUB_WEBHOOK = "github-webhook"
     const val SOURCE_GITLAB_WEBHOOK = "gitlab-webhook"
     const val SOURCE_DEPLOY_HOOK = "deploy-hook"
+    /** The update all walk (deploy platform, item 21): a
+     * recorded head that moved, redeployed by the walk. */
+    const val SOURCE_UPDATE_ALL = "update-all"
 
     /**
      * The source name for a deploy_hook job: a payload that names

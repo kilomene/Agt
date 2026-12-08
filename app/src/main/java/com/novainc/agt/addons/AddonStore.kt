@@ -3,6 +3,8 @@ package com.novainc.agt.addons
 import android.content.Context
 import android.system.Os
 import android.system.OsConstants
+import com.novainc.agt.installs.InstallProgress
+import com.novainc.agt.installs.InstallProgressSink
 import com.novainc.agt.linux.NativeLinux
 import java.io.File
 import java.net.HttpURLConnection
@@ -36,7 +38,14 @@ import java.util.zip.ZipInputStream
  * holding the phone is the authority). Listing is open: any
  * verified agent's addon_list job reads the registry.
  */
-class AddonStore(context: Context) {
+class AddonStore(
+    context: Context,
+    /** Installation progress (deploy platform, item 20): the
+     * sink this door reports its stages into, or null when no
+     * progress store is wired (the record is observational
+     * only; installs behave identically either way). */
+    private val progress: InstallProgressSink? = null
+) {
 
     private val filesDir: File = context.filesDir
     val addonsDir: File = File(filesDir, "addons")
@@ -86,15 +95,34 @@ class AddonStore(context: Context) {
     ): AddonManifest.Installed {
         addonsDir.mkdirs()
         val tmpZip = File(addonsDir, ".download.zip")
+        // Progress (item 20): the record opens here, before
+        // the download, under the only name the path knows
+        // yet (the package URL); install() re-describes it
+        // with the manifest's id and name once the package is
+        // read. A failure in the download stage is recorded
+        // here; failures inside install() are recorded there,
+        // at their own stage, and this catch's second report
+        // lands on a closed record and is ignored.
+        val pid = progress?.begin(
+            InstallProgress.KIND_ADDON, url, url.substringAfterLast("/"),
+            InstallProgress.ADDON_STAGES, installedBy
+        ) ?: ""
         try {
-            download(url, tmpZip, sha256)
-            return install(tmpZip, installedBy)
+            progress?.stageStart(pid, "download")
+            download(url, tmpZip, sha256, pid)
+            progress?.stageDone(pid, "download")
+            val installed = install(tmpZip, installedBy, pid)
+            progress?.finish(pid)
+            return installed
+        } catch (e: Exception) {
+            progress?.fail(pid, "download", e.message ?: "add-on install failed")
+            throw e
         } finally {
             tmpZip.delete()
         }
     }
 
-    private fun download(url: String, dest: File, sha256: String) {
+    private fun download(url: String, dest: File, sha256: String, pid: String = "") {
         val digest = MessageDigest.getInstance("SHA-256")
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 30_000
@@ -104,6 +132,11 @@ class AddonStore(context: Context) {
         if (conn.responseCode !in 200..299) {
             throw IllegalStateException("download failed: HTTP ${conn.responseCode}")
         }
+        // The byte denominator, when the response names one:
+        // a chunked response names no length (-1), and the
+        // progress record then carries bytes with no percent,
+        // never an invented one (item 20's percent rule).
+        val length = conn.contentLengthLong
         var total = 0L
         conn.inputStream.use { input ->
             dest.outputStream().use { out ->
@@ -114,6 +147,9 @@ class AddonStore(context: Context) {
                     digest.update(buf, 0, n)
                     out.write(buf, 0, n)
                     total += n
+                    if (pid.isNotEmpty()) {
+                        progress?.stageBytes(pid, "download", total, length)
+                    }
                     if (total > MAX_PACKAGE_BYTES) {
                         throw IllegalStateException("add-on package too large")
                     }
@@ -134,8 +170,19 @@ class AddonStore(context: Context) {
      * move the tree into files/addons/<id>/, replacing any older
      * install of the same id, and record it in the registry.
      */
-    fun install(zipFile: File, installedBy: String): AddonManifest.Installed {
-        synchronized(lock) {
+    fun install(
+        zipFile: File, installedBy: String, progressId: String = ""
+    ): AddonManifest.Installed {
+        // Progress (item 20): the stages below are this
+        // path's declared list after the download (unpack,
+        // validate, place). The stage variable tracks where
+        // the install stands so the catch records a failure
+        // at the stage it died in; the failure itself
+        // propagates exactly as it always has.
+        var stage = "unpack"
+        try {
+            return synchronized(lock) {
+            progress?.stageStart(progressId, "unpack")
             stagingDir.deleteRecursively()
             stagingDir.mkdirs()
             val symlinks = mutableListOf<Pair<String, String>>()
@@ -170,6 +217,9 @@ class AddonStore(context: Context) {
                 stagingDir.deleteRecursively()
                 throw IllegalStateException("package did not unpack: ${e.message}")
             }
+            stage = "validate"
+            progress?.stageDone(progressId, "unpack")
+            progress?.stageStart(progressId, "validate")
             val manifestFile = File(stagingDir, "addon.json")
             if (!manifestFile.exists()) {
                 stagingDir.deleteRecursively()
@@ -181,6 +231,14 @@ class AddonStore(context: Context) {
                 stagingDir.deleteRecursively()
                 throw IllegalStateException(parsed.error ?: "addon.json is invalid")
             }
+            // The package has named itself: the progress
+            // record is re-described with the real id and
+            // name, replacing the package URL it opened
+            // under.
+            progress?.describe(progressId, manifest.id, manifest.name)
+            progress?.stageDone(progressId, "validate")
+            stage = "place"
+            progress?.stageStart(progressId, "place")
             for ((linkTarget, linkPath) in symlinks) {
                 val link = File(stagingDir, linkPath)
                 if (!link.canonicalPath.startsWith(stagingDir.canonicalPath)) continue
@@ -207,7 +265,16 @@ class AddonStore(context: Context) {
             )
             writeRegistry(readRegistry().filter { it.manifest.id != manifest.id } + installed)
             linkAddon(manifest)
-            return installed
+            progress?.stageDone(progressId, "place")
+            installed
+            }
+        } catch (e: Exception) {
+            if (progressId.isNotEmpty()) {
+                progress?.fail(
+                    progressId, stage, e.message ?: "add-on install failed"
+                )
+            }
+            throw e
         }
     }
 

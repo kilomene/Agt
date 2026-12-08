@@ -4,6 +4,8 @@ import android.content.Context
 import com.novainc.agt.core.AgentQuotas
 import com.novainc.agt.core.AgtStore
 import com.novainc.agt.core.Deployment
+import com.novainc.agt.installs.InstallProgress
+import com.novainc.agt.installs.InstallProgressSink
 import com.novainc.agt.linux.ProcessSupervisor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -28,7 +30,12 @@ import java.util.concurrent.TimeUnit
 class DeploymentEngine(
     private val context: Context,
     private val store: AgtStore,
-    private val supervisor: ProcessSupervisor
+    private val supervisor: ProcessSupervisor,
+    /** Installation progress (deploy platform, item 20): the
+     * sink the git deploy paths report their stages into, or
+     * null when no progress store is wired. Observational
+     * only: deploys behave identically either way. */
+    private val progress: InstallProgressSink? = null
 ) {
     fun createFromTemplate(
         template: Template, name: String,
@@ -94,7 +101,7 @@ class DeploymentEngine(
      * git create path and the trigger redeploy path, so both
      * fetch under exactly the same discipline.
      */
-    private fun downloadArchive(archiveUrl: String, tmp: File) {
+    private fun downloadArchive(archiveUrl: String, tmp: File, pid: String = "") {
         val client = OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
@@ -103,6 +110,11 @@ class DeploymentEngine(
         val req = Request.Builder().url(archiveUrl).build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("Git download HTTP ${resp.code}")
+            // The byte denominator, when the response names
+            // one (item 20's percent rule): a response with no
+            // content length reports -1, and the progress
+            // record then carries bytes with no percent.
+            val length = resp.body?.contentLength() ?: -1L
             resp.body?.byteStream()?.use { input ->
                 FileOutputStream(tmp).use { out ->
                     val buffer = ByteArray(8192)
@@ -117,6 +129,9 @@ class DeploymentEngine(
                             )
                         }
                         out.write(buffer, 0, n)
+                        if (pid.isNotEmpty()) {
+                            progress?.stageBytes(pid, "download", total, length)
+                        }
                     }
                 }
             } ?: throw IllegalStateException("Empty git download")
@@ -150,11 +165,27 @@ class DeploymentEngine(
                 else parsed.copy(branch = branch.trim())
             val id = UUID.randomUUID().toString()
             val dir = store.deploymentDir(id)
+            // Progress (item 20): the record opens under this
+            // path's declared stages, and the stage variable
+            // tracks where the create stands so a failure is
+            // recorded at its stage. Cleanup and propagation
+            // below are exactly as they always were.
+            val pid = progress?.begin(
+                InstallProgress.KIND_GIT_DEPLOY, id, name,
+                InstallProgress.GIT_CREATE_STAGES, owner
+            ) ?: ""
+            var stage = "download"
             val tmp = File.createTempFile("git-", ".tar.gz", context.cacheDir)
             try {
-                downloadArchive(ref.archiveUrl(), tmp)
+                progress?.stageStart(pid, "download")
+                downloadArchive(ref.archiveUrl(), tmp, pid)
+                progress?.stageDone(pid, "download")
+                stage = "extract"
+                progress?.stageStart(pid, "extract")
                 extractTarball(tmp, dir, AgentQuotas.maxDownloadBytes)
+                progress?.stageDone(pid, "extract")
             } catch (e: Exception) {
+                progress?.fail(pid, stage, e.message ?: "git deploy failed")
                 // Abort and clean up: no partial deployment
                 // directory and no partial download survive a
                 // refused or failed create.
@@ -163,27 +194,37 @@ class DeploymentEngine(
                 throw e
             }
             tmp.delete()
-            val list = store.loadDeployments()
-            val deployment = Deployment(
-                id = id,
-                name = name,
-                kind = "git",
-                source = url,
-                command = command,
-                workdir = "/root/deployments/$id",
-                env = env,
-                port = port,
-                autoRestart = autoRestart,
-                batteryGuard = batteryGuard,
-                slug = uniqueSlug(name, id, list.map { effectiveSlug(it) }.toSet()),
-                owner = owner,
-                secrets = secrets,
-                gitBranch = ref.branch,
-                autoDeploy = autoDeploy,
-                gitPollSeconds = gitPollSeconds.coerceAtLeast(MIN_GIT_POLL_SECONDS)
-            )
-            list.add(deployment)
-            store.saveDeployments(list)
+            stage = "record"
+            progress?.stageStart(pid, "record")
+            val deployment = try {
+                val list = store.loadDeployments()
+                val created = Deployment(
+                    id = id,
+                    name = name,
+                    kind = "git",
+                    source = url,
+                    command = command,
+                    workdir = "/root/deployments/$id",
+                    env = env,
+                    port = port,
+                    autoRestart = autoRestart,
+                    batteryGuard = batteryGuard,
+                    slug = uniqueSlug(name, id, list.map { effectiveSlug(it) }.toSet()),
+                    owner = owner,
+                    secrets = secrets,
+                    gitBranch = ref.branch,
+                    autoDeploy = autoDeploy,
+                    gitPollSeconds = gitPollSeconds.coerceAtLeast(MIN_GIT_POLL_SECONDS)
+                )
+                list.add(created)
+                store.saveDeployments(list)
+                created
+            } catch (e: Exception) {
+                progress?.fail(pid, stage, e.message ?: "git deploy failed")
+                throw e
+            }
+            progress?.stageDone(pid, "record")
+            progress?.finish(pid)
             deployment
         }
 
@@ -221,16 +262,36 @@ class DeploymentEngine(
             val backup = File(parent, "${deployment.id}.old")
             staging.deleteRecursively()
             backup.deleteRecursively()
+            // Progress (item 20): a redeploy is the same
+            // install family as the create, under its own
+            // declared stages (download, extract, swap). The
+            // trigger source is the caller's to record on the
+            // deployment row, as before; the progress record's
+            // source stays empty because this path is not told
+            // which trigger drove it.
+            val pid = progress?.begin(
+                InstallProgress.KIND_GIT_DEPLOY, deployment.id, deployment.name,
+                InstallProgress.GIT_REDEPLOY_STAGES, ""
+            ) ?: ""
+            var stage = "download"
             val tmp = File.createTempFile("git-", ".tar.gz", context.cacheDir)
             try {
-                downloadArchive(ref.archiveUrl(), tmp)
+                progress?.stageStart(pid, "download")
+                downloadArchive(ref.archiveUrl(), tmp, pid)
+                progress?.stageDone(pid, "download")
+                stage = "extract"
+                progress?.stageStart(pid, "extract")
                 extractTarball(tmp, staging, AgentQuotas.maxDownloadBytes)
+                progress?.stageDone(pid, "extract")
             } catch (e: Exception) {
+                progress?.fail(pid, stage, e.message ?: "git redeploy failed")
                 tmp.delete()
                 staging.deleteRecursively()
                 throw e
             }
             tmp.delete()
+            stage = "swap"
+            progress?.stageStart(pid, "swap")
             supervisor.stop(deployment.id)
             try {
                 if (dir.exists() && !dir.renameTo(backup)) {
@@ -259,12 +320,21 @@ class DeploymentEngine(
                         .firstOrNull { it.id == deployment.id }
                         ?.let { supervisor.start(it) }
                 }
+                progress?.fail(pid, stage, e.message ?: "git redeploy failed")
                 throw e
             }
-            backup.deleteRecursively()
-            val fresh = store.loadDeployments()
-                .firstOrNull { it.id == deployment.id } ?: deployment
-            if (startAfter) supervisor.start(fresh)
+            val fresh = try {
+                backup.deleteRecursively()
+                val loaded = store.loadDeployments()
+                    .firstOrNull { it.id == deployment.id } ?: deployment
+                if (startAfter) supervisor.start(loaded)
+                loaded
+            } catch (e: Exception) {
+                progress?.fail(pid, stage, e.message ?: "git redeploy failed")
+                throw e
+            }
+            progress?.stageDone(pid, "swap")
+            progress?.finish(pid)
             fresh
         }
 

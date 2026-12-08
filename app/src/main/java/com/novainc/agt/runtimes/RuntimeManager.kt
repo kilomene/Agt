@@ -1,5 +1,7 @@
 package com.novainc.agt.runtimes
 
+import com.novainc.agt.installs.InstallProgress
+import com.novainc.agt.installs.InstallProgressSink
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -63,7 +65,14 @@ class RuntimeManager(
     private val rootDir: File,
     private val runner: (command: String, extraEnv: Map<String, String>) -> ProbeResult,
     private val fetch: (url: String, dest: File) -> String,
-    private val baseEnv: () -> Map<String, String>
+    private val baseEnv: () -> Map<String, String>,
+    /** Installation progress (deploy platform, item 20): the
+     * sink installs report their stages into, or null when no
+     * progress store is wired. Observational only: an install
+     * behaves identically either way, and the fetch seam
+     * reports no byte counts, so a runtime install's percent
+     * is its step percent alone, never an invented byte one. */
+    private val progress: InstallProgressSink? = null
 ) {
 
     /** One probe's outcome: the process exit code and its
@@ -183,13 +192,25 @@ class RuntimeManager(
         if (url.isBlank()) throw IllegalStateException("runtime payload url missing")
         if (sha256.isBlank()) throw IllegalStateException("runtime payload sha256 missing")
         val probe = RuntimeCatalog.probeFor(name)!!
-        synchronized(lock) {
+        // Progress (item 20): the record opens once the
+        // request itself is valid, under this path's declared
+        // stages. The stage variable tracks where the install
+        // stands so the catch records a failure at its stage;
+        // every failure still propagates exactly as before.
+        val pid = progress?.begin(
+            InstallProgress.KIND_RUNTIME, name, name,
+            InstallProgress.RUNTIME_STAGES, installedBy
+        ) ?: ""
+        var stage = "download"
+        try {
+            synchronized(lock) {
             rootDir.mkdirs()
             stagingDir.mkdirs()
             val scratch = File(stagingDir, "$name.zip")
             val stageTree = File(stagingDir, name)
             val backupTree = File(stagingDir, "$name.old")
             try {
+                progress?.stageStart(pid, "download")
                 // The pin is checked against what actually
                 // landed, before a single entry is unpacked:
                 // a swapped or corrupted download fails here in
@@ -201,11 +222,17 @@ class RuntimeManager(
                         "runtime payload download failed: ${e.message}"
                     )
                 }
+                progress?.stageDone(pid, "download")
+                stage = "verify"
+                progress?.stageStart(pid, "verify")
                 if (!landed.equals(sha256.trim(), ignoreCase = true)) {
                     throw IllegalStateException(
                         "sha256 mismatch: the payload does not match the pin"
                     )
                 }
+                progress?.stageDone(pid, "verify")
+                stage = "unpack"
+                progress?.stageStart(pid, "unpack")
                 stageTree.deleteRecursively()
                 try {
                     unpack(scratch, stageTree)
@@ -220,6 +247,9 @@ class RuntimeManager(
                             "not a $name runtime payload"
                     )
                 }
+                progress?.stageDone(pid, "unpack")
+                stage = "probe"
+                progress?.stageStart(pid, "probe")
                 // The gate the whole install turns on: the
                 // staged tree must answer its version probe
                 // through the native layer before it may call
@@ -229,6 +259,9 @@ class RuntimeManager(
                     ?: throw IllegalStateException(
                         "the $name payload did not answer its version probe"
                     )
+                progress?.stageDone(pid, "probe")
+                stage = "place"
+                progress?.stageStart(pid, "place")
                 // Swap: the old tree steps aside, the staged
                 // tree takes its place, and only a landed swap
                 // earns the registry record. A failed swap puts
@@ -268,12 +301,18 @@ class RuntimeManager(
                     installedBy = installedBy
                 )
                 writeRegistry(readRegistry().filter { it.name != name } + record)
+                progress?.stageDone(pid, "place")
+                progress?.finish(pid)
                 return record
             } finally {
                 scratch.delete()
                 stageTree.deleteRecursively()
                 backupTree.deleteRecursively()
             }
+            }
+        } catch (e: Exception) {
+            progress?.fail(pid, stage, e.message ?: "runtime install failed")
+            throw e
         }
     }
 

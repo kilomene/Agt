@@ -57,7 +57,18 @@ class AgtRuntime private constructor(private val context: Context) {
     val linux = NativeLinux(context.applicationContext, store)
     val vault = com.novainc.agt.vault.VaultStore(context.applicationContext)
     val supervisor = ProcessSupervisor(context.applicationContext, store, linux, vault)
-    val deployEngine = DeploymentEngine(context.applicationContext, store, supervisor)
+    /** Installation progress (deploy platform, item 20): the
+     * store the three install paths (add-ons, runtimes, git
+     * deploys) report their stages into and the
+     * install_progress job reads, in files/agt/install
+     * -progress.json beside the other state. Built before
+     * every install path so each one is wired from birth. */
+    val installProgressStore = com.novainc.agt.installs.InstallProgressStore(
+        File(context.applicationContext.filesDir, "agt/install-progress.json")
+    )
+    val deployEngine = DeploymentEngine(
+        context.applicationContext, store, supervisor, installProgressStore
+    )
     /** The Supabase leg, compiled and dormant from the desk
      * stage on: no active path calls it. It stays in the tree
      * until the desk is proven live on the phone; its removal is
@@ -72,7 +83,9 @@ class AgtRuntime private constructor(private val context: Context) {
     val tunnel = TunnelLeg(context.applicationContext)
     val firebase = FirebaseLeg(store)
     val identity = DeviceIdentity(context.applicationContext, store)
-    val addons = com.novainc.agt.addons.AddonStore(context.applicationContext)
+    val addons = com.novainc.agt.addons.AddonStore(
+        context.applicationContext, installProgressStore
+    )
 
     /** Instance groups (deploy platform, item 12): the balancer
      * manager holding one loopback listener per group on its
@@ -119,7 +132,8 @@ class AgtRuntime private constructor(private val context: Context) {
         fetch = { url, dest ->
             com.novainc.agt.runtimes.RuntimeDownloads.fetch(url, dest)
         },
-        baseEnv = { linux.environment() }
+        baseEnv = { linux.environment() },
+        progress = installProgressStore
     )
     /** The web dashboard (deploy platform, items 15 to 17):
      * its settings store (the password chain's output, the
@@ -194,9 +208,61 @@ class AgtRuntime private constructor(private val context: Context) {
             com.novainc.agt.vault.SecretRedactor.redact(text, vault.allValues())
         }
     )
+    /** Update all (deploy platform, item 21): the walk the
+     * update_all job runs, over the same stores and install
+     * paths everything else uses. Its decisions come from on
+     * device information only: the add-on candidate registry
+     * (files/addons/candidates.json, read fresh on every
+     * walk; no door writes it yet, so until one does every
+     * add-on reports not checkable, honestly), the runtime
+     * records' own sources, and the git deployments'
+     * recorded heads against the same head read the auto
+     * deploy watcher makes. Its redeploys land in
+     * DeploymentEngine.redeployGit with the deployment's
+     * prior run state restored, exactly as a trigger's do.
+     * The head fetcher is its own instance because the
+     * watcher's is declared with the watcher below; the
+     * fetcher is stateless apart from its HTTP client. */
+    private val updateHeadFetcher = com.novainc.agt.deploy.GitHeadFetcher()
+    val updateAll = com.novainc.agt.installs.UpdateAllService(
+        loadAddons = { addons.list() },
+        addonCandidate = { id ->
+            val text = try {
+                val f = File(addons.addonsDir, "candidates.json")
+                if (f.exists()) f.readText() else ""
+            } catch (e: Exception) {
+                ""
+            }
+            com.novainc.agt.installs.AddonCandidates.parse(text)[id]
+        },
+        installAddon = { url, sha, by -> addons.installFromUrl(url, sha, by) },
+        loadRuntimes = { runtimeManager.list() },
+        fetchRuntimePayload = { url ->
+            val tmp = File(
+                context.applicationContext.cacheDir, "update-all-runtime.zip"
+            )
+            try {
+                com.novainc.agt.runtimes.RuntimeDownloads.fetch(url, tmp)
+            } finally {
+                tmp.delete()
+            }
+        },
+        installRuntime = { name, url, sha, by ->
+            runtimeManager.install(name, url, sha, by)
+        },
+        loadDeployments = { store.loadDeployments() },
+        saveDeployments = { list -> store.saveDeployments(list) },
+        fetchHead = { ref -> updateHeadFetcher.head(ref) },
+        redeployGit = { deployment, startAfter ->
+            deployEngine.redeployGit(deployment, startAfter)
+        },
+        wasRunning = { d -> supervisor.displayStatus(d) == "running" },
+        noteLog = { id, line -> supervisor.noteLog(id, line) }
+    )
     val jobEngine = JobEngine(
         store, desk, linux, supervisor, deployEngine, identity, vault, addons,
-        groupService, runtimeManager, dashboardStore, macroService
+        groupService, runtimeManager, dashboardStore, macroService,
+        installProgressStore, updateAll
     )
 
     /** The live candidate ports for one group's balancer, in
