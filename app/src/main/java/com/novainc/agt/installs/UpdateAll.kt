@@ -27,10 +27,14 @@ import com.novainc.agt.runtimes.InstalledRuntime
  *   record's, with the package URL and its sha256 pin. The
  *   update is the existing install path, pin verified as
  *   always. No candidate, or a candidate whose package
- *   fields are incomplete, is not checkable: no door on the
- *   phone today writes candidates, so until one does, every
- *   add-on honestly reports not checkable rather than
- *   pretending a check happened somewhere else.
+ *   fields are incomplete, is not checkable. The one door
+ *   that writes the registry is the addon_candidates_set
+ *   job (the main agent's act alone, validated by
+ *   [AddonCandidates.validate] and written by
+ *   AddonCandidatesStore); until the main agent writes a
+ *   candidate for an add-on, that add-on honestly reports
+ *   not checkable rather than pretending a check happened
+ *   somewhere else.
  * - A runtime updates only when its install record carries
  *   the source it came from: the payload at that recorded
  *   source is fetched and hashed, and only a landed hash
@@ -66,6 +70,18 @@ import com.novainc.agt.runtimes.InstalledRuntime
  * the package lives, and the sha256 pin the install must
  * verify against. */
 data class AddonCandidate(
+    val version: String,
+    val url: String,
+    val sha256: String
+)
+
+/** One candidate entry as the candidate writer carries it:
+ * the registry's id standing beside the candidate itself.
+ * This is the shape the addon_candidates_set job's payload
+ * carries and the shape the writer stores, so validation,
+ * the file and the list job all speak of the same entry. */
+data class AddonCandidateEntry(
+    val id: String,
     val version: String,
     val url: String,
     val sha256: String
@@ -110,6 +126,108 @@ object AddonCandidates {
         } else {
             ""
         }
+    }
+
+    /** The parsed registry as entries, in the file's own
+     * order: the shape the list job answers with and the
+     * shape a test compares a written file against. */
+    fun entries(
+        parsed: Map<String, AddonCandidate>
+    ): List<AddonCandidateEntry> = parsed.map { (id, c) ->
+        AddonCandidateEntry(id, c.version, c.url, c.sha256)
+    }
+
+    /**
+     * Validate a candidate list the writer was handed, in
+     * the job plane's voice: the refusal reason naming the
+     * entry and what is wrong with it, or null when the
+     * list may be written. Every entry needs a non blank
+     * id, a non blank version, a non blank url that parses
+     * as an https URL, and a sha256 of exactly 64 hex
+     * characters; an id may appear only once. An empty list
+     * is valid: it clears the registry. One bad entry
+     * refuses the whole list, so a write is all or nothing
+     * and a refused write changes nothing on disk.
+     */
+    fun validate(entries: List<AddonCandidateEntry>): String? {
+        val seen = HashSet<String>()
+        for ((i, e) in entries.withIndex()) {
+            val who = if (e.id.isBlank()) {
+                "candidate ${i + 1}"
+            } else {
+                "candidate ${e.id}"
+            }
+            if (e.id.isBlank()) return "$who: id is blank"
+            if (e.version.isBlank()) return "$who: version is blank"
+            if (e.url.isBlank()) return "$who: url is blank"
+            if (!isHttpsUrl(e.url)) {
+                return "$who: url is not an https url"
+            }
+            if (!isSha256Pin(e.sha256)) {
+                return "$who: sha256 must be exactly 64 hex characters"
+            }
+            if (!seen.add(e.id)) {
+                return "duplicate candidate id ${e.id}"
+            }
+        }
+        return null
+    }
+
+    /** An https URL: the https scheme and a host, nothing
+     * less. Anything unparseable is not one. */
+    fun isHttpsUrl(text: String): Boolean {
+        val uri = try {
+            java.net.URI(text)
+        } catch (e: Exception) {
+            return false
+        }
+        if (!"https".equals(uri.scheme, ignoreCase = true)) return false
+        return !uri.host.isNullOrBlank()
+    }
+
+    /** A sha256 pin: exactly 64 hex characters, either
+     * case (the install paths compare pins without case). */
+    fun isSha256Pin(text: String): Boolean {
+        if (text.length != 64) return false
+        return text.all {
+            it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F'
+        }
+    }
+
+    /** The registry file's text for a validated list, in
+     * exactly the shape [parse] reads:
+     * {"addons": [{"id", "version", "url", "sha256"}, ...]}.
+     * The writer stores exactly what the signed job sent,
+     * field for field; nothing is fetched and nothing is
+     * invented on the way to disk. */
+    fun toJson(entries: List<AddonCandidateEntry>): String {
+        val root = JsonObject()
+        root.add("addons", entriesJson(entries))
+        return Gson().toJson(root)
+    }
+
+    /** The addon_candidates_list job's result body: the
+     * current candidates as stored, in stored order. */
+    fun resultJson(entries: List<AddonCandidateEntry>): JsonObject {
+        val root = JsonObject()
+        root.add("addons", entriesJson(entries))
+        root.addProperty("count", entries.size)
+        return root
+    }
+
+    private fun entriesJson(
+        entries: List<AddonCandidateEntry>
+    ): JsonArray {
+        val arr = JsonArray()
+        for (e in entries) {
+            val obj = JsonObject()
+            obj.addProperty("id", e.id)
+            obj.addProperty("version", e.version)
+            obj.addProperty("url", e.url)
+            obj.addProperty("sha256", e.sha256)
+            arr.add(obj)
+        }
+        return arr
     }
 }
 

@@ -213,9 +213,9 @@ class AgtRuntime private constructor(private val context: Context) {
      * paths everything else uses. Its decisions come from on
      * device information only: the add-on candidate registry
      * (files/addons/candidates.json, read fresh on every
-     * walk; no door writes it yet, so until one does every
-     * add-on reports not checkable, honestly), the runtime
-     * records' own sources, and the git deployments'
+     * walk through the candidate store below; the one door
+     * that writes it is the addon_candidates_set job), the
+     * runtime records' own sources, and the git deployments'
      * recorded heads against the same head read the auto
      * deploy watcher makes. Its redeploys land in
      * DeploymentEngine.redeployGit with the deployment's
@@ -224,16 +224,26 @@ class AgtRuntime private constructor(private val context: Context) {
      * watcher's is declared with the watcher below; the
      * fetcher is stateless apart from its HTTP client. */
     private val updateHeadFetcher = com.novainc.agt.deploy.GitHeadFetcher()
+    /** The add-on candidate registry's file
+     * (files/addons/candidates.json, beside the add-on
+     * registry itself): the store the addon_candidates_set
+     * job writes through its validation and the
+     * addon_candidates_list job reads, and the same store
+     * the update all walk below reads its candidates from,
+     * fresh on every walk. */
+    val addonCandidatesStore = com.novainc.agt.installs.AddonCandidatesStore(
+        File(addons.addonsDir, "candidates.json")
+    )
     val updateAll = com.novainc.agt.installs.UpdateAllService(
         loadAddons = { addons.list() },
         addonCandidate = { id ->
-            val text = try {
-                val f = File(addons.addonsDir, "candidates.json")
-                if (f.exists()) f.readText() else ""
-            } catch (e: Exception) {
-                ""
-            }
-            com.novainc.agt.installs.AddonCandidates.parse(text)[id]
+            addonCandidatesStore.read()
+                .firstOrNull { it.id == id }
+                ?.let {
+                    com.novainc.agt.installs.AddonCandidate(
+                        it.version, it.url, it.sha256
+                    )
+                }
         },
         installAddon = { url, sha, by -> addons.installFromUrl(url, sha, by) },
         loadRuntimes = { runtimeManager.list() },
@@ -262,7 +272,7 @@ class AgtRuntime private constructor(private val context: Context) {
     val jobEngine = JobEngine(
         store, desk, linux, supervisor, deployEngine, identity, vault, addons,
         groupService, runtimeManager, dashboardStore, macroService,
-        installProgressStore, updateAll
+        installProgressStore, updateAll, addonCandidatesStore
     )
 
     /** The live candidate ports for one group's balancer, in

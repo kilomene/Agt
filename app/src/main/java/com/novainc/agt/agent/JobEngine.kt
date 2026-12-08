@@ -24,6 +24,9 @@ import com.novainc.agt.deploy.MacroRunOutcome
 import com.novainc.agt.deploy.MacroService
 import com.novainc.agt.deploy.Macros
 import com.novainc.agt.deploy.Templates
+import com.novainc.agt.installs.AddonCandidateEntry
+import com.novainc.agt.installs.AddonCandidates
+import com.novainc.agt.installs.AddonCandidatesStore
 import com.novainc.agt.installs.InstallProgress
 import com.novainc.agt.installs.InstallProgressStore
 import com.novainc.agt.installs.UpdateAll
@@ -69,7 +72,8 @@ class JobEngine(
     private val dashboard: com.novainc.agt.dashboard.DashboardStore,
     private val macros: MacroService,
     private val installProgress: InstallProgressStore,
-    private val updates: UpdateAllService
+    private val updates: UpdateAllService,
+    private val candidates: AddonCandidatesStore
 ) {
     private val gson = Gson()
     private var loop: Job? = null
@@ -229,6 +233,19 @@ class JobEngine(
 
     private fun fail(message: String): JsonObject =
         JsonObject().apply { addProperty("error", message) }
+
+    /** One string field of a job payload object, the
+     * candidate parser's tolerance: a missing field or a
+     * field that is not a string reads as empty, and the
+     * validation downstream names the blank for what it is. */
+    private fun payloadText(obj: JsonObject, key: String): String {
+        val el = obj.get(key) ?: return ""
+        return if (el.isJsonPrimitive && el.asJsonPrimitive.isString) {
+            el.asString
+        } else {
+            ""
+        }
+    }
 
     /** The group job result: the group as recorded (its name,
      * slug, public port and ordered instance list). A group
@@ -1113,6 +1130,67 @@ class JobEngine(
                 val report = updates.runAll(AgentTrust.agentIdOf(signer))
                 UpdateAll.resultJson(report)
             }
+            "addon_candidates_set" -> {
+                // Writing the add-on candidate registry is
+                // the main agent's act alone, at the same
+                // trust level as addon_install: the registry
+                // is what the update all walk installs from,
+                // so an admitted agent can never stock it.
+                // The payload carries the full candidate list
+                // and the write is all or nothing: every
+                // entry is validated first (a non blank id,
+                // version and https url, a sha256 of exactly
+                // 64 hex characters, no duplicate id), and
+                // one bad entry refuses the whole write with
+                // the entry and the reason named, changing
+                // nothing on disk. An empty list is valid and
+                // clears the registry. What is stored is
+                // exactly what this signed job sent, validated;
+                // the writer fetches nothing and invents
+                // nothing.
+                if (AgentTrust.storedRole(signer) != AgentKey.ROLE_MAIN) {
+                    return fail("addon_candidates_set requires the main agent")
+                }
+                val arr = payload.get("addons")
+                    ?.takeIf { it.isJsonArray }?.asJsonArray
+                    ?: return fail("addons missing")
+                val entries = ArrayList<AddonCandidateEntry>()
+                for (el in arr) {
+                    if (!el.isJsonObject) {
+                        return fail("candidate entry is not an object")
+                    }
+                    val obj = el.asJsonObject
+                    entries += AddonCandidateEntry(
+                        id = payloadText(obj, "id"),
+                        version = payloadText(obj, "version"),
+                        url = payloadText(obj, "url"),
+                        sha256 = payloadText(obj, "sha256")
+                    )
+                }
+                val problem = AddonCandidates.validate(entries)
+                if (problem != null) return fail(problem)
+                try {
+                    candidates.replace(entries)
+                } catch (e: Exception) {
+                    return fail(
+                        e.message ?: "candidate registry write failed"
+                    )
+                }
+                JsonObject().apply {
+                    addProperty("set", true)
+                    addProperty("count", entries.size)
+                }
+            }
+            "addon_candidates_list" -> {
+                // The candidate registry as stored: ANY
+                // verified agent may read it, the addon_list
+                // discipline (listing is open, writing is
+                // not). The result is the registry itself, in
+                // stored order, so any agent asked what
+                // candidates the phone carries answers with
+                // the same list the update all walk reads.
+                AddonCandidates.resultJson(candidates.read())
+            }
             else -> fail("unknown job kind $kind")
         }
     }
@@ -1155,6 +1233,9 @@ class JobEngine(
             "runtime_remove" -> "runtime removed: ${result.get("runtime")?.asString ?: ""}"
             "dashboard_password" -> "dashboard password set"
             "install_progress" -> "install progress listed"
+            "addon_candidates_set" -> "add-on candidates set: " +
+                "${result.get("count")?.asInt ?: 0}"
+            "addon_candidates_list" -> "add-on candidates listed"
             "update_all" -> "update all: " +
                 "${result.get("updated")?.asInt ?: 0} updated, " +
                 "${result.get("alreadyCurrent")?.asInt ?: 0} current, " +
