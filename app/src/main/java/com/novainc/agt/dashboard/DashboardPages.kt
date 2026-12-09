@@ -120,6 +120,33 @@ object DashboardPages {
     private val ICON_ARROW = icon(
         """<path d="M7 17 17 7"/><path d="M9 7h8v8"/>"""
     )
+    private val ICON_BOX = icon(
+        """<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>"""
+    )
+    private val ICON_SEARCH = icon(
+        """<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/>"""
+    )
+    private val ICON_USERS = icon(
+        """<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M16 5.2a3.5 3.5 0 0 1 0 5.9M18.5 14.9c1.5.9 2.5 2.6 2.5 5.1"/>"""
+    )
+    private val ICON_DOWNLOAD = icon(
+        """<path d="M12 3v11"/><path d="M7 10l5 5 5-5"/><path d="M3 19h18"/>"""
+    )
+    private val ICON_REFRESH = icon(
+        """<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3v4h-4"/>"""
+    )
+    private val ICON_GAUGE = icon(
+        """<path d="M4 15a8 8 0 1 1 16 0"/><path d="M12 15l4.2-4.2"/><path d="M2 20h20"/>"""
+    )
+    private val ICON_SPARK = icon(
+        """<path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4z"/><path d="M19 16.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>"""
+    )
+    private val ICON_PADS = icon(
+        """<circle cx="5" cy="5" r="0.8"/><circle cx="12" cy="5" r="0.8"/><circle cx="19" cy="5" r="0.8"/><circle cx="5" cy="12" r="0.8"/><circle cx="12" cy="12" r="0.8"/><circle cx="19" cy="12" r="0.8"/><circle cx="5" cy="19" r="0.8"/><circle cx="12" cy="19" r="0.8"/><circle cx="19" cy="19" r="0.8"/>"""
+    )
+    private val ICON_SLIDERS = icon(
+        """<path d="M3 7h9M18 7h3M3 17h3M12 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>"""
+    )
 
     private const val CSS = """
 :root{--bg:#0A0A0B;--surface:#141416;--gold:#D9A62E;--gold-soft:#F2C14E;--emerald:#34D399;--amber:#F5B544;--danger:#E5534B;--text:#F5F2EA;--dim:#9A97A3;--border:#26262B;--pre:#0A0A0B}
@@ -215,6 +242,52 @@ input[type=password]{width:100%;padding:12px;border-radius:10px;border:1px solid
 button.primary{width:100%;margin-top:14px;padding:12px;border:none;border-radius:10px;background:var(--gold);color:#0A0A0B;font-size:16px;font-weight:700;cursor:pointer}
 .error{color:var(--danger);font-size:14px;margin-top:12px;text-align:left}
 .empty{color:var(--dim);background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px}
+.notice{background:var(--surface);border:1px solid var(--emerald);color:var(--text);border-radius:12px;padding:12px 14px;margin-bottom:16px;font-size:14.5px}
+.notice.bad{border-color:var(--danger)}
+.inline-form{display:inline-block;margin:2px 2px 2px 0}
+.mini-btn{padding:6px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:13px;font-weight:600;cursor:pointer}
+.mini-btn:hover{color:var(--gold-soft);border-color:var(--gold)}
+.mini-btn.danger:hover{color:var(--danger);border-color:var(--danger)}
+.btn-link{display:inline-flex;align-items:center;gap:8px;padding:11px 18px;border-radius:10px;background:var(--gold);color:#0A0A0B;font-size:15px;font-weight:700;text-decoration:none;margin:0 8px 8px 0}
+.btn-link svg{width:17px;height:17px}
+.btn-link.ghost{background:var(--surface);color:var(--gold-soft);border:1px solid var(--border)}
+.form-card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:18px;margin-bottom:16px}
+.form-card h3{margin-top:0}
+input[type=text],input[type=url],input[type=search]{width:100%;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:16px;margin-bottom:10px}
+.search-form{display:flex;gap:8px;margin-bottom:16px}
+.search-form input{flex:1;margin-bottom:0}
+.search-form button.primary{width:auto;margin-top:0;padding:12px 22px}
+.chart{width:100%;height:90px;display:block}
+.kv{display:flex;justify-content:space-between;gap:14px;padding:9px 0;border-bottom:1px solid var(--border);font-size:14.5px}
+.kv:last-child{border-bottom:none}
+.kv .k{color:var(--dim)}
+.kv .v{font-weight:600;text-align:right;word-break:break-all}
+.stage{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--border);font-size:14px}
+.stage:last-child{border-bottom:none}
+.stage .sname{flex:1}
+.stage .spct{color:var(--dim);font-size:13px}
+.dock-face{text-align:left;padding:12px 0}
+.dock-device{font-size:21px;color:var(--dim);margin-bottom:6px}
+.dock-big{font-size:64px;font-weight:800;line-height:1.05;color:var(--gold-soft)}
+.dock-label{font-size:19px;color:var(--dim);text-transform:uppercase;letter-spacing:.07em;margin-top:26px}
+.dock-list{list-style:none;margin:10px 0 0;padding:0}
+.dock-list li{font-size:30px;font-weight:700;padding:8px 0;border-bottom:1px solid var(--border)}
+.dock-list li .badge{font-size:15px;vertical-align:middle;margin-left:10px}
+[data-theme="oled"]{--bg:#000000;--surface:#0B0B0D;--border:#232326;--text:#F5F2EA;--dim:#9A97A3;--gold:#D9A62E;--gold-soft:#F2C14E;--emerald:#34D399;--amber:#F5B544;--danger:#E5534B;--pre:#060607}
+[data-theme="midnight"]{--bg:#07090F;--surface:#10141F;--border:#232B3D;--text:#EDF0F7;--dim:#98A0B3;--gold:#D9A62E;--gold-soft:#F2C14E;--emerald:#34D399;--amber:#F5B544;--danger:#E5534B;--pre:#0A0D16}
+.layout.topbar{flex-direction:column}
+.layout.topbar .side{width:100%;position:static;height:auto;border-right:none;border-bottom:1px solid var(--border);padding:10px 18px}
+.layout.topbar .brand{padding:2px 6px 8px}
+.layout.topbar nav{display:flex;flex-wrap:wrap;gap:2px;margin-top:2px}
+.layout.topbar nav a{width:auto}
+.layout.topbar .nav-group{width:100%;padding:8px 10px 2px}
+.layout.topbar .side-foot{border-top:none;margin-top:6px;padding:8px 6px 2px;display:flex;gap:14px;align-items:center}
+.layout.topbar main{padding:22px 20px 48px}
+select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:16px;margin-bottom:10px}
+.check-row{display:flex;align-items:center;gap:10px;padding:8px 0;font-size:15px}
+.check-row input{width:19px;height:19px;accent-color:var(--gold)}
+textarea.query{width:100%;min-height:74px;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14.5px;font-family:ui-monospace,Menlo,Consolas,monospace;margin-bottom:10px}
+.pager{display:flex;gap:10px;align-items:center;margin:12px 0}
 @media (max-width:760px){
 .layout{flex-direction:column}
 .side{width:auto;flex:none;position:static;height:auto;border-right:none;border-bottom:1px solid var(--border);padding:12px}
@@ -262,8 +335,11 @@ h1{font-size:21px}
         theme: String,
         active: String,
         authed: Boolean,
-        body: String
+        body: String,
+        headExtra: String = "",
+        layout: String = "sidebar"
     ): String {
+        val layoutClass = if (layout == "topbar") "layout topbar" else "layout"
         val frame = if (authed) {
             fun item(key: String, href: String, iconSvg: String, label: String): String {
                 val cls = if (key == active) " class=\"active\"" else ""
@@ -273,14 +349,26 @@ h1{font-size:21px}
                 item("home", "/", ICON_GRID, "Overview") +
                 """<div class="nav-group">Services and data</div>""" +
                 item("deployments", "/deployments", ICON_LAYERS, "Deployments") +
+                item("addons", "/addons", ICON_BOX, "Add ons") +
+                item("registry", "/registry", ICON_SEARCH, "Registry") +
+                item("agents", "/agents", ICON_USERS, "Agents") +
+                item("installations", "/installations", ICON_DOWNLOAD, "Installations") +
+                item("updates", "/updates", ICON_REFRESH, "Updates") +
                 item("logs", "/logs", ICON_LOGS, "Logs") +
                 item("timeline", "/timeline", ICON_CLOCK, "Timeline") +
+                item("storage", "/storage", ICON_STORAGE, "Storage") +
+                item("databases", "/databases", ICON_BOX, "Databases") +
+                item("domains", "/domains", ICON_SEARCH, "Domains") +
                 """<div class="nav-group">System</div>""" +
+                item("extension", "/extension", ICON_SPARK, "Extension") +
+                item("resources", "/resources", ICON_GAUGE, "Resources") +
+                item("macros", "/macros", ICON_PADS, "MacroPads") +
                 item("terminal", "/terminal", ICON_TERMINAL, "Terminal") +
+                item("settings", "/settings", ICON_SLIDERS, "Settings") +
                 "</nav>"
             val signOut =
                 """<form method="post" action="/signout"><button type="submit" class="side-btn" aria-label="Sign out">$ICON_OUT<span>Sign out</span></button></form>"""
-            """<div class="layout"><aside class="side">
+            """<div class="$layoutClass"><aside class="side">
 <div class="brand">${ICON_LAYERS}<span>AGT</span></div>
 $nav
 <div class="side-foot">${themeSideForm(theme)}$signOut</div>
@@ -300,7 +388,7 @@ $nav
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${Html.esc(title)} · AGT Dashboard</title>
 <style>$CSS</style>
-</head>
+$headExtra</head>
 <body>
 $frame
 </body>
@@ -338,10 +426,18 @@ $frame
     /** The Overview's metric cards, one per reading the
      * metrics actually carry, in the reference order: CPU,
      * temperature, network, battery, memory, storage. */
-    private fun metricCards(metrics: DeviceMetrics): String {
+    private fun metricCards(
+        metrics: DeviceMetrics,
+        widgets: Set<String>? = null
+    ): String {
+        // The Settings widget choice: null shows every card
+        // the readings support; a saved choice shows only
+        // the cards it names (a reading still gates its own
+        // card, exactly as before).
+        fun on(key: String): Boolean = widgets == null || key in widgets
         val cards = StringBuilder()
 
-        metrics.cpuLoadPercent?.let { cpu ->
+        if (on("cpu")) metrics.cpuLoadPercent?.let { cpu ->
             val cap = metrics.cpuCores?.let { caption("$it cores") } ?: ""
             cards.append(
                 metricCard(
@@ -353,7 +449,7 @@ $frame
         }
 
         val tempValue = metrics.cpuTempC ?: metrics.batteryTempC
-        if (tempValue != null) {
+        if (tempValue != null && on("temperature")) {
             val cap = when {
                 metrics.cpuTempC != null && metrics.batteryTempC != null ->
                     caption("Battery ${MetricFormat.temp(metrics.batteryTempC)} °C")
@@ -369,7 +465,7 @@ $frame
             )
         }
 
-        metrics.networkDownBps?.let { down ->
+        if (on("network")) metrics.networkDownBps?.let { down ->
             val (value, unit) = MetricFormat.rateParts(down)
             val cap = metrics.networkUpBps?.let {
                 caption("↑ ${MetricFormat.rate(it)} upload · whole phone")
@@ -383,7 +479,7 @@ $frame
             )
         }
 
-        metrics.batteryPercent?.let { percent ->
+        if (on("battery")) metrics.batteryPercent?.let { percent ->
             val cap = when (metrics.batteryCharging) {
                 true -> caption("Charging")
                 false -> caption("On battery")
@@ -400,7 +496,7 @@ $frame
 
         val memoryUsed = metrics.memoryUsedBytes
         val memoryTotal = metrics.memoryTotalBytes
-        if (memoryUsed != null && memoryTotal != null) {
+        if (memoryUsed != null && memoryTotal != null && on("memory")) {
             MetricFormat.percent(memoryUsed, memoryTotal)?.let { pct ->
                 cards.append(
                     metricCard(
@@ -416,7 +512,7 @@ $frame
 
         val storageUsed = metrics.storageUsedBytes
         val storageTotal = metrics.storageTotalBytes
-        if (storageUsed != null && storageTotal != null) {
+        if (storageUsed != null && storageTotal != null && on("storage")) {
             MetricFormat.percent(storageUsed, storageTotal)?.let { pct ->
                 cards.append(
                     metricCard(
@@ -439,17 +535,17 @@ $frame
     /** The locked notice: what every page answers until a
      * password is set. Plain on purpose, and it carries no
      * data from any store. */
-    fun locked(theme: String): String {
+    fun locked(theme: String, layout: String = "sidebar"): String {
         val body = """<div class="center"><div class="panel">
 <div class="lock">$ICON_LOCK</div>
 <h1>Dashboard locked</h1>
 <p>No password has been set on this phone yet, so the dashboard refuses every page. There is no default password and no open mode.</p>
 <p>The owner sets the password through the signed job plane. Once it is set, this page is replaced by the sign in page.</p>
 </div></div>"""
-        return shell("Locked", theme, "", authed = false, body = body)
+        return shell("Locked", theme, "", authed = false, body = body, layout = layout)
     }
 
-    fun signIn(theme: String, error: String?): String {
+    fun signIn(theme: String, error: String?, layout: String = "sidebar"): String {
         val errorHtml = if (error != null) {
             """<div class="error">${Html.esc(error)}</div>"""
         } else {
@@ -466,14 +562,20 @@ $frame
 $errorHtml
 </form>
 </div></div>"""
-        return shell("Sign in", theme, "", authed = false, body = body)
+        return shell("Sign in", theme, "", authed = false, body = body, layout = layout)
     }
 
     /** The Overview: the device line under the title, the
      * hero status card, the metric cards for the readings
      * the phone actually carries, and the store counts as
      * the services cards. */
-    fun home(status: HostStatus, metrics: DeviceMetrics, theme: String): String {
+    fun home(
+        status: HostStatus,
+        metrics: DeviceMetrics,
+        theme: String,
+        layout: String = "sidebar",
+        widgets: Set<String>? = null
+    ): String {
         fun numCard(label: String, value: Int): String =
             """<div class="card"><div class="label">${Html.esc(label)}</div><div class="num">$value</div></div>"""
 
@@ -494,7 +596,7 @@ $errorHtml
 <p class="hero-sub">${status.deploymentsRunning} of ${status.deploymentsTotal} services running$upPart</p>
 <a class="hero-link" href="/deployments">Manage services $ICON_ARROW</a>
 </section>
-${metricCards(metrics)}
+${metricCards(metrics, widgets)}
 <h2 class="section">Services</h2>
 <div class="cards">
 ${numCard("Deployments running", status.deploymentsRunning)}
@@ -505,12 +607,27 @@ ${numCard("Spec version", status.specVersion.toInt())}
 <div class="card"><div class="label">Device</div><div class="val">${Html.esc(status.deviceId)}</div></div>
 </div>
 <p class="note">Every value on this page is read live from the phone itself: the counts from its own stores, the device figures from its own counters and sensors.</p>"""
-        return shell("Overview", theme, "home", authed = true, body = body)
+        return shell("Overview", theme, "home", authed = true, body = body, layout = layout)
     }
 
-    fun deployments(list: List<DashboardDeployment>, theme: String): String {
+    /** One deployment action button: a plain form posting
+     * the deployment id and the action to the action route.
+     * No JavaScript; the answer is this page again with the
+     * outcome shown. */
+    private fun actionForm(id: String, action: String, label: String): String =
+        """<form method="post" action="/deployments/action" class="inline-form"><input type="hidden" name="id" value="${Html.esc(id)}"><input type="hidden" name="action" value="$action"><button type="submit" class="mini-btn">$label</button></form>"""
+
+    fun deployments(
+        list: List<DashboardDeployment>,
+        theme: String,
+        layout: String = "sidebar",
+        notice: String? = null,
+        noticeOk: Boolean = true,
+        templates: List<TemplateView> = emptyList(),
+        profiles: List<String> = emptyList()
+    ): String {
         val rows = if (list.isEmpty()) {
-            """<tr><td colspan="6">No deployments on this phone yet.</td></tr>"""
+            """<tr><td colspan="7">No deployments on this phone yet.</td></tr>"""
         } else {
             list.joinToString("\n") { d ->
                 val trigger = if (d.lastTriggerAt != null && d.lastTriggerAt > 0) {
@@ -520,19 +637,953 @@ ${numCard("Spec version", status.specVersion.toInt())}
                 }
                 val profile = d.activeProfile.ifEmpty { "none" }
                 val address = if (d.slug.isNotEmpty()) "${d.slug}-agt.novamail.store" else "none"
-                """<tr><td>${Html.esc(d.name)}</td><td><span class="badge ${statusClass(d.status)}">${Html.esc(d.status)}</span></td><td>${if (d.port > 0) d.port.toString() else "none"}</td><td>${Html.esc(address)}</td><td>${Html.esc(profile)}</td><td>${Html.esc(trigger)}</td></tr>"""
+                val actions = actionForm(d.id, "start", "Start") +
+                    actionForm(d.id, "stop", "Stop") +
+                    actionForm(d.id, "restart", "Restart")
+                """<tr><td>${Html.esc(d.name)}</td><td><span class="badge ${statusClass(d.status)}">${Html.esc(d.status)}</span></td><td>${if (d.port > 0) d.port.toString() else "none"}</td><td>${Html.esc(address)}</td><td>${Html.esc(profile)}</td><td>${Html.esc(trigger)}</td><td>$actions</td></tr>"""
             }
+        }
+        val templateOptions = templates.joinToString("\n") { t ->
+            """<option value="${Html.esc(t.id)}">${Html.esc(t.name)}</option>"""
+        }
+        val profileOptions = profiles.joinToString("\n") { p ->
+            """<option value="${Html.esc(p)}">${Html.esc(p)}</option>"""
         }
         val body = """<h1>Deployments</h1>
 <p class="sub">${list.size} on this phone.</p>
-<div class="table-wrap"><table>
-<tr><th>Name</th><th>Status</th><th>Port</th><th>Address</th><th>Profile</th><th>Last trigger</th></tr>
+${noticeHtml(notice, noticeOk)}<div class="table-wrap"><table>
+<tr><th>Name</th><th>Status</th><th>Port</th><th>Address</th><th>Profile</th><th>Last trigger</th><th>Actions</th></tr>
 $rows
-</table></div>"""
-        return shell("Deployments", theme, "deployments", authed = true, body = body)
+</table></div>
+<h2 class="section">New deployment</h2>
+<div class="form-card"><form method="post" action="/deployments/new">
+<label for="dkind">Source</label>
+<select id="dkind" name="kind">
+<option value="git">Git repository</option>
+<option value="template">Template</option>
+</select>
+<label for="dtemplate">Template (for a template source)</label>
+<select id="dtemplate" name="template">
+$templateOptions
+</select>
+<label for="dname">Name</label>
+<input type="text" id="dname" name="name">
+<label for="dgit">Git URL (for a git source)</label>
+<input type="url" id="dgit" name="git">
+<label for="dbranch">Branch (optional)</label>
+<input type="text" id="dbranch" name="branch">
+<label for="dcmd">Start command</label>
+<input type="text" id="dcmd" name="command">
+<label for="dport">Port</label>
+<input type="text" id="dport" name="port" inputmode="numeric">
+<label for="dprofile">Environment profile</label>
+<select id="dprofile" name="profile">
+<option value="">None</option>
+$profileOptions
+</select>
+<button type="submit" class="primary">Create deployment</button></form>
+<p class="note">Created through the deployment engine's own create paths, the same doors the deploy job uses, and started the same way. A profile choice copies that profile's values onto the new deployment through the engine's profile paths; the values themselves never appear on this page.</p></div>"""
+        return shell("Deployments", theme, "deployments", authed = true, body = body, layout = layout)
     }
 
-    fun logs(blocks: List<DeploymentLogBlock>, actionLines: List<String>, theme: String): String {
+    /** A section outcome banner: green for a landed action,
+     * red for a refusal, always escaped. */
+    private fun noticeHtml(notice: String?, ok: Boolean = true): String =
+        notice?.let {
+            val cls = if (ok) "notice" else "notice bad"
+            """<div class="$cls">${Html.esc(it)}</div>""" + "\n"
+        } ?: ""
+
+    // ---- Add ons ----
+
+    /** The Add ons page: installed add ons with their
+     * candidate state and a remove button each, the
+     * candidate registry, an install form (URL plus sha256
+     * pin, the AddonStore install path's own inputs), and
+     * the installed runtimes list. */
+    fun addons(
+        addons: List<LibraryAddon>,
+        candidates: List<CandidateView>,
+        runtimes: List<LibraryRuntime>,
+        theme: String,
+        layout: String = "sidebar",
+        notice: String? = null,
+        noticeOk: Boolean = true
+    ): String {
+        val sb = StringBuilder()
+        sb.append("<h1>Add ons</h1>\n")
+        sb.append("""<p class="sub">Installed add on packages, the update candidates registered for them, and the provisioned runtimes.</p>""")
+        sb.append("\n").append(noticeHtml(notice, noticeOk))
+        if (addons.isEmpty()) {
+            sb.append("""<div class="empty">No add ons installed on this phone.</div>""")
+        } else {
+            sb.append("""<div class="table-wrap"><table>""")
+            sb.append("\n<tr><th>Name</th><th>Version</th><th>Update</th><th>Installed by</th><th>Actions</th></tr>\n")
+            for (a in addons) {
+                val update = when {
+                    a.candidateVersion == null -> "no candidate"
+                    else -> "candidate ${a.candidateVersion}"
+                }
+                sb.append("<tr><td>").append(Html.esc(a.name))
+                    .append("</td><td>").append(Html.esc(a.version))
+                    .append("</td><td>").append(Html.esc(update))
+                    .append("</td><td>").append(Html.esc(a.installedBy))
+                    .append("</td><td>")
+                    .append(
+                        """<form method="post" action="/addons/remove" class="inline-form"><input type="hidden" name="id" value="${Html.esc(a.id)}"><button type="submit" class="mini-btn danger">Remove</button></form>"""
+                    )
+                    .append("</td></tr>\n")
+            }
+            sb.append("</table></div>")
+        }
+        sb.append("\n<h2 class=\"section\">Install an add on</h2>\n")
+        sb.append(
+            """<div class="form-card"><form method="post" action="/addons/install">""" +
+                """<label for="aurl">Package URL</label>""" +
+                """<input type="url" id="aurl" name="url" required>""" +
+                """<label for="apin">SHA-256 pin</label>""" +
+                """<input type="text" id="apin" name="sha256" required>""" +
+                """<button type="submit" class="primary">Install</button></form>""" +
+                """<p class="note">The package is fetched, its sha256 is checked against the pin while it lands, and only then is it placed, exactly as the add on install job does.</p></div>"""
+        )
+        sb.append("\n<h2 class=\"section\">Update candidates</h2>\n")
+        if (candidates.isEmpty()) {
+            sb.append("""<div class="empty">No update candidates are registered on this phone.</div>""")
+        } else {
+            sb.append("""<div class="table-wrap"><table>""")
+            sb.append("\n<tr><th>Add on</th><th>Candidate version</th></tr>\n")
+            for (c in candidates) {
+                sb.append("<tr><td>").append(Html.esc(c.id))
+                    .append("</td><td>").append(Html.esc(c.version))
+                    .append("</td></tr>\n")
+            }
+            sb.append("</table></div>")
+        }
+        sb.append("\n<h2 class=\"section\">Runtimes</h2>\n")
+        if (runtimes.isEmpty()) {
+            sb.append("""<div class="empty">No runtimes provisioned on this phone.</div>""")
+        } else {
+            sb.append("""<div class="table-wrap"><table>""")
+            sb.append("\n<tr><th>Runtime</th><th>Version</th><th>Installed by</th></tr>\n")
+            for (r in runtimes) {
+                sb.append("<tr><td>").append(Html.esc(r.name))
+                    .append("</td><td>").append(Html.esc(r.version))
+                    .append("</td><td>").append(Html.esc(r.installedBy))
+                    .append("</td></tr>\n")
+            }
+            sb.append("</table></div>")
+        }
+        return shell("Add ons", theme, "addons", authed = true, body = sb.toString(), layout = layout)
+    }
+
+    // ---- Registry ----
+
+    /** The Registry: deployments and add ons together as
+     * registered services, with a plain search form the
+     * server answers filtered. No JavaScript. */
+    fun registry(entries: List<RegistryEntry>, query: String, theme: String, layout: String = "sidebar"): String {
+        val rows = if (entries.isEmpty()) {
+            """<tr><td colspan="4">No registered services match.</td></tr>"""
+        } else {
+            entries.joinToString("\n") { e ->
+                """<tr><td>${Html.esc(e.name)}</td><td>${Html.esc(e.kind)}</td><td><span class="badge ${statusClass(e.status)}">${Html.esc(e.status)}</span></td><td>${Html.esc(e.detail)}</td></tr>"""
+            }
+        }
+        val body = """<h1>Registry</h1>
+<p class="sub">Every registered service on this phone: deployments and add ons together.</p>
+<form method="get" action="/registry" class="search-form"><input type="search" name="q" value="${Html.esc(query)}" placeholder="Search services" aria-label="Search services"><button type="submit" class="primary">Search</button></form>
+<div class="table-wrap"><table>
+<tr><th>Name</th><th>Kind</th><th>Status</th><th>Detail</th></tr>
+$rows
+</table></div>"""
+        return shell("Registry", theme, "registry", authed = true, body = body, layout = layout)
+    }
+
+    // ---- Agents ----
+
+    fun agents(agents: List<AgentSummary>, theme: String, layout: String = "sidebar"): String {
+        val rows = if (agents.isEmpty()) {
+            """<tr><td colspan="6">No agents admitted to this phone.</td></tr>"""
+        } else {
+            agents.joinToString("\n") { a ->
+                val admitted = if (a.addedAt > 0) formatTime(a.addedAt) else "unknown"
+                val activity = a.lastActivityAt?.let { formatTime(it) } ?: "never"
+                """<tr><td><a href="/agents/${Html.esc(a.agentId)}">${Html.esc(a.agentId)}</a></td><td>${Html.esc(a.role)}</td><td>${Html.esc(admitted)}</td><td>${Html.esc(activity)}</td><td>${a.deploymentsOwned}</td><td>${a.jobsRun}</td></tr>"""
+            }
+        }
+        val body = """<h1>Agents</h1>
+<p class="sub">Every agent admitted to this phone, from the agent store itself.</p>
+<div class="table-wrap"><table>
+<tr><th>Agent</th><th>Role</th><th>Admitted</th><th>Last activity</th><th>Deployments</th><th>Jobs</th></tr>
+$rows
+</table></div>"""
+        return shell("Agents", theme, "agents", authed = true, body = body, layout = layout)
+    }
+
+    /** One agent's page: its summary, its own deployments,
+     * its recent jobs, and its links area. The links are
+     * buttons only when the capability registry resolved
+     * them live for this agent; the values are sensitive
+     * and exist only in this render. */
+    fun agentDetail(detail: AgentDetail, theme: String, layout: String = "sidebar"): String {
+        val s = detail.summary
+        val sb = StringBuilder()
+        sb.append("<h1>").append(Html.esc(s.agentId)).append("</h1>\n")
+        sb.append("""<p class="sub">Admitted agent, role """)
+            .append(Html.esc(s.role)).append(".</p>\n")
+        sb.append("""<div class="cards">""")
+        sb.append(
+            """<div class="card"><div class="label">Admitted</div><div class="val">""" +
+                Html.esc(if (s.addedAt > 0) formatTime(s.addedAt) else "unknown") +
+                "</div></div>"
+        )
+        sb.append(
+            """<div class="card"><div class="label">Last activity</div><div class="val">""" +
+                Html.esc(s.lastActivityAt?.let { formatTime(it) } ?: "never") +
+                "</div></div>"
+        )
+        sb.append(
+            """<div class="card"><div class="label">Deployments owned</div><div class="num">""" +
+                s.deploymentsOwned + "</div></div>"
+        )
+        sb.append(
+            """<div class="card"><div class="label">Jobs run</div><div class="num">""" +
+                s.jobsRun + "</div></div>"
+        )
+        sb.append("</div>\n")
+
+        sb.append("""<h2 class="section">Links</h2>""").append("\n")
+        if (detail.desktopLink == null && detail.watchLink == null) {
+            sb.append(
+                """<div class="empty">No live desktop or watch session for this agent right now. The links appear here when a session is live.</div>"""
+            )
+        } else {
+            detail.desktopLink?.let {
+                sb.append(
+                    """<a class="btn-link" href="${Html.esc(it)}">Open desktop</a>"""
+                )
+            }
+            detail.watchLink?.let {
+                sb.append(
+                    """<a class="btn-link" href="${Html.esc(it)}">Open watch</a>"""
+                )
+            }
+            sb.append(
+                """<p class="note">These links are shown only on this page, to the signed in owner, and are never stored or logged.</p>"""
+            )
+        }
+
+        sb.append("""<h2 class="section">Deployments</h2>""").append("\n")
+        if (detail.deployments.isEmpty()) {
+            sb.append("""<div class="empty">This agent owns no deployments.</div>""")
+        } else {
+            sb.append("""<div class="table-wrap"><table>""")
+            sb.append("\n<tr><th>Name</th><th>Status</th><th>Port</th></tr>\n")
+            for (d in detail.deployments) {
+                sb.append("<tr><td>").append(Html.esc(d.name))
+                    .append("</td><td><span class=\"badge ")
+                    .append(statusClass(d.status)).append("\">")
+                    .append(Html.esc(d.status))
+                    .append("</span></td><td>")
+                    .append(if (d.port > 0) d.port.toString() else "none")
+                    .append("</td></tr>\n")
+            }
+            sb.append("</table></div>")
+        }
+
+        sb.append("""<h2 class="section">Recent jobs</h2>""").append("\n")
+        if (detail.recentJobs.isEmpty()) {
+            sb.append("""<div class="empty">No jobs from this agent yet.</div>""")
+        } else {
+            sb.append("""<ul class="timeline">""").append("\n")
+            for (j in detail.recentJobs) {
+                sb.append("<li><div class=\"when\">")
+                    .append(Html.esc(formatTime(j.at)))
+                    .append("</div><div class=\"what\">")
+                    .append(Html.esc(j.kind)).append(" · ")
+                    .append(Html.esc(j.status))
+                    .append("</div><div class=\"detail\">")
+                    .append(Html.esc(j.summary))
+                    .append("</div></li>\n")
+            }
+            sb.append("</ul>")
+        }
+        return shell(
+            "Agent ${s.agentId}", theme, "agents", authed = true,
+            body = sb.toString(), layout = layout
+        )
+    }
+
+    // ---- Installations ----
+
+    fun installations(records: List<InstallRecordView>, theme: String, layout: String = "sidebar"): String {
+        val sb = StringBuilder()
+        sb.append("<h1>Installations</h1>\n")
+        sb.append("""<p class="sub">Install progress records, running and newest first, exactly as the install paths reported them.</p>""")
+        sb.append("\n")
+        if (records.isEmpty()) {
+            sb.append("""<div class="empty">No installs have been recorded on this phone.</div>""")
+        } else {
+            for (r in records) {
+                sb.append("""<div class="form-card">""")
+                sb.append("<h3>").append(Html.esc(r.label)).append("</h3>\n")
+                sb.append("""<div class="kv"><span class="k">Kind</span><span class="v">""")
+                    .append(Html.esc(r.kind)).append("</span></div>\n")
+                sb.append("""<div class="kv"><span class="k">Status</span><span class="v">""")
+                    .append(Html.esc(r.status)).append("</span></div>\n")
+                if (r.percent != null) {
+                    sb.append(bar(r.percent.toDouble(), ""))
+                    sb.append(caption("${r.percent}%"))
+                }
+                for (stage in r.stages) {
+                    sb.append("""<div class="stage"><span class="sname">""")
+                        .append(Html.esc(stage.name))
+                        .append("""</span><span class="badge """)
+                        .append(statusClass(stage.status)).append("\">")
+                        .append(Html.esc(stage.status)).append("</span>")
+                    if (stage.percent != null) {
+                        sb.append("""<span class="spct">""")
+                            .append(stage.percent).append("%</span>")
+                    }
+                    sb.append("</div>\n")
+                }
+                if (r.failure != null) {
+                    sb.append("""<div class="error">""")
+                        .append(Html.esc(r.failure)).append("</div>\n")
+                }
+                sb.append("</div>\n")
+            }
+        }
+        return shell(
+            "Installations", theme, "installations", authed = true,
+            body = sb.toString(), layout = layout
+        )
+    }
+
+    // ---- Updates ----
+
+    fun updates(
+        run: UpdateRunView?,
+        running: Boolean,
+        theme: String,
+        layout: String = "sidebar",
+        notice: String? = null
+    ): String {
+        val sb = StringBuilder()
+        sb.append("<h1>Updates</h1>\n")
+        sb.append("""<p class="sub">Run the update all walk: add ons against their candidates, runtimes against their recorded sources, git deployments against their upstream heads.</p>""")
+        sb.append("\n").append(noticeHtml(notice))
+        if (running) {
+            sb.append("""<div class="notice">An update all run is in progress. Its results land here when it finishes.</div>""")
+            sb.append("\n")
+        } else {
+            sb.append(
+                """<form method="post" action="/updates/run"><button type="submit" class="primary" style="width:auto;padding:12px 26px">Run update all</button></form>"""
+            )
+            sb.append("\n")
+        }
+        sb.append("""<h2 class="section">Most recent run</h2>""").append("\n")
+        if (run == null) {
+            sb.append("""<div class="empty">No update all run has completed through the dashboard yet.</div>""")
+        } else {
+            sb.append("""<p class="sub">Started """)
+                .append(Html.esc(formatTime(run.startedAt)))
+                .append(", finished ")
+                .append(Html.esc(formatTime(run.finishedAt)))
+                .append(".</p>\n")
+            if (run.items.isEmpty()) {
+                sb.append("""<div class="empty">The run walked nothing: nothing on this phone is updateable.</div>""")
+            } else {
+                sb.append("""<div class="table-wrap"><table>""")
+                sb.append("\n<tr><th>Item</th><th>Kind</th><th>Outcome</th><th>Reason</th></tr>\n")
+                for (item in run.items) {
+                    val reason = listOf(item.reason, item.detail)
+                        .filter { it.isNotEmpty() }.joinToString(" · ")
+                    sb.append("<tr><td>").append(Html.esc(item.name))
+                        .append("</td><td>").append(Html.esc(item.type))
+                        .append("</td><td><span class=\"badge ")
+                        .append(statusClass(item.outcome)).append("\">")
+                        .append(Html.esc(item.outcome)).append("</span></td><td>")
+                        .append(Html.esc(reason.ifEmpty { "none" }))
+                        .append("</td></tr>\n")
+                }
+                sb.append("</table></div>")
+            }
+        }
+        return shell("Updates", theme, "updates", authed = true, body = sb.toString(), layout = layout)
+    }
+
+    // ---- MacroPads ----
+
+    fun macros(
+        macros: List<MacroView>,
+        theme: String,
+        layout: String = "sidebar",
+        lastRun: MacroRunView? = null
+    ): String {
+        val sb = StringBuilder()
+        sb.append("<h1>MacroPads</h1>\n")
+        sb.append("""<p class="sub">The macros defined on this phone. Defining and deleting stay on the signed job plane; here they run.</p>""")
+        sb.append("\n")
+        if (lastRun != null) {
+            sb.append(noticeHtml(lastRun.message, lastRun.ran))
+            if (lastRun.ran) {
+                sb.append("""<p class="sub">Exit code """)
+                    .append(lastRun.exitCode).append(".</p>\n")
+                if (lastRun.tail.isNotEmpty()) {
+                    sb.append("<pre>").append(Html.esc(lastRun.tail)).append("</pre>\n")
+                }
+            }
+        }
+        if (macros.isEmpty()) {
+            sb.append("""<div class="empty">No macros defined on this phone.</div>""")
+        } else {
+            sb.append("""<div class="table-wrap"><table>""")
+            sb.append("\n<tr><th>Macro</th><th>Icon</th><th>Actions</th></tr>\n")
+            for (m in macros) {
+                sb.append("<tr><td>").append(Html.esc(m.name))
+                    .append("</td><td>").append(Html.esc(m.icon))
+                    .append("</td><td>")
+                    .append(
+                        """<form method="post" action="/macros/run" class="inline-form"><input type="hidden" name="name" value="${Html.esc(m.name)}"><button type="submit" class="mini-btn">Run</button></form>"""
+                    )
+                    .append("</td></tr>\n")
+            }
+            sb.append("</table></div>")
+        }
+        return shell("MacroPads", theme, "macros", authed = true, body = sb.toString(), layout = layout)
+    }
+
+    // ---- Resources ----
+
+    /** A big line chart for one series, or the honest
+     * empty note when the sampler has under two points. */
+    private fun chart(values: List<Double>, stroke: String): String {
+        val points = MetricFormat.sparklinePoints(values, 300, 80)
+        if (points.isEmpty()) {
+            return """<div class="empty">No samples yet. The series builds as dashboard pages are viewed.</div>"""
+        }
+        return """<svg class="chart" viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true"><polyline points="$points" fill="none" stroke="$stroke" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
+    }
+
+    fun resources(metrics: DeviceMetrics, theme: String, layout: String = "sidebar"): String {
+        val sb = StringBuilder()
+        sb.append("<h1>Resources</h1>\n")
+        sb.append("""<p class="sub">This phone's load, sampled as its dashboard pages are viewed.</p>""")
+        sb.append("\n")
+        sb.append("""<div class="form-card"><h3>CPU load</h3>""")
+        sb.append(
+            """<div class="metric-value">""" +
+                Html.esc(
+                    metrics.cpuLoadPercent?.let { MetricFormat.oneDecimal(it) }
+                        ?: "none yet"
+                ) +
+                """<span class="unit">%</span></div>"""
+        )
+        sb.append(chart(metrics.cpuSeries, "var(--gold)"))
+        sb.append("</div>\n")
+        sb.append("""<div class="form-card"><h3>Network download</h3>""")
+        sb.append(
+            """<div class="metric-value">""" +
+                Html.esc(
+                    metrics.networkDownBps?.let { MetricFormat.rate(it) }
+                        ?: "none yet"
+                ) + "</div>"
+        )
+        sb.append(chart(metrics.networkDownSeries, "var(--emerald)"))
+        sb.append("</div>\n")
+        sb.append("""<div class="form-card"><h3>Network upload</h3>""")
+        sb.append(
+            """<div class="metric-value">""" +
+                Html.esc(
+                    metrics.networkUpBps?.let { MetricFormat.rate(it) }
+                        ?: "none yet"
+                ) + "</div>"
+        )
+        sb.append(chart(metrics.networkUpSeries, "var(--amber)"))
+        sb.append("</div>\n")
+        sb.append("""<div class="form-card"><h3>Memory in use</h3>""")
+        val memoryUsed = metrics.memoryUsedBytes
+        val memoryTotal = metrics.memoryTotalBytes
+        val memoryPct = if (memoryUsed != null && memoryTotal != null) {
+            MetricFormat.percent(memoryUsed, memoryTotal)
+        } else {
+            null
+        }
+        sb.append(
+            """<div class="metric-value">""" +
+                Html.esc(
+                    memoryPct?.let { MetricFormat.oneDecimal(it) } ?: "none yet"
+                ) +
+                """<span class="unit">%</span></div>"""
+        )
+        sb.append(chart(metrics.memorySeries, "var(--gold-soft)"))
+        sb.append("</div>")
+        return shell("Resources", theme, "resources", authed = true, body = sb.toString(), layout = layout)
+    }
+
+    // ---- Storage ----
+
+    fun storage(roots: List<StorageRoot>, theme: String, layout: String = "sidebar"): String {
+        val sb = StringBuilder()
+        sb.append("<h1>Storage</h1>\n")
+        sb.append("""<p class="sub">Read only. The shared downloads folder and the deployment and agent roots, the same roots the spec storage explorer covers.</p>""")
+        sb.append("\n")
+        if (roots.isEmpty()) {
+            sb.append("""<div class="empty">No storage roots are available.</div>""")
+        } else {
+            for (root in roots) {
+                sb.append(
+                    """<a class="btn-link ghost" href="/storage/""" +
+                        Html.esc(root.key) + "\">" +
+                        Html.esc(root.label) + "</a>"
+                )
+            }
+        }
+        return shell("Storage", theme, "storage", authed = true, body = sb.toString(), layout = layout)
+    }
+
+    fun storageRoot(root: StorageRoot, entries: List<StorageEntry>, theme: String, layout: String = "sidebar"): String {
+        val sb = StringBuilder()
+        sb.append("<h1>").append(Html.esc(root.label)).append("</h1>\n")
+        sb.append("""<p class="sub"><a href="/storage">All roots</a></p>""")
+        sb.append("\n")
+        if (entries.isEmpty()) {
+            sb.append("""<div class="empty">This root is empty.</div>""")
+        } else {
+            sb.append("""<div class="table-wrap"><table>""")
+            sb.append("\n<tr><th>Path</th><th>Kind</th><th>Size</th><th>Modified</th></tr>\n")
+            for (e in entries) {
+                sb.append("<tr><td>").append(Html.esc(e.path))
+                    .append("</td><td>").append(if (e.isDir) "folder" else "file")
+                    .append("</td><td>")
+                    .append(if (e.isDir) "none" else MetricFormat.size(e.sizeBytes))
+                    .append("</td><td>").append(Html.esc(formatTime(e.modifiedMs)))
+                    .append("</td></tr>\n")
+            }
+            sb.append("</table></div>")
+        }
+        return shell("Storage", theme, "storage", authed = true, body = sb.toString(), layout = layout)
+    }
+
+    // ---- Extension and Dock ----
+
+    /** The Extension home on the web: the same server
+     * experience the app's Extension screen carries, the
+     * status summary, the services list, the status
+     * widgets, and doors into the other sections. */
+    fun extension(
+        status: HostStatus,
+        metrics: DeviceMetrics,
+        deployments: List<DashboardDeployment>,
+        theme: String,
+        layout: String = "sidebar"
+    ): String {
+        fun numCard(label: String, value: Int): String =
+            """<div class="card"><div class="label">${Html.esc(label)}</div><div class="num">$value</div></div>"""
+        val sb = StringBuilder()
+        sb.append("<h1>Extension</h1>\n")
+        val lineParts = mutableListOf<String>()
+        lineParts += Html.esc(metrics.model ?: status.deviceId)
+        metrics.uptimeMs?.let { lineParts += "up " + MetricFormat.uptimeShort(it) }
+        sb.append("""<p class="sub">${lineParts.joinToString(" · ")}</p>""")
+        sb.append("\n")
+        sb.append("""<section class="hero">""")
+        sb.append("""<div class="hero-top"><span class="dot"></span><span class="hero-title">Your server is online</span></div>""")
+        sb.append(
+            """<p class="hero-sub">${status.deploymentsRunning} of ${status.deploymentsTotal} services running</p>"""
+        )
+        sb.append("""<a class="hero-link" href="/deployments">Manage services $ICON_ARROW</a>""")
+        sb.append("</section>\n")
+        sb.append("""<h2 class="section">Status</h2>""").append("\n")
+        sb.append("""<div class="cards">""")
+        sb.append(numCard("Deployments running", status.deploymentsRunning))
+        sb.append(numCard("Deployments total", status.deploymentsTotal))
+        sb.append(numCard("Jobs recorded", status.jobsTotal))
+        sb.append(numCard("Add ons installed", status.addonsTotal))
+        sb.append(numCard("Spec version", status.specVersion.toInt()))
+        sb.append(
+            """<div class="card"><div class="label">Device</div><div class="val">""" +
+                Html.esc(status.deviceId) + "</div></div>"
+        )
+        sb.append("</div>\n")
+        sb.append("""<h2 class="section">Services</h2>""").append("\n")
+        if (deployments.isEmpty()) {
+            sb.append("""<div class="empty">No deployments on this phone yet.</div>""")
+        } else {
+            sb.append("""<div class="table-wrap"><table>""")
+            sb.append("\n<tr><th>Name</th><th>Status</th><th>Port</th></tr>\n")
+            for (d in deployments) {
+                sb.append("<tr><td>").append(Html.esc(d.name))
+                    .append("</td><td><span class=\"badge ")
+                    .append(statusClass(d.status)).append("\">")
+                    .append(Html.esc(d.status)).append("</span></td><td>")
+                    .append(if (d.port > 0) d.port.toString() else "none")
+                    .append("</td></tr>\n")
+            }
+            sb.append("</table></div>")
+        }
+        sb.append("""<h2 class="section">Go to</h2>""").append("\n")
+        for ((href, label) in listOf(
+            "/logs" to "Logs", "/timeline" to "Timeline",
+            "/storage" to "Storage", "/resources" to "Resources",
+            "/addons" to "Add ons", "/registry" to "Registry",
+            "/dock" to "Dock"
+        )) {
+            sb.append("""<a class="btn-link ghost" href="$href">$label</a>""")
+        }
+        return shell("Extension", theme, "extension", authed = true, body = sb.toString(), layout = layout)
+    }
+
+    /** The Dock face: big type, glanceable, meant to stay
+     * open on a screen. It reloads itself on a plain meta
+     * refresh, the one reload mechanism a no JavaScript
+     * dashboard has. */
+    fun dock(
+        status: HostStatus,
+        metrics: DeviceMetrics,
+        deployments: List<DashboardDeployment>,
+        theme: String,
+        layout: String = "sidebar"
+    ): String {
+        val running = deployments.filter { it.status == "running" }
+        val items = if (running.isEmpty()) {
+            """<li>No services running</li>"""
+        } else {
+            running.joinToString("\n") { d ->
+                """<li>${Html.esc(d.name)}<span class="badge ok">running</span></li>"""
+            }
+        }
+        val body = """<div class="dock-face">
+<div class="dock-device">${Html.esc(metrics.model ?: status.deviceId)}</div>
+<div class="dock-label">Services running</div>
+<div class="dock-big">${status.deploymentsRunning} of ${status.deploymentsTotal}</div>
+<div class="dock-label">Spec version</div>
+<div class="dock-big">${status.specVersion}</div>
+<div class="dock-label">Running deployments</div>
+<ul class="dock-list">
+$items
+</ul>
+</div>"""
+        return shell(
+            "Dock", theme, "extension", authed = true, body = body,
+            headExtra = """<meta http-equiv="refresh" content="30">""",
+            layout = layout
+        )
+    }
+
+    // ---- Settings ----
+
+    /** Settings: the theme choice, the dashboard password
+     * change through the existing chain (the server
+     * verifies the current password and stores only the new
+     * chain output), and the live sessions with sign out
+     * everywhere else. */
+    fun settings(
+        theme: String,
+        layout: String = "sidebar",
+        sessions: List<SessionView>,
+        notice: String? = null,
+        noticeOk: Boolean = true,
+        widgets: List<String>? = null,
+        appVersion: String = "",
+        specVersion: Long = 0
+    ): String {
+        val sb = StringBuilder()
+        sb.append("<h1>Settings</h1>\n")
+        sb.append(noticeHtml(notice, noticeOk))
+        sb.append("""<h2 class="section">Appearance</h2>""").append("\n")
+        sb.append(
+            """<div class="form-card"><p class="sub" style="margin-bottom:10px">Color theme: """ +
+                Html.esc(theme) + ". Layout: " + Html.esc(layout) +
+                ". Both are kept in the dashboard's own record on this phone, so every browser sees the same look.</p>"
+        )
+        for ((name, label) in listOf(
+            "dark" to "Dark", "light" to "Light",
+            "oled" to "OLED black", "midnight" to "Midnight"
+        )) {
+            sb.append(
+                """<form method="post" action="/theme" class="inline-form"><input type="hidden" name="theme" value="$name"><button type="submit" class="mini-btn">$label</button></form>"""
+            )
+        }
+        sb.append(
+            """<form method="post" action="/settings/layout" class="inline-form"><input type="hidden" name="layout" value="sidebar"><button type="submit" class="mini-btn">Sidebar layout</button></form>"""
+        )
+        sb.append(
+            """<form method="post" action="/settings/layout" class="inline-form"><input type="hidden" name="layout" value="topbar"><button type="submit" class="mini-btn">Top bar layout</button></form>"""
+        )
+        sb.append("</div>\n")
+        sb.append("""<h2 class="section">Overview widgets</h2>""").append("\n")
+        sb.append("""<div class="form-card"><form method="post" action="/settings/widgets">""")
+        val widgetLabels = listOf(
+            "cpu" to "CPU load", "temperature" to "Temperature",
+            "network" to "Network", "battery" to "Battery",
+            "memory" to "Memory in use", "storage" to "Storage in use"
+        )
+        for ((key, label) in widgetLabels) {
+            val checked = if (widgets == null || key in widgets) {
+                " checked"
+            } else {
+                ""
+            }
+            sb.append(
+                """<label class="check-row"><input type="checkbox" name="widget" value="$key"$checked>""" +
+                    Html.esc(label) + "</label>"
+            )
+        }
+        sb.append(
+            """<button type="submit" class="primary" style="width:auto;padding:11px 24px;margin-top:8px">Save widgets</button></form>""" +
+                """<p class="note">A card also needs its reading: switching a card on here never invents a value the phone does not carry.</p></div>"""
+        )
+        sb.append("""<h2 class="section">About</h2>""").append("\n")
+        sb.append("""<div class="form-card">""")
+        sb.append("""<div class="kv"><span class="k">App version</span><span class="v">""")
+            .append(Html.esc(appVersion.ifEmpty { "unknown" }))
+            .append("</span></div>\n")
+        sb.append("""<div class="kv"><span class="k">Spec version</span><span class="v">""")
+            .append(specVersion).append("</span></div>")
+        sb.append("</div>\n")
+        sb.append("""<h2 class="section">Dashboard password</h2>""").append("\n")
+        sb.append(
+            """<div class="form-card"><form method="post" action="/settings/password">""" +
+                """<label for="cur">Current password</label>""" +
+                """<input type="password" id="cur" name="current" autocomplete="current-password" required>""" +
+                """<label for="new">New password</label>""" +
+                """<input type="password" id="new" name="new" autocomplete="new-password" required>""" +
+                """<button type="submit" class="primary">Change password</button></form>""" +
+                """<p class="note">The new password runs through the same hashing and encoding chain as the first one; only the chain output is kept. This session stays signed in.</p></div>"""
+        )
+        sb.append("""<h2 class="section">Sessions</h2>""").append("\n")
+        if (sessions.isEmpty()) {
+            sb.append("""<div class="empty">No live sessions.</div>""")
+        } else {
+            sb.append("""<div class="table-wrap"><table>""")
+            sb.append("\n<tr><th>Signed in</th><th>Expires</th><th></th></tr>\n")
+            for (s in sessions) {
+                sb.append("<tr><td>").append(Html.esc(formatTime(s.createdAt)))
+                    .append("</td><td>").append(Html.esc(formatTime(s.expiresAt)))
+                    .append("</td><td>")
+                    .append(if (s.current) "this session" else "")
+                    .append("</td></tr>\n")
+            }
+            sb.append("</table></div>\n")
+            if (sessions.size > 1) {
+                sb.append(
+                    """<form method="post" action="/settings/signout-others" style="margin-top:12px"><button type="submit" class="primary" style="width:auto;padding:12px 26px">Sign out everywhere else</button></form>"""
+                )
+            }
+        }
+        return shell("Settings", theme, "settings", authed = true, body = sb.toString(), layout = layout)
+    }
+
+    // ---- Databases ----
+
+    /** The Databases list: every database file the scan
+     * found, with its size and what owns it. Read only:
+     * nothing on this page writes anywhere. */
+    fun databases(
+        files: List<DatabaseFileView>,
+        theme: String,
+        layout: String = "sidebar"
+    ): String {
+        val sb = StringBuilder()
+        sb.append("<h1>Databases</h1>\n")
+        sb.append("""<p class="sub">SQLite databases in the deployment workdirs and the app files roots, opened read only. Nothing in this section can change a database.</p>""")
+        sb.append("\n")
+        if (files.isEmpty()) {
+            sb.append("""<div class="empty">No database files found in the places this section scans.</div>""")
+        } else {
+            sb.append("""<div class="table-wrap"><table>""")
+            sb.append("\n<tr><th>Database</th><th>Owner</th><th>Size</th><th></th></tr>\n")
+            for (f in files) {
+                val href = "/databases/view?root=" + encQuery(f.rootKey) +
+                    "&path=" + encQuery(f.path)
+                sb.append("<tr><td>").append(Html.esc(f.path))
+                    .append("</td><td>").append(Html.esc(f.ownerLabel))
+                    .append("</td><td>").append(MetricFormat.size(f.sizeBytes))
+                    .append("</td><td>")
+                    .append("""<a class="mini-btn" href="$href">Open</a>""")
+                    .append("</td></tr>\n")
+            }
+            sb.append("</table></div>")
+        }
+        return shell("Databases", theme, "databases", authed = true, body = sb.toString(), layout = layout)
+    }
+
+    /** One database open: its tables, one table's rows a
+     * page at a time, and the guarded query box with its
+     * result or its refusal. */
+    fun databaseDetail(
+        file: DatabaseFileView,
+        tables: List<String>?,
+        selectedTable: String?,
+        rows: DatabaseRowsView?,
+        queryResult: DatabaseQueryResult?,
+        queryText: String,
+        theme: String,
+        layout: String = "sidebar"
+    ): String {
+        val sb = StringBuilder()
+        sb.append("<h1>").append(Html.esc(file.path)).append("</h1>\n")
+        sb.append("""<p class="sub">""")
+            .append(Html.esc(file.ownerLabel)).append(" · ")
+            .append(MetricFormat.size(file.sizeBytes))
+            .append(""". <a href="/databases">All databases</a></p>""")
+        sb.append("\n")
+        if (tables == null) {
+            sb.append("""<div class="empty">This file could not be opened as a database.</div>""")
+            return shell("Database", theme, "databases", authed = true, body = sb.toString(), layout = layout)
+        }
+        sb.append("""<h2 class="section">Tables</h2>""").append("\n")
+        if (tables.isEmpty()) {
+            sb.append("""<div class="empty">This database has no user tables.</div>""")
+        } else {
+            for (t in tables) {
+                val href = "/databases/view?root=" + encQuery(file.rootKey) +
+                    "&path=" + encQuery(file.path) +
+                    "&table=" + encQuery(t)
+                sb.append("""<a class="btn-link ghost" href="$href">""")
+                    .append(Html.esc(t)).append("</a>")
+            }
+        }
+        if (selectedTable != null && rows != null) {
+            sb.append("""<h2 class="section">""")
+                .append(Html.esc(selectedTable)).append("</h2>\n")
+            sb.append(rowsTable(rows))
+            val base = "/databases/view?root=" + encQuery(file.rootKey) +
+                "&path=" + encQuery(file.path) +
+                "&table=" + encQuery(selectedTable)
+            sb.append("""<div class="pager">""")
+            if (rows.page > 0) {
+                sb.append("""<a class="mini-btn" href="$base&page=${rows.page - 1}">Newer</a>""")
+            }
+            sb.append("<span>Page ").append(rows.page + 1).append("</span>")
+            if (rows.hasMore) {
+                sb.append("""<a class="mini-btn" href="$base&page=${rows.page + 1}">Older</a>""")
+            }
+            sb.append("</div>\n")
+        }
+        sb.append("""<h2 class="section">Query</h2>""").append("\n")
+        sb.append(
+            """<div class="form-card"><form method="post" action="/databases/query">""" +
+                """<input type="hidden" name="root" value="${Html.esc(file.rootKey)}">""" +
+                """<input type="hidden" name="path" value="${Html.esc(file.path)}">""" +
+                """<label for="q">One SELECT statement</label>""" +
+                """<textarea class="query" id="q" name="sql">""" +
+                Html.esc(queryText) + "</textarea>" +
+                """<button type="submit" class="primary" style="width:auto;padding:11px 24px">Run query</button></form>""" +
+                """<p class="note">Read only: a single SELECT, nothing else, and the database itself is opened read only behind it.</p></div>"""
+        )
+        if (queryResult != null) {
+            if (queryResult.error != null) {
+                sb.append("""<div class="notice bad">""")
+                    .append(Html.esc(queryResult.error)).append("</div>\n")
+            } else if (queryResult.view != null) {
+                sb.append(rowsTable(queryResult.view))
+                if (queryResult.view.hasMore) {
+                    sb.append(
+                        """<p class="note">More rows exist; the result is capped here.</p>"""
+                    )
+                }
+            }
+        }
+        return shell("Database", theme, "databases", authed = true, body = sb.toString(), layout = layout)
+    }
+
+    /** One rows view as a table: every column name and
+     * every cell escaped; the reader has already named
+     * nulls and blobs as what they are. */
+    private fun rowsTable(view: DatabaseRowsView): String {
+        if (view.columns.isEmpty()) {
+            return """<div class="empty">The statement returned no columns.</div>"""
+        }
+        val sb = StringBuilder()
+        sb.append("""<div class="table-wrap"><table>""")
+        sb.append("\n<tr>")
+        for (c in view.columns) {
+            sb.append("<th>").append(Html.esc(c)).append("</th>")
+        }
+        sb.append("</tr>\n")
+        if (view.rows.isEmpty()) {
+            sb.append("<tr><td colspan=\"").append(view.columns.size)
+                .append("\">No rows.</td></tr>\n")
+        } else {
+            for (row in view.rows) {
+                sb.append("<tr>")
+                for (cell in row) {
+                    sb.append("<td>").append(Html.esc(cell)).append("</td>")
+                }
+                sb.append("</tr>\n")
+            }
+        }
+        sb.append("</table></div>\n")
+        return sb.toString()
+    }
+
+    /** A query parameter value, percent encoded for the
+     * few characters a root key or a path can carry that a
+     * URL cannot. */
+    private fun encQuery(value: String): String {
+        val sb = StringBuilder()
+        for (b in value.toByteArray(Charsets.UTF_8)) {
+            val c = b.toInt().toChar()
+            if (c.isLetterOrDigit() || c in "-._~:") {
+                sb.append(c)
+            } else {
+                sb.append('%').append(String.format("%02X", b.toInt() and 0xFF))
+            }
+        }
+        return sb.toString()
+    }
+
+    // ---- Domains ----
+
+    /** The Domains page: the tunnel as the stores carry
+     * it, this dashboard's own local address, and every
+     * deployment address from its slug. Read only, with the
+     * one plain line about where DNS records come from. */
+    fun domains(
+        view: DomainsView,
+        theme: String,
+        layout: String = "sidebar"
+    ): String {
+        val sb = StringBuilder()
+        sb.append("<h1>Domains</h1>\n")
+        sb.append("""<p class="sub">The addresses this phone answers to, as its own stores carry them.</p>""")
+        sb.append("\n")
+        sb.append("""<div class="form-card">""")
+        sb.append("""<div class="kv"><span class="k">Tunnel</span><span class="v">""")
+            .append(Html.esc(view.tunnelHostname.ifEmpty { "none" }))
+            .append("</span></div>\n")
+        sb.append("""<div class="kv"><span class="k">Tunnel state</span><span class="v">""")
+            .append(Html.esc(view.tunnelState.ifEmpty { "unknown" }))
+            .append("</span></div>\n")
+        sb.append("""<div class="kv"><span class="k">This dashboard</span><span class="v">""")
+            .append(Html.esc(view.dashboardAddress))
+            .append(" on this phone</span></div>")
+        sb.append("</div>\n")
+        sb.append("""<h2 class="section">Deployment addresses</h2>""").append("\n")
+        if (view.entries.isEmpty()) {
+            sb.append("""<div class="empty">No deployment carries an address yet. Addresses are assigned by the deployment engine when a deployment is created.</div>""")
+        } else {
+            sb.append("""<div class="table-wrap"><table>""")
+            sb.append("\n<tr><th>Deployment</th><th>Address</th><th>Status</th></tr>\n")
+            for (e in view.entries) {
+                sb.append("<tr><td>").append(Html.esc(e.name))
+                    .append("</td><td>").append(Html.esc(e.address))
+                    .append("</td><td><span class=\"badge ")
+                    .append(statusClass(e.status)).append("\">")
+                    .append(Html.esc(e.status)).append("</span></td></tr>\n")
+            }
+            sb.append("</table></div>\n")
+        }
+        sb.append(
+            """<p class="note">DNS records are created by the publisher off the phone. This page never creates or changes a DNS record.</p>"""
+        )
+        return shell("Domains", theme, "domains", authed = true, body = sb.toString(), layout = layout)
+    }
+
+    fun logs(blocks: List<DeploymentLogBlock>, actionLines: List<String>, theme: String, layout: String = "sidebar"): String {
         val sb = StringBuilder()
         sb.append("<h1>Logs</h1>\n")
         sb.append("""<p class="sub">The newest lines each deployment has written, and the feature action log.</p>""")
@@ -553,10 +1604,10 @@ $rows
         } else {
             sb.append("<pre>").append(Html.esc(actionLines.joinToString("\n"))).append("</pre>")
         }
-        return shell("Logs", theme, "logs", authed = true, body = sb.toString())
+        return shell("Logs", theme, "logs", authed = true, body = sb.toString(), layout = layout)
     }
 
-    fun timeline(events: List<TimelineEvent>, theme: String): String {
+    fun timeline(events: List<TimelineEvent>, theme: String, layout: String = "sidebar"): String {
         val body = if (events.isEmpty()) {
             """<h1>Timeline</h1>
 <p class="sub">Nothing recorded yet.</p>
@@ -571,7 +1622,7 @@ $rows
 $items
 </ul>"""
         }
-        return shell("Timeline", theme, "timeline", authed = true, body = body)
+        return shell("Timeline", theme, "timeline", authed = true, body = body, layout = layout)
     }
 
     /** The terminal page (deploy platform, item 24): the
@@ -584,7 +1635,7 @@ $items
      * offered only while a shell is live; a shell that
      * failed to start shows its failure and no form, since
      * there is nothing to run a command in. */
-    fun terminal(view: TerminalView, theme: String): String {
+    fun terminal(view: TerminalView, theme: String, layout: String = "sidebar"): String {
         val sb = StringBuilder()
         sb.append("<h1>Terminal</h1>\n")
         sb.append(
@@ -592,6 +1643,22 @@ $items
                 """for this sign in. It closes after 15 minutes idle, """ +
                 """when you sign out, or when the dashboard stops.</p>"""
         ).append("\n")
+        // The connection controls: this session's shell
+        // state, and the one action that state allows.
+        sb.append("""<div class="form-card">""")
+        sb.append("""<div class="kv"><span class="k">Shell</span><span class="v">""")
+            .append(if (view.running) "Connected" else "Not connected")
+            .append("</span></div>\n")
+        if (view.running) {
+            sb.append(
+                """<form method="post" action="/terminal/disconnect" style="margin-top:10px"><button type="submit" class="mini-btn danger">Disconnect</button></form>"""
+            )
+        } else {
+            sb.append(
+                """<form method="post" action="/terminal/connect" style="margin-top:10px"><button type="submit" class="mini-btn">Connect</button></form>"""
+            )
+        }
+        sb.append("</div>\n")
         if (view.notice != null) {
             if (view.failed) {
                 sb.append("""<div class="error">""")
@@ -617,34 +1684,34 @@ $items
                     """<button type="submit" class="primary">Run</button></form>"""
             ).append("\n")
         }
-        return shell("Terminal", theme, "terminal", authed = true, body = sb.toString())
+        return shell("Terminal", theme, "terminal", authed = true, body = sb.toString(), layout = layout)
     }
 
     /** The plain failure page: a rendering or store failure
      * answers this, never a stack trace and never another
      * page's wording borrowed. */
-    fun error(theme: String): String {
+    fun error(theme: String, layout: String = "sidebar"): String {
         val body = """<h1>Something failed</h1>
 <p class="sub">The dashboard hit a failure while building this page. The failure is recorded in the phone's heartbeat log.</p>"""
-        return shell("Error", theme, "", authed = false, body = body)
+        return shell("Error", theme, "", authed = false, body = body, layout = layout)
     }
 
-    fun notFound(theme: String, authed: Boolean): String {
+    fun notFound(theme: String, authed: Boolean, layout: String = "sidebar"): String {
         val body = """<h1>Not found</h1>
 <p class="sub">There is no page at this address on the dashboard.</p>"""
-        return shell("Not found", theme, "", authed = authed, body = body)
+        return shell("Not found", theme, "", authed = authed, body = body, layout = layout)
     }
 
     /** The sign in page as it answers during a rate limit
      * cooling delay: the refusal and when to try again, and
      * no form, so a cooling source cannot keep guessing. */
-    fun tooManyAttempts(theme: String, retryAfterSeconds: Long): String {
+    fun tooManyAttempts(theme: String, retryAfterSeconds: Long, layout: String = "sidebar"): String {
         val body = """<div class="center"><div class="panel">
 <div class="lock">$ICON_LOCK</div>
 <h1>Too many attempts</h1>
 <p>Sign in is paused for this source after repeated failures. Try again in about $retryAfterSeconds seconds.</p>
 </div></div>"""
-        return shell("Sign in", theme, "", authed = false, body = body)
+        return shell("Sign in", theme, "", authed = false, body = body, layout = layout)
     }
 
     // ---- helpers ----

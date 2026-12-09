@@ -115,4 +115,95 @@ class DashboardStoreTest {
         val sessions = DashboardSettingsAccess.storedSessions(store.load())
         assertEquals(listOf(live), sessions.map { it.tokenHash })
     }
+
+    // ---- the sections build's store additions ----
+
+    @Test
+    fun updateRunRoundTripsThroughTheFile() {
+        assertNull(store.updateRun())
+        val items = listOf(
+            com.novainc.agt.installs.UpdateItemResult(
+                "addon", "playwright",
+                com.novainc.agt.installs.UpdateAll.UPDATED,
+                detail = "0.1.12 to 0.1.13"
+            ),
+            com.novainc.agt.installs.UpdateItemResult(
+                "runtime", "python",
+                com.novainc.agt.installs.UpdateAll.CURRENT
+            )
+        )
+        store.setUpdateRun(1_000L, 2_000L, items)
+        val reloaded = DashboardStore(file).updateRun()
+        assertTrue(reloaded != null)
+        assertEquals(1_000L, reloaded!!.startedAt)
+        assertEquals(2_000L, reloaded.finishedAt)
+        assertEquals(items, reloaded.items)
+        // A second run replaces the first whole.
+        store.setUpdateRun(3_000L, 4_000L, emptyList())
+        val replaced = DashboardStore(file).updateRun()
+        assertEquals(3_000L, replaced!!.startedAt)
+        assertTrue(replaced.items.isEmpty())
+    }
+
+    @Test
+    fun liveSessionsPrunesTheDeadAndKeepsTheLiving() {
+        store.addSession("dead", createdAt = 100L, expiresAt = 500L)
+        store.addSession("live", createdAt = 200L, expiresAt = 5_000L)
+        val live = store.liveSessions(nowMs = 1_000L)
+        assertEquals(listOf("live"), live.map { it.tokenHash })
+        // The prune persisted.
+        val stored = DashboardSettingsAccess.storedSessions(store.load())
+        assertEquals(listOf("live"), stored.map { it.tokenHash })
+    }
+
+    @Test
+    fun appearanceChoicesRoundTripAndRefuseUnknownNames() {
+        // Themes: the two new names land like the first two,
+        // an unknown name is refused and the choice stands.
+        assertEquals(DashboardSettingsAccess.THEME_DARK, store.theme())
+        assertTrue(store.setTheme(DashboardSettingsAccess.THEME_OLED))
+        assertEquals(
+            DashboardSettingsAccess.THEME_OLED,
+            DashboardStore(file).theme()
+        )
+        assertTrue(store.setTheme(DashboardSettingsAccess.THEME_MIDNIGHT))
+        assertFalse(store.setTheme("plaid"))
+        assertEquals(
+            DashboardSettingsAccess.THEME_MIDNIGHT,
+            DashboardStore(file).theme()
+        )
+        // Layout: sidebar by default, topbar when chosen,
+        // unknown refused.
+        assertEquals(DashboardSettingsAccess.LAYOUT_SIDEBAR, store.layout())
+        assertTrue(store.setLayout(DashboardSettingsAccess.LAYOUT_TOPBAR))
+        assertEquals(
+            DashboardSettingsAccess.LAYOUT_TOPBAR,
+            DashboardStore(file).layout()
+        )
+        assertFalse(store.setLayout("spiral"))
+        // Widgets: null until a choice is saved; a saved
+        // choice reads back in render order with unknown
+        // keys dropped, and an empty choice is a real one.
+        assertNull(store.overviewWidgets())
+        store.setOverviewWidgets(listOf("storage", "cpu", "bogus"))
+        assertEquals(
+            listOf("cpu", "storage"), DashboardStore(file).overviewWidgets()
+        )
+        store.setOverviewWidgets(emptyList())
+        assertEquals(
+            emptyList<String>(), DashboardStore(file).overviewWidgets()
+        )
+    }
+
+    @Test
+    fun removeOtherSessionsKeepsOnlyTheNamedOne() {
+        store.addSession("keep", createdAt = 100L, expiresAt = 5_000L)
+        store.addSession("other-a", createdAt = 200L, expiresAt = 5_000L)
+        store.addSession("other-b", createdAt = 300L, expiresAt = 5_000L)
+        store.addSession("dead", createdAt = 50L, expiresAt = 500L)
+        val removed = store.removeOtherSessions("keep", nowMs = 1_000L)
+        assertEquals(setOf("other-a", "other-b"), removed.toSet())
+        val stored = DashboardSettingsAccess.storedSessions(store.load())
+        assertEquals(listOf("keep"), stored.map { it.tokenHash })
+    }
 }

@@ -246,6 +246,28 @@ class DashboardPagesTest {
     }
 
     @Test
+    fun homeWidgetChoiceHidesUnchosenCardsOnly() {
+        val chosen = DashboardPages.home(
+            plainStatus(), fullMetrics(), "dark",
+            widgets = setOf("cpu", "battery")
+        )
+        assertTrue(chosen.contains("CPU load"))
+        assertTrue(chosen.contains("Battery"))
+        assertFalse(chosen.contains("Memory in use"))
+        assertFalse(chosen.contains("Storage in use"))
+        assertFalse(chosen.contains("Temperature"))
+        // No choice saved: every card the readings support.
+        val all = DashboardPages.home(plainStatus(), fullMetrics(), "dark")
+        assertTrue(all.contains("Memory in use"))
+        assertTrue(all.contains("Temperature"))
+        // An empty choice is a real choice: no metric cards.
+        val none = DashboardPages.home(
+            plainStatus(), fullMetrics(), "dark", widgets = emptySet()
+        )
+        assertFalse(none.contains("CPU load"))
+    }
+
+    @Test
     fun lockedAndSignInPagesCarryNoStoreData() {
         val locked = DashboardPages.locked(DashboardSettingsAccess.THEME_DARK)
         assertTrue(locked.contains("Dashboard locked"))

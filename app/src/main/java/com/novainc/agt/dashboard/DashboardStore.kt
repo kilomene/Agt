@@ -41,7 +41,35 @@ data class DashboardSettings(
     val theme: String? = null,
     // The live sessions, oldest first. Null on files written
     // before sessions existed.
-    val sessions: List<DashboardSessionRecord>? = null
+    val sessions: List<DashboardSessionRecord>? = null,
+    // The most recent completed update all run (dashboard
+    // redesign, sections build): when it started, when it
+    // finished, and its per item outcomes, in the walk's own
+    // vocabulary. All null until a run has completed through
+    // the dashboard; the update_all job does not write here,
+    // its results ride its job results as before.
+    val updateRunStartedAt: Long? = null,
+    val updateRunFinishedAt: Long? = null,
+    val updateRunItems: List<StoredUpdateItem>? = null,
+    // The dashboard's layout choice (dashboard redesign,
+    // settings build): "sidebar" or "topbar". Null on files
+    // written before the choice existed, which reads as the
+    // sidebar, the layout the dashboard shipped with.
+    val layout: String? = null,
+    // The Overview's chosen metric cards (settings build):
+    // the card keys the owner left switched on. Null means
+    // no choice was ever saved, which reads as every card.
+    val overviewWidgets: List<String>? = null
+)
+
+/** One item of a stored update run. Nullable fields for the
+ * Gson reason, read through DashboardSettingsAccess. */
+data class StoredUpdateItem(
+    val type: String? = null,
+    val name: String? = null,
+    val outcome: String? = null,
+    val reason: String? = null,
+    val detail: String? = null
 )
 
 /** The tolerant reads of [DashboardSettings]: the one place
@@ -50,6 +78,27 @@ data class DashboardSettings(
 object DashboardSettingsAccess {
     const val THEME_DARK = "dark"
     const val THEME_LIGHT = "light"
+
+    /** The OLED theme (settings build): true black behind
+     * the same gold dress, for screens that light pixel by
+     * pixel. */
+    const val THEME_OLED = "oled"
+
+    /** The midnight theme (settings build): a deep blue
+     * black dark theme in the same dress. */
+    const val THEME_MIDNIGHT = "midnight"
+
+    /** Every color theme name the dashboard knows. */
+    val THEMES = setOf(THEME_DARK, THEME_LIGHT, THEME_OLED, THEME_MIDNIGHT)
+
+    const val LAYOUT_SIDEBAR = "sidebar"
+    const val LAYOUT_TOPBAR = "topbar"
+
+    /** The Overview metric card keys a widget choice may
+     * name, in the order the Overview renders them. */
+    val WIDGET_KEYS = listOf(
+        "cpu", "temperature", "network", "battery", "memory", "storage"
+    )
 
     /** The stored password record, or null when no password
      * has been set (or the stored pieces are incomplete, in
@@ -65,11 +114,33 @@ object DashboardSettingsAccess {
     /** The theme every page renders under: light only when
      * the record says light, dark otherwise. */
     fun storedTheme(s: DashboardSettings): String =
-        if (s.theme == THEME_LIGHT) THEME_LIGHT else THEME_DARK
+        if (s.theme != null && s.theme in THEMES) s.theme else THEME_DARK
 
     /** The stored sessions, empty when the field is absent. */
     fun storedSessions(s: DashboardSettings): List<DashboardSessionRecord> =
         s.sessions ?: emptyList()
+
+    /** The stored update run, or null when none has been
+     * recorded (or the record is incomplete, in which case
+     * the Updates page says no run rather than guessing). */
+    fun storedUpdateRun(s: DashboardSettings): UpdateRunView? {
+        val started = s.updateRunStartedAt?.takeIf { it > 0 } ?: return null
+        val finished = s.updateRunFinishedAt?.takeIf { it > 0 } ?: return null
+        val items = s.updateRunItems ?: return null
+        return UpdateRunView(
+            startedAt = started,
+            finishedAt = finished,
+            items = items.map {
+                com.novainc.agt.installs.UpdateItemResult(
+                    type = it.type ?: "",
+                    name = it.name ?: "",
+                    outcome = it.outcome ?: "",
+                    reason = it.reason ?: "",
+                    detail = it.detail ?: ""
+                )
+            }
+        )
+    }
 }
 
 /**
@@ -148,16 +219,53 @@ class DashboardStore(private val file: File) {
 
     fun theme(): String = DashboardSettingsAccess.storedTheme(load())
 
-    /** Record a theme choice. Only the two known names land;
-     * anything else is refused and the current choice stands. */
+    /** Record a theme choice. Only the known theme names
+     * land; anything else is refused and the current choice
+     * stands. */
     fun setTheme(name: String): Boolean {
-        if (name != DashboardSettingsAccess.THEME_DARK &&
-            name != DashboardSettingsAccess.THEME_LIGHT
+        if (name !in DashboardSettingsAccess.THEMES) return false
+        update { s -> s.copy(theme = name) }
+        return true
+    }
+
+    /** The layout choice: the sidebar unless the record
+     * honestly carries the top bar. */
+    fun layout(): String {
+        val stored = load().layout
+        return if (stored == DashboardSettingsAccess.LAYOUT_TOPBAR) {
+            DashboardSettingsAccess.LAYOUT_TOPBAR
+        } else {
+            DashboardSettingsAccess.LAYOUT_SIDEBAR
+        }
+    }
+
+    /** Record a layout choice. Only the two known names
+     * land. */
+    fun setLayout(name: String): Boolean {
+        if (name != DashboardSettingsAccess.LAYOUT_SIDEBAR &&
+            name != DashboardSettingsAccess.LAYOUT_TOPBAR
         ) {
             return false
         }
-        update { s -> s.copy(theme = name) }
+        update { s -> s.copy(layout = name) }
         return true
+    }
+
+    /** The Overview's chosen metric cards, or null when no
+     * choice was ever saved (every card shows). A saved
+     * choice reads back filtered to the known keys, in
+     * render order; an empty saved choice is a real choice
+     * and reads back empty. */
+    fun overviewWidgets(): List<String>? {
+        val stored = load().overviewWidgets ?: return null
+        return DashboardSettingsAccess.WIDGET_KEYS.filter { it in stored }
+    }
+
+    /** Record the Overview widget choice, keeping only the
+     * known card keys. */
+    fun setOverviewWidgets(keys: List<String>) {
+        val clean = DashboardSettingsAccess.WIDGET_KEYS.filter { it in keys }
+        update { s -> s.copy(overviewWidgets = clean) }
     }
 
     // ---- sessions ----
@@ -202,5 +310,73 @@ class DashboardStore(private val file: File) {
             if (removed) s.copy(sessions = kept) else s
         }
         return removed
+    }
+
+    /** The live sessions at [nowMs], oldest first, for the
+     * Settings page. Reading prunes the dead, like
+     * findSession does. */
+    fun liveSessions(nowMs: Long): List<DashboardSessionRecord> {
+        val settings = load()
+        val sessions = DashboardSettingsAccess.storedSessions(settings)
+        val live = sessions.filter { it.expiresAt > nowMs }
+        if (live.size != sessions.size) {
+            update { s ->
+                s.copy(
+                    sessions = DashboardSettingsAccess.storedSessions(s)
+                        .filter { it.expiresAt > nowMs }
+                )
+            }
+        }
+        return live
+    }
+
+    /** Destroy every live session except [keepTokenHash]
+     * (sign out everywhere else). Returns the token hashes
+     * actually removed, so the caller can close those
+     * sessions' terminal shells with them. */
+    fun removeOtherSessions(
+        keepTokenHash: String, nowMs: Long
+    ): List<String> {
+        var removed = emptyList<String>()
+        update { s ->
+            val sessions = DashboardSettingsAccess.storedSessions(s)
+            val live = sessions.filter { it.expiresAt > nowMs }
+            removed = live.filter { it.tokenHash != keepTokenHash }
+                .map { it.tokenHash }
+            val kept = live.filter { it.tokenHash == keepTokenHash }
+            if (kept.size != sessions.size) s.copy(sessions = kept) else s
+        }
+        return removed
+    }
+
+    // ---- the update run record ----
+
+    /** The most recent completed update all run recorded
+     * through the dashboard, or null. */
+    fun updateRun(): UpdateRunView? =
+        DashboardSettingsAccess.storedUpdateRun(load())
+
+    /** Record one completed update all run, replacing the
+     * previous record whole. */
+    fun setUpdateRun(
+        startedAt: Long,
+        finishedAt: Long,
+        items: List<com.novainc.agt.installs.UpdateItemResult>
+    ) {
+        update { s ->
+            s.copy(
+                updateRunStartedAt = startedAt,
+                updateRunFinishedAt = finishedAt,
+                updateRunItems = items.map {
+                    StoredUpdateItem(
+                        type = it.type,
+                        name = it.name,
+                        outcome = it.outcome,
+                        reason = it.reason,
+                        detail = it.detail
+                    )
+                }
+            )
+        }
     }
 }

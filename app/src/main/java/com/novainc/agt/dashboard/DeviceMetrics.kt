@@ -60,7 +60,12 @@ data class DeviceMetrics(
     val networkUpBps: Long?,
     val cpuSeries: List<Double> = emptyList(),
     val networkDownSeries: List<Double> = emptyList(),
-    val networkUpSeries: List<Double> = emptyList()
+    val networkUpSeries: List<Double> = emptyList(),
+    /** Memory used percent at each sample, the Resources
+     * page's memory chart series. Memory is an
+     * instantaneous reading rather than a counter, so the
+     * reader feeds the sampler one point per read. */
+    val memorySeries: List<Double> = emptyList()
 ) {
     companion object {
         /** The reading with nothing in it: what the data

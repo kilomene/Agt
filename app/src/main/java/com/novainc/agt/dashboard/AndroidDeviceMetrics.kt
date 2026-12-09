@@ -99,6 +99,11 @@ class AndroidDeviceMetrics(
             // Storage stays absent; the card does not render.
         }
 
+        if (memoryUsed != null && memoryTotal != null) {
+            MetricFormat.percent(memoryUsed, memoryTotal)?.let {
+                sampler.addMemoryPoint(it)
+            }
+        }
         val snapshot = sampleCounters()
 
         return DeviceMetrics(
@@ -121,7 +126,9 @@ class AndroidDeviceMetrics(
             networkUpBps = snapshot?.upBps,
             cpuSeries = snapshot?.cpuSeries ?: emptyList(),
             networkDownSeries = snapshot?.downSeries ?: emptyList(),
-            networkUpSeries = snapshot?.upSeries ?: emptyList()
+            networkUpSeries = snapshot?.upSeries ?: emptyList(),
+            memorySeries = snapshot?.memorySeries
+                ?: sampler.snapshot().memorySeries
         )
     }
 

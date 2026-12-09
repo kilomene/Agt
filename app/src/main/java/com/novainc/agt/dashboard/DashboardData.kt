@@ -1,8 +1,18 @@
 package com.novainc.agt.dashboard
 
+import com.novainc.agt.addons.AddonManifest
+import com.novainc.agt.agent.AgentTrust
+import com.novainc.agt.core.AgentKey
 import com.novainc.agt.core.Deployment
+import com.novainc.agt.core.JobFeedEntry
 import com.novainc.agt.deploy.DeploymentEngine
+import com.novainc.agt.deploy.Macro
+import com.novainc.agt.deploy.Macros
 import com.novainc.agt.features.ExitRecord
+import com.novainc.agt.installs.AddonCandidateEntry
+import com.novainc.agt.installs.InstallProgress
+import com.novainc.agt.installs.InstallRecord
+import com.novainc.agt.runtimes.InstalledRuntime
 
 /** The host row of the dashboard home page: exactly the
  * values the spec hostTelemetry source carries (device,
@@ -76,6 +86,84 @@ interface DashboardData {
      * render their store cards only; the production
      * implementation overrides it with the real reader. */
     fun deviceMetrics(): DeviceMetrics = DeviceMetrics.EMPTY
+
+    // ---- the sections (dashboard redesign, sections build) ----
+    // Every read below has an empty default in the same
+    // style as deviceMetrics: a source with nothing wired
+    // answers empty, and the production implementation
+    // overrides each with its real store.
+
+    /** Installed add ons with their candidate state. */
+    fun libraryAddons(): List<LibraryAddon> = emptyList()
+
+    /** The registered update candidates, installed or not. */
+    fun addonCandidates(): List<CandidateView> = emptyList()
+
+    /** Installed runtimes from the runtime registry. */
+    fun libraryRuntimes(): List<LibraryRuntime> = emptyList()
+
+    /** Deployments and add ons as registered services,
+     * filtered server side by [query]. */
+    fun registry(query: String): List<RegistryEntry> = emptyList()
+
+    /** The admitted agents, with their counts. */
+    fun agents(): List<AgentSummary> = emptyList()
+
+    /** One agent's page, or null when no admitted agent
+     * carries this id. */
+    fun agentDetail(agentId: String): AgentDetail? = null
+
+    /** Install progress records in the store's read order
+     * (running and newest first). */
+    fun installations(): List<InstallRecordView> = emptyList()
+
+    /** The most recent completed update all run, as kept
+     * by the dashboard store. */
+    fun updateRun(): UpdateRunView? = null
+
+    /** The macros the dashboard may list and run. */
+    fun macros(): List<MacroView> = emptyList()
+
+    /** The storage roots the explorer covers. */
+    fun storageRoots(): List<StorageRoot> = emptyList()
+
+    /** The entries under one storage root. */
+    fun storageEntries(rootKey: String): List<StorageEntry> = emptyList()
+
+    // ---- the reference build's sections ----
+
+    /** The app version the Settings page shows, from the
+     * build's own version name. */
+    fun appVersion(): String = ""
+
+    /** The deploy templates the New deployment form offers. */
+    fun templates(): List<TemplateView> = emptyList()
+
+    /** The environment profile names defined anywhere on
+     * this phone, for the New deployment form's choice.
+     * Names only: profile values never reach a page. */
+    fun profileChoices(): List<String> = emptyList()
+
+    /** The database files the scan found. */
+    fun databases(): List<DatabaseFileView> = emptyList()
+
+    /** One database's user tables, or null when it cannot
+     * be opened as a database. */
+    fun databaseTables(rootKey: String, path: String): List<String>? = null
+
+    /** One bounded page of one table's rows. */
+    fun databaseRows(
+        rootKey: String, path: String, table: String, page: Int
+    ): DatabaseRowsView? = null
+
+    /** One guarded SELECT against one database. */
+    fun databaseQuery(
+        rootKey: String, path: String, sql: String
+    ): DatabaseQueryResult = DatabaseQueryResult(null, "Databases are not wired.")
+
+    /** The Domains page: tunnel state and every deployment
+     * address, as the stores carry them. */
+    fun domains(): DomainsView = DomainsView("", "", "", emptyList())
 }
 
 /**
@@ -95,7 +183,24 @@ class RuntimeDashboardData(
     private val deviceId: () -> String,
     private val exitRecords: () -> List<ExitRecord>,
     private val actionLogLines: () -> List<String>,
-    private val metricsReader: () -> DeviceMetrics = { DeviceMetrics.EMPTY }
+    private val metricsReader: () -> DeviceMetrics = { DeviceMetrics.EMPTY },
+    private val loadAddons: () -> List<AddonManifest.Installed> = { emptyList() },
+    private val loadCandidates: () -> List<AddonCandidateEntry> = { emptyList() },
+    private val loadRuntimes: () -> List<InstalledRuntime> = { emptyList() },
+    private val loadAgents: () -> List<AgentKey> = { emptyList() },
+    private val loadJobs: () -> List<JobFeedEntry> = { emptyList() },
+    private val loadInstallations: () -> List<InstallRecord> = { emptyList() },
+    private val loadUpdateRun: () -> UpdateRunView? = { null },
+    private val loadMacros: () -> List<Macro> = { emptyList() },
+    private val linkResolver: (capabilityId: String, agentId: String) -> String? =
+        { _, _ -> null },
+    private val storageReader: DashboardStorageReader? = null,
+    private val loadAppVersion: () -> String = { "" },
+    private val loadTemplates: () -> List<TemplateView> = { emptyList() },
+    private val databaseScanner: DatabaseScanner? = null,
+    private val databaseReader: DatabaseReader? = null,
+    private val tunnelState: () -> String = { "" },
+    private val tunnelHostname: () -> String = { "" }
 ) : DashboardData {
 
     /** The metrics reader's answer, guarded the way every
@@ -121,22 +226,303 @@ class RuntimeDashboardData(
         )
     }
 
+    private fun dashboardDeployment(d: Deployment): DashboardDeployment =
+        DashboardDeployment(
+            id = d.id,
+            name = d.name,
+            status = displayStatus(d),
+            port = d.port,
+            slug = DeploymentEngine.storedSlug(d),
+            activeProfile = d.activeProfile?.takeIf { it.isNotBlank() } ?: "",
+            lastTriggerSource = d.lastTriggerSource,
+            lastTriggerAt = d.lastTriggerAt,
+            createdAt = d.createdAt
+        )
+
     override fun deployments(): List<DashboardDeployment> =
         loadDeployments()
             .filter { it.deletedAt == null }
-            .map { d ->
-                DashboardDeployment(
-                    id = d.id,
-                    name = d.name,
-                    status = displayStatus(d),
-                    port = d.port,
-                    slug = DeploymentEngine.storedSlug(d),
-                    activeProfile = d.activeProfile?.takeIf { it.isNotBlank() } ?: "",
-                    lastTriggerSource = d.lastTriggerSource,
-                    lastTriggerAt = d.lastTriggerAt,
-                    createdAt = d.createdAt
+            .map { d -> dashboardDeployment(d) }
+
+    // ---- the sections ----
+
+    override fun libraryAddons(): List<LibraryAddon> {
+        val candidates = try {
+            loadCandidates()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        return try {
+            loadAddons().map { inst ->
+                LibraryAddon(
+                    id = inst.manifest.id,
+                    name = inst.manifest.name,
+                    version = inst.manifest.version,
+                    description = inst.manifest.description,
+                    installedBy = inst.installedBy,
+                    candidateVersion = candidates
+                        .firstOrNull { it.id == inst.manifest.id }?.version
                 )
             }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    override fun addonCandidates(): List<CandidateView> =
+        try {
+            loadCandidates().map { CandidateView(it.id, it.version) }
+        } catch (e: Exception) {
+            emptyList()
+        }
+
+    override fun libraryRuntimes(): List<LibraryRuntime> =
+        try {
+            loadRuntimes().map {
+                LibraryRuntime(it.name, it.version, it.installedBy)
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+
+    override fun registry(query: String): List<RegistryEntry> {
+        val entries = mutableListOf<RegistryEntry>()
+        for (d in deployments()) {
+            entries += RegistryEntry(
+                kind = "deployment",
+                name = d.name,
+                status = d.status,
+                detail = if (d.port > 0) "port ${d.port}" else "no port"
+            )
+        }
+        for (a in libraryAddons()) {
+            entries += RegistryEntry(
+                kind = "add on",
+                name = a.name,
+                status = "installed",
+                detail = "version ${a.version}"
+            )
+        }
+        return RegistryFilter.filter(entries, query)
+    }
+
+    private fun agentSummary(
+        agent: AgentKey,
+        deployments: List<Deployment>,
+        jobs: List<JobFeedEntry>
+    ): AgentSummary {
+        val id = AgentTrust.storedAgentId(agent)
+        val own = jobs.filter { AgentTrust.feedAgentOf(it) == id }
+        return AgentSummary(
+            agentId = id,
+            role = AgentTrust.storedRole(agent),
+            addedAt = agent.addedAt,
+            lastActivityAt = own.maxOfOrNull { it.at },
+            deploymentsOwned = deployments.count {
+                it.deletedAt == null &&
+                    DeploymentEngine.storedOwner(it) == id
+            },
+            jobsRun = own.size
+        )
+    }
+
+    override fun agents(): List<AgentSummary> {
+        val agents = try {
+            loadAgents()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        if (agents.isEmpty()) return emptyList()
+        val deployments = try {
+            loadDeployments()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val jobs = try {
+            loadJobs()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        return agents.map { agentSummary(it, deployments, jobs) }
+    }
+
+    override fun agentDetail(agentId: String): AgentDetail? {
+        val agents = try {
+            loadAgents()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val agent = agents.firstOrNull {
+            AgentTrust.storedAgentId(it) == agentId
+        } ?: return null
+        val deployments = try {
+            loadDeployments()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val jobs = try {
+            loadJobs()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val ownDeployments = deployments
+            .filter {
+                it.deletedAt == null &&
+                    DeploymentEngine.storedOwner(it) == agentId
+            }
+            .map { dashboardDeployment(it) }
+        val recentJobs = jobs
+            .filter { AgentTrust.feedAgentOf(it) == agentId }
+            .sortedByDescending { it.at }
+            .take(AGENT_RECENT_JOBS)
+            .map { AgentJobView(it.kind, it.status, it.summary, it.at) }
+        // The links resolve through the app's own capability
+        // registry, on the phone owner path its class doc
+        // names: the dashboard's signed in owner is that
+        // owner. A resolution that does not succeed (no live
+        // session, add on absent) leaves the field null and
+        // the page says so; the value, when it exists, lives
+        // only in this page render.
+        val desktop = try {
+            linkResolver("xfce.link", agentId)
+        } catch (e: Exception) {
+            null
+        }
+        val watch = try {
+            linkResolver("watch.link", agentId)
+        } catch (e: Exception) {
+            null
+        }
+        return AgentDetail(
+            summary = agentSummary(agent, deployments, jobs),
+            deployments = ownDeployments,
+            recentJobs = recentJobs,
+            desktopLink = desktop,
+            watchLink = watch
+        )
+    }
+
+    override fun installations(): List<InstallRecordView> =
+        try {
+            loadInstallations().map { r ->
+                InstallRecordView(
+                    kind = r.kind,
+                    label = InstallProgress.storedLabel(r)
+                        .ifEmpty { InstallProgress.storedTarget(r) },
+                    target = InstallProgress.storedTarget(r),
+                    status = InstallProgress.storedStatus(r),
+                    percent = InstallProgress.percentOf(r),
+                    stages = InstallProgress.storedStages(r).map { s ->
+                        InstallStageView(
+                            name = s.name,
+                            status = InstallProgress.storedStageStatus(s),
+                            percent = InstallProgress.stagePercent(s)
+                        )
+                    },
+                    failure = r.failureReason
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { reason ->
+                            val stage = r.failureStage
+                                ?.takeIf { it.isNotBlank() }
+                            if (stage != null) "$stage: $reason" else reason
+                        },
+                    startedAt = r.startedAt,
+                    finishedAt = r.finishedAt
+                )
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+
+    override fun updateRun(): UpdateRunView? =
+        try {
+            loadUpdateRun()
+        } catch (e: Exception) {
+            null
+        }
+
+    override fun macros(): List<MacroView> =
+        try {
+            loadMacros().map { MacroView(it.name, Macros.storedIcon(it)) }
+        } catch (e: Exception) {
+            emptyList()
+        }
+
+    override fun storageRoots(): List<StorageRoot> =
+        storageReader?.roots() ?: emptyList()
+
+    override fun storageEntries(rootKey: String): List<StorageEntry> =
+        storageReader?.entries(rootKey) ?: emptyList()
+
+    override fun appVersion(): String =
+        try {
+            loadAppVersion()
+        } catch (e: Exception) {
+            ""
+        }
+
+    override fun templates(): List<TemplateView> =
+        try {
+            loadTemplates()
+        } catch (e: Exception) {
+            emptyList()
+        }
+
+    override fun profileChoices(): List<String> =
+        try {
+            val names = sortedSetOf<String>()
+            for (d in loadDeployments()) {
+                if (d.deletedAt == null) {
+                    names += com.novainc.agt.deploy.EnvProfiles
+                        .storedProfiles(d).keys
+                }
+            }
+            names.toList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+
+    override fun databases(): List<DatabaseFileView> =
+        databaseScanner?.scan() ?: emptyList()
+
+    override fun databaseTables(rootKey: String, path: String): List<String>? =
+        databaseReader?.tables(rootKey, path)
+
+    override fun databaseRows(
+        rootKey: String, path: String, table: String, page: Int
+    ): DatabaseRowsView? = databaseReader?.rows(rootKey, path, table, page)
+
+    override fun databaseQuery(
+        rootKey: String, path: String, sql: String
+    ): DatabaseQueryResult =
+        databaseReader?.query(rootKey, path, sql)
+            ?: DatabaseQueryResult(null, "Databases are not wired.")
+
+    override fun domains(): DomainsView {
+        val entries = deployments()
+            .filter { it.slug.isNotEmpty() }
+            .map {
+                DomainEntry(
+                    name = it.name,
+                    address = "${it.slug}-agt.novamail.store",
+                    status = it.status
+                )
+            }
+        return DomainsView(
+            tunnelHostname = try {
+                tunnelHostname()
+            } catch (e: Exception) {
+                ""
+            },
+            tunnelState = try {
+                tunnelState()
+            } catch (e: Exception) {
+                ""
+            },
+            dashboardAddress = "127.0.0.1:18790",
+            entries = entries
+        )
+    }
 
     override fun deploymentLogs(): List<DeploymentLogBlock> =
         loadDeployments()
@@ -212,5 +598,6 @@ class RuntimeDashboardData(
         const val LOG_LINES_PER_DEPLOYMENT = 120
         const val ACTION_LOG_LINES = 100
         const val TIMELINE_EVENTS = 100
+        const val AGENT_RECENT_JOBS = 20
     }
 }

@@ -112,4 +112,19 @@ class MetricSamplerTest {
         assertTrue(snap.cpuSeries.all { it == 10.0 })
         assertTrue(snap.downSeries.all { it == 1000.0 })
     }
+
+    @Test
+    fun memoryPointsAreBoundedAndRefuseNonsense() {
+        val sampler = MetricSampler(capacity = 3)
+        sampler.addMemoryPoint(50.0)
+        sampler.addMemoryPoint(-1.0)
+        sampler.addMemoryPoint(101.0)
+        sampler.addMemoryPoint(60.0)
+        sampler.addMemoryPoint(70.0)
+        sampler.addMemoryPoint(80.0)
+        val snap = sampler.snapshot()
+        // The two nonsense points were refused and the ring
+        // kept only the newest three honest ones.
+        assertEquals(listOf(60.0, 70.0, 80.0), snap.memorySeries)
+    }
 }

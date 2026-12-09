@@ -34,7 +34,8 @@ class MetricSampler(private val capacity: Int = DEFAULT_CAPACITY) {
         val upBps: Long?,
         val cpuSeries: List<Double>,
         val downSeries: List<Double>,
-        val upSeries: List<Double>
+        val upSeries: List<Double>,
+        val memorySeries: List<Double> = emptyList()
     )
 
     private var lastAtMs: Long? = null
@@ -50,6 +51,17 @@ class MetricSampler(private val capacity: Int = DEFAULT_CAPACITY) {
     private val cpuPoints = ArrayDeque<Double>()
     private val downPoints = ArrayDeque<Double>()
     private val upPoints = ArrayDeque<Double>()
+    private val memoryPoints = ArrayDeque<Double>()
+
+    /** Feed one instantaneous memory reading (used percent).
+     * Memory is not a counter, so it has its own door: one
+     * point per read, bounded like every other series. A
+     * percent outside 0 to 100 is refused as nonsense. */
+    @Synchronized
+    fun addMemoryPoint(usedPercent: Double) {
+        if (usedPercent < 0.0 || usedPercent > 100.0) return
+        append(memoryPoints, usedPercent)
+    }
 
     /**
      * Feed one counter reading. [cpuBusy] and [cpuTotal]
@@ -109,7 +121,8 @@ class MetricSampler(private val capacity: Int = DEFAULT_CAPACITY) {
         upBps = upBps,
         cpuSeries = cpuPoints.toList(),
         downSeries = downPoints.toList(),
-        upSeries = upPoints.toList()
+        upSeries = upPoints.toList(),
+        memorySeries = memoryPoints.toList()
     )
 
     private fun append(points: ArrayDeque<Double>, value: Double) {

@@ -73,6 +73,7 @@ class DashboardServer(
     private val store: DashboardStore,
     private val data: DashboardData,
     private val terminal: DashboardTerminal,
+    private val actions: DashboardActions = NoopDashboardActions,
     val port: Int = DEFAULT_PORT,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val random: SecureRandom = SecureRandom(),
@@ -161,7 +162,13 @@ class DashboardServer(
         val method: String,
         val path: String,
         val headers: Map<String, String>,
-        val form: Map<String, String>
+        val form: Map<String, String>,
+        val query: Map<String, String> = emptyMap(),
+        /** Every value per form key, for the fields a form
+         * may legitimately repeat (the Settings widget
+         * checkboxes). [form] keeps the last value per key,
+         * as every existing reader expects. */
+        val formValues: Map<String, List<String>> = emptyMap()
     ) {
         fun cookie(name: String): String? {
             val header = headers["cookie"] ?: return null
@@ -188,7 +195,7 @@ class DashboardServer(
                 route(request, client.inetAddress?.hostAddress ?: "unknown")
             } catch (e: Exception) {
                 log("dashboard request failed: ${e.message}")
-                Response(500, DashboardPages.error(store.theme()))
+                Response(500, DashboardPages.error(store.theme(), pageLayout()))
             }
             writeResponse(client, response)
         } catch (e: Exception) {
@@ -225,6 +232,7 @@ class DashboardServer(
                 line.substring(colon + 1).trim()
         }
         var form = emptyMap<String, String>()
+        var formValues = emptyMap<String, List<String>>()
         if (method == "POST") {
             val length = headers["content-length"]?.toIntOrNull() ?: 0
             if (length < 0 || length > MAX_BODY_BYTES) return null
@@ -238,12 +246,33 @@ class DashboardServer(
                 }
                 val type = headers["content-type"] ?: ""
                 if (type.startsWith("application/x-www-form-urlencoded")) {
-                    form = parseForm(String(body, Charsets.UTF_8))
+                    val text = String(body, Charsets.UTF_8)
+                    form = parseForm(text)
+                    formValues = parseFormValues(text)
                 }
             }
         }
         val path = target.substringBefore('?').ifEmpty { "/" }
-        return Request(method, path, headers, form)
+        val query = parseForm(target.substringAfter('?', ""))
+        return Request(method, path, headers, form, query, formValues)
+    }
+
+    /** The multi value form parse: every value a key
+     * carries, in body order. */
+    private fun parseFormValues(body: String): Map<String, List<String>> {
+        val out = LinkedHashMap<String, MutableList<String>>()
+        for (pair in body.split('&')) {
+            if (pair.isEmpty()) continue
+            val kv = pair.split('=', limit = 2)
+            val key = java.net.URLDecoder.decode(kv[0], "UTF-8")
+            val value = if (kv.size == 2) {
+                java.net.URLDecoder.decode(kv[1], "UTF-8")
+            } else {
+                ""
+            }
+            out.getOrPut(key) { mutableListOf() } += value
+        }
+        return out
     }
 
     /** One CRLF (or bare LF) terminated line, capped. */
@@ -315,11 +344,11 @@ class DashboardServer(
             return redirect(request.headers["referer"]?.let { localPath(it) } ?: "/")
         }
         val record = store.passwordRecord()
-            ?: return Response(403, DashboardPages.locked(theme))
+            ?: return Response(403, DashboardPages.locked(theme, pageLayout()))
         return when (request.method) {
             "GET" -> routeGet(request, theme)
             "POST" -> routePost(request, theme, source)
-            else -> Response(405, DashboardPages.notFound(theme, authed = false))
+            else -> Response(405, DashboardPages.notFound(theme, authed = false, layout = pageLayout()))
         }
     }
 
@@ -345,89 +374,467 @@ class DashboardServer(
             "/signin" -> if (authed) {
                 redirect("/")
             } else {
-                Response(200, DashboardPages.signIn(theme, null))
+                Response(200, DashboardPages.signIn(theme, null, pageLayout()))
             }
             "/" -> if (authed) {
                 Response(
                     200,
                     DashboardPages.home(
-                        data.hostStatus(), data.deviceMetrics(), theme
+                        data.hostStatus(), data.deviceMetrics(), theme,
+                        pageLayout(),
+                        widgets = store.overviewWidgets()?.toSet()
                     )
                 )
             } else {
                 redirect("/signin")
             }
             "/deployments" -> if (authed) {
-                Response(200, DashboardPages.deployments(data.deployments(), theme))
+                deploymentsPage(theme, null, true)
             } else {
                 redirect("/signin")
             }
             "/logs" -> if (authed) {
                 Response(
                     200,
-                    DashboardPages.logs(data.deploymentLogs(), data.actionLog(), theme)
+                    DashboardPages.logs(
+                        data.deploymentLogs(), data.actionLog(), theme,
+                        pageLayout()
+                    )
                 )
             } else {
                 redirect("/signin")
             }
             "/timeline" -> if (authed) {
-                Response(200, DashboardPages.timeline(data.timeline(), theme))
+                Response(200, DashboardPages.timeline(data.timeline(), theme, pageLayout()))
             } else {
                 redirect("/signin")
             }
             "/terminal" -> if (session != null) {
                 Response(
                     200,
-                    DashboardPages.terminal(terminal.view(session.tokenHash), theme)
+                    DashboardPages.terminal(
+                        terminal.view(session.tokenHash), theme, pageLayout()
+                    )
                 )
             } else {
                 redirect("/signin")
             }
-            else -> if (authed) {
-                Response(404, DashboardPages.notFound(theme, authed = true))
+            "/databases" -> if (authed) {
+                Response(
+                    200,
+                    DashboardPages.databases(data.databases(), theme, pageLayout())
+                )
             } else {
                 redirect("/signin")
+            }
+            "/databases/view" -> if (authed) {
+                databaseDetailPage(request, theme, null, "")
+            } else {
+                redirect("/signin")
+            }
+            "/domains" -> if (authed) {
+                Response(
+                    200,
+                    DashboardPages.domains(data.domains(), theme, pageLayout())
+                )
+            } else {
+                redirect("/signin")
+            }
+            "/addons" -> if (authed) {
+                addonsPage(theme, null, true)
+            } else {
+                redirect("/signin")
+            }
+            "/registry" -> if (authed) {
+                val query = request.query["q"] ?: ""
+                Response(200, DashboardPages.registry(data.registry(query), query, theme, pageLayout()))
+            } else {
+                redirect("/signin")
+            }
+            "/agents" -> if (authed) {
+                Response(200, DashboardPages.agents(data.agents(), theme, pageLayout()))
+            } else {
+                redirect("/signin")
+            }
+            "/installations" -> if (authed) {
+                Response(
+                    200, DashboardPages.installations(data.installations(), theme, pageLayout())
+                )
+            } else {
+                redirect("/signin")
+            }
+            "/updates" -> if (authed) {
+                updatesPage(theme, null)
+            } else {
+                redirect("/signin")
+            }
+            "/macros" -> if (authed) {
+                Response(200, DashboardPages.macros(data.macros(), theme, pageLayout()))
+            } else {
+                redirect("/signin")
+            }
+            "/resources" -> if (authed) {
+                Response(200, DashboardPages.resources(data.deviceMetrics(), theme, pageLayout()))
+            } else {
+                redirect("/signin")
+            }
+            "/storage" -> if (authed) {
+                Response(200, DashboardPages.storage(data.storageRoots(), theme, pageLayout()))
+            } else {
+                redirect("/signin")
+            }
+            "/extension" -> if (authed) {
+                Response(
+                    200,
+                    DashboardPages.extension(
+                        data.hostStatus(), data.deviceMetrics(),
+                        data.deployments(), theme, pageLayout()
+                    )
+                )
+            } else {
+                redirect("/signin")
+            }
+            "/dock" -> if (authed) {
+                Response(
+                    200,
+                    DashboardPages.dock(
+                        data.hostStatus(), data.deviceMetrics(),
+                        data.deployments(), theme, pageLayout()
+                    )
+                )
+            } else {
+                redirect("/signin")
+            }
+            "/settings" -> if (authed) {
+                settingsPage(session!!, theme, null, true)
+            } else {
+                redirect("/signin")
+            }
+            else -> when {
+                authed && request.path.startsWith("/agents/") -> {
+                    val agentId = request.path.removePrefix("/agents/")
+                    val detail = if (agentId.isEmpty()) null
+                        else data.agentDetail(agentId)
+                    if (detail != null) {
+                        Response(200, DashboardPages.agentDetail(detail, theme, pageLayout()))
+                    } else {
+                        Response(404, DashboardPages.notFound(theme, authed = true, layout = pageLayout()))
+                    }
+                }
+                authed && request.path.startsWith("/storage/") -> {
+                    val key = request.path.removePrefix("/storage/")
+                    val root = data.storageRoots().firstOrNull { it.key == key }
+                    if (root != null) {
+                        Response(
+                            200,
+                            DashboardPages.storageRoot(
+                                root, data.storageEntries(key), theme,
+                                pageLayout()
+                            )
+                        )
+                    } else {
+                        Response(404, DashboardPages.notFound(theme, authed = true, layout = pageLayout()))
+                    }
+                }
+                authed -> Response(404, DashboardPages.notFound(theme, authed = true, layout = pageLayout()))
+                else -> redirect("/signin")
             }
         }
     }
 
-    private fun routePost(request: Request, theme: String, source: String): Response =
-        when (request.path) {
-            "/signin" -> signIn(request, theme, source)
-            "/terminal" -> {
-                val session = currentSession(request)
-                if (session == null) {
-                    redirect("/signin")
-                } else {
-                    val command = request.form["command"] ?: ""
-                    Response(
-                        200,
-                        DashboardPages.terminal(
-                            terminal.runCommand(session.tokenHash, command),
-                            theme
-                        )
-                    )
-                }
+    /** The stored layout choice, read per render so a
+     * change lands on the next page every browser loads. */
+    private fun pageLayout(): String = store.layout()
+
+    /** The Deployments page, with the New deployment form's
+     * choices and an action outcome on top. */
+    private fun deploymentsPage(
+        theme: String, notice: String?, noticeOk: Boolean
+    ): Response = Response(
+        200,
+        DashboardPages.deployments(
+            data.deployments(), theme, pageLayout(), notice, noticeOk,
+            templates = data.templates(),
+            profiles = data.profileChoices()
+        )
+    )
+
+    /** The Add ons page from the three reads, with an
+     * action outcome on top. */
+    private fun addonsPage(
+        theme: String, notice: String?, noticeOk: Boolean
+    ): Response = Response(
+        200,
+        DashboardPages.addons(
+            data.libraryAddons(), data.addonCandidates(),
+            data.libraryRuntimes(), theme, pageLayout(), notice, noticeOk
+        )
+    )
+
+    /** The Updates page from the stored run and the live
+     * running flag. */
+    private fun updatesPage(theme: String, notice: String?): Response = Response(
+        200,
+        DashboardPages.updates(
+            data.updateRun(), actions.updateAllRunning(), theme,
+            pageLayout(), notice
+        )
+    )
+
+    /** One database's page: its tables, the selected
+     * table's rows when a table is named, and a query
+     * outcome when one was just run. A database the scan
+     * no longer lists answers the list page instead of a
+     * detail for a file that is not there. */
+    private fun databaseDetailPage(
+        request: Request,
+        theme: String,
+        queryResult: DatabaseQueryResult?,
+        queryText: String
+    ): Response {
+        val rootKey = request.query["root"] ?: ""
+        val path = request.query["path"] ?: ""
+        val file = data.databases()
+            .firstOrNull { it.rootKey == rootKey && it.path == path }
+            ?: return Response(
+                200,
+                DashboardPages.databases(data.databases(), theme, pageLayout())
+            )
+        val tables = data.databaseTables(rootKey, path)
+        val table = request.query["table"]?.takeIf { it.isNotEmpty() }
+        val page = request.query["page"]?.toIntOrNull() ?: 0
+        val rows = if (table != null && tables != null && table in tables) {
+            data.databaseRows(rootKey, path, table, page)
+        } else {
+            null
+        }
+        return Response(
+            200,
+            DashboardPages.databaseDetail(
+                file, tables, if (rows != null) table else null, rows,
+                queryResult, queryText, theme, pageLayout()
+            )
+        )
+    }
+
+    /** The Settings page for one live session: its session
+     * list marks that session as current. */
+    private fun settingsPage(
+        session: DashboardSessionRecord,
+        theme: String,
+        notice: String?,
+        noticeOk: Boolean
+    ): Response {
+        val sessions = store.liveSessions(nowMs()).map {
+            SessionView(
+                createdAt = it.createdAt,
+                expiresAt = it.expiresAt,
+                current = it.tokenHash == session.tokenHash
+            )
+        }
+        return Response(
+            200,
+            DashboardPages.settings(
+                theme = theme,
+                layout = pageLayout(),
+                sessions = sessions,
+                notice = notice,
+                noticeOk = noticeOk,
+                widgets = store.overviewWidgets(),
+                appVersion = data.appVersion(),
+                specVersion = data.hostStatus().specVersion
+            )
+        )
+    }
+
+    private fun routePost(request: Request, theme: String, source: String): Response {
+        if (request.path == "/signin") return signIn(request, theme, source)
+        if (request.path == "/signout") {
+            request.cookie(COOKIE_NAME)?.let {
+                val tokenHash = PasswordChain.hashToken(it)
+                // The session's shell dies with the
+                // session: sign out is one of its three
+                // closing paths.
+                try { terminal.closeSession(tokenHash) } catch (e: Exception) { }
+                store.removeSession(tokenHash)
             }
-            "/signout" -> {
-                request.cookie(COOKIE_NAME)?.let {
-                    val tokenHash = PasswordChain.hashToken(it)
-                    // The session's shell dies with the
-                    // session: sign out is one of its three
-                    // closing paths.
-                    try { terminal.closeSession(tokenHash) } catch (e: Exception) { }
-                    store.removeSession(tokenHash)
-                }
+            return Response(
+                303, "",
+                mapOf(
+                    "Location" to "/signin",
+                    "Set-Cookie" to "$COOKIE_NAME=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+                )
+            )
+        }
+        // Every remaining post is an action or a page action
+        // and answers only behind a session, exactly like
+        // the terminal post always has: signed out, it
+        // redirects to sign in and nothing runs.
+        val session = currentSession(request)
+            ?: return redirect("/signin")
+        return when (request.path) {
+            "/terminal" -> {
+                val command = request.form["command"] ?: ""
                 Response(
-                    303, "",
-                    mapOf(
-                        "Location" to "/signin",
-                        "Set-Cookie" to "$COOKIE_NAME=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+                    200,
+                    DashboardPages.terminal(
+                        terminal.runCommand(session.tokenHash, command),
+                        theme, pageLayout()
                     )
                 )
             }
-            else -> Response(404, DashboardPages.notFound(theme, authed = false))
+            "/terminal/connect" -> {
+                // Connect is the seam's own view: raising
+                // the view is what starts this session's
+                // shell when none is live.
+                Response(
+                    200,
+                    DashboardPages.terminal(
+                        terminal.view(session.tokenHash), theme, pageLayout()
+                    )
+                )
+            }
+            "/terminal/disconnect" -> {
+                // Disconnect closes this session's shell
+                // through the seam's close path, the same
+                // path sign out takes, and answers the page
+                // in its disconnected state without raising
+                // a new shell to render it.
+                try { terminal.closeSession(session.tokenHash) }
+                catch (e: Exception) { }
+                Response(
+                    200,
+                    DashboardPages.terminal(
+                        TerminalView(
+                            transcript = "",
+                            running = false,
+                            notice = "Disconnected. The shell is closed; " +
+                                "connect to open a new one.",
+                            failed = false
+                        ),
+                        theme, pageLayout()
+                    )
+                )
+            }
+            "/deployments/action" -> {
+                val result = actions.deploymentAction(
+                    request.form["id"] ?: "",
+                    request.form["action"] ?: ""
+                )
+                deploymentsPage(theme, result.message, result.ok)
+            }
+            "/deployments/new" -> {
+                val result = actions.createDeployment(
+                    NewDeploymentRequest(
+                        kind = request.form["kind"] ?: "git",
+                        templateId = request.form["template"] ?: "",
+                        name = request.form["name"] ?: "",
+                        gitUrl = request.form["git"] ?: "",
+                        branch = request.form["branch"] ?: "",
+                        command = request.form["command"] ?: "",
+                        port = request.form["port"]?.toIntOrNull() ?: 0,
+                        profileName = request.form["profile"] ?: ""
+                    )
+                )
+                deploymentsPage(theme, result.message, result.ok)
+            }
+            "/databases/query" -> {
+                val rootKey = request.form["root"] ?: ""
+                val path = request.form["path"] ?: ""
+                val sql = request.form["sql"] ?: ""
+                val result = data.databaseQuery(rootKey, path, sql)
+                val viewRequest = Request(
+                    "GET", "/databases/view", request.headers, emptyMap(),
+                    mapOf("root" to rootKey, "path" to path)
+                )
+                databaseDetailPage(viewRequest, theme, result, sql)
+            }
+            "/settings/layout" -> {
+                val name = request.form["layout"] ?: ""
+                if (store.setLayout(name)) {
+                    settingsPage(session, theme, "Layout saved.", true)
+                } else {
+                    settingsPage(session, theme, "Unknown layout.", false)
+                }
+            }
+            "/settings/widgets" -> {
+                // A checkbox form sends one widget field per
+                // checked box; the multi value parse carries
+                // them all, and the store keeps only the
+                // known card keys.
+                val chosen = request.formValues["widget"] ?: emptyList()
+                store.setOverviewWidgets(chosen)
+                settingsPage(session, theme, "Overview widgets saved.", true)
+            }
+            "/addons/install" -> {
+                val result = actions.installAddon(
+                    request.form["url"] ?: "",
+                    request.form["sha256"] ?: ""
+                )
+                addonsPage(theme, result.message, result.ok)
+            }
+            "/addons/remove" -> {
+                val result = actions.removeAddon(request.form["id"] ?: "")
+                addonsPage(theme, result.message, result.ok)
+            }
+            "/macros/run" -> {
+                val run = actions.runMacro(request.form["name"] ?: "")
+                Response(200, DashboardPages.macros(data.macros(), theme, pageLayout(), run))
+            }
+            "/updates/run" -> {
+                val started = actions.startUpdateAll()
+                updatesPage(
+                    theme,
+                    if (started) {
+                        "Update all started. Its results land here when it finishes."
+                    } else {
+                        "An update all run is already in progress."
+                    }
+                )
+            }
+            "/settings/password" -> {
+                val record = store.passwordRecord()
+                    ?: return Response(403, DashboardPages.locked(theme, pageLayout()))
+                val current = request.form["current"] ?: ""
+                val newPassword = request.form["new"] ?: ""
+                when {
+                    !PasswordChain.verify(current, record) -> settingsPage(
+                        session, theme,
+                        "The current password does not match.", false
+                    )
+                    newPassword.isEmpty() -> settingsPage(
+                        session, theme, "The new password is empty.", false
+                    )
+                    else -> {
+                        store.setPasswordRecord(PasswordChain.create(newPassword))
+                        settingsPage(
+                            session, theme,
+                            "Password changed. Use the new password next time you sign in.",
+                            true
+                        )
+                    }
+                }
+            }
+            "/settings/signout-others" -> {
+                val removed = store.removeOtherSessions(
+                    session.tokenHash, nowMs()
+                )
+                for (hash in removed) {
+                    try { terminal.closeSession(hash) } catch (e: Exception) { }
+                }
+                settingsPage(
+                    session, theme,
+                    if (removed.isEmpty()) {
+                        "No other live sessions to sign out."
+                    } else {
+                        "Signed out ${removed.size} other session(s)."
+                    },
+                    true
+                )
+            }
+            else -> Response(404, DashboardPages.notFound(theme, authed = true, layout = pageLayout()))
         }
+    }
 
     private fun signIn(request: Request, theme: String, source: String): Response {
         val now = nowMs()
@@ -435,12 +842,12 @@ class DashboardServer(
         if (limiter.cooldownUntil > now) {
             val seconds = (limiter.cooldownUntil - now + 999) / 1000
             return Response(
-                429, DashboardPages.tooManyAttempts(theme, seconds),
+                429, DashboardPages.tooManyAttempts(theme, seconds, pageLayout()),
                 mapOf("Retry-After" to seconds.toString())
             )
         }
         val record = store.passwordRecord()
-            ?: return Response(403, DashboardPages.locked(theme))
+            ?: return Response(403, DashboardPages.locked(theme, pageLayout()))
         val presented = request.form["password"] ?: ""
         if (!PasswordChain.verify(presented, record)) {
             synchronized(limiter) {
@@ -451,7 +858,7 @@ class DashboardServer(
                 }
             }
             return Response(
-                401, DashboardPages.signIn(theme, "That password does not match.")
+                401, DashboardPages.signIn(theme, "That password does not match.", pageLayout())
             )
         }
         synchronized(limiter) {
@@ -522,6 +929,11 @@ class DashboardServer(
         private const val MAX_HEADER_BYTES = 16_384
         private const val MAX_BODY_BYTES = 65_536
         private val KNOWN_PATHS =
-            setOf("/", "/deployments", "/logs", "/timeline", "/terminal", "/signin")
+            setOf(
+                "/", "/deployments", "/logs", "/timeline", "/terminal", "/signin",
+                "/addons", "/registry", "/agents", "/installations", "/updates",
+                "/macros", "/resources", "/storage", "/extension", "/settings",
+                "/databases", "/domains"
+            )
     }
 }

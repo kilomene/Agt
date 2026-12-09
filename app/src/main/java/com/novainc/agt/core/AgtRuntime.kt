@@ -148,6 +148,60 @@ class AgtRuntime private constructor(private val context: Context) {
     val dashboardStore = com.novainc.agt.dashboard.DashboardStore(
         File(context.applicationContext.filesDir, "agt/dashboard.json")
     )
+    /** The dashboard Storage section's reader (dashboard
+     * redesign, sections build): the downloads root and the
+     * deployment and agent roots, the same roots the spec
+     * files source covers, resolved against the live stores
+     * on every read. */
+    val dashboardStorageReader =
+        com.novainc.agt.dashboard.DashboardStorageReader(
+            roots = {
+                val roots = mutableListOf(
+                    com.novainc.agt.dashboard.StorageRoot(
+                        "downloads", "Downloads"
+                    )
+                )
+                for (d in store.loadDeployments()) {
+                    if (d.deletedAt == null) {
+                        roots += com.novainc.agt.dashboard.StorageRoot(
+                            "deployment:${d.id}", "Deployment ${d.name}"
+                        )
+                    }
+                }
+                for (a in com.novainc.agt.agent.AgentTrust.storedAgents(
+                    store.loadSettings()
+                )) {
+                    val id = com.novainc.agt.agent.AgentTrust.storedAgentId(a)
+                    roots += com.novainc.agt.dashboard.StorageRoot(
+                        "agent:$id", "Agent $id"
+                    )
+                }
+                roots
+            },
+            dirFor = { key ->
+                val filesDir = context.applicationContext.filesDir
+                when {
+                    key == "downloads" ->
+                        File(filesDir, "agt/downloads")
+                    key.startsWith("deployment:") -> {
+                        val id = key.removePrefix("deployment:")
+                        if (store.loadDeployments().any {
+                                it.id == id && it.deletedAt == null
+                            }
+                        ) {
+                            store.deploymentDir(id)
+                        } else {
+                            null
+                        }
+                    }
+                    key.startsWith("agent:") ->
+                        com.novainc.agt.core.AgentWorkspace(
+                            File(filesDir, "agt")
+                        ).rootFor(key.removePrefix("agent:"))
+                    else -> null
+                }
+            }
+        )
     val dashboardData: com.novainc.agt.dashboard.DashboardData =
         com.novainc.agt.dashboard.RuntimeDashboardData(
             loadDeployments = { store.loadDeployments() },
@@ -163,7 +217,172 @@ class AgtRuntime private constructor(private val context: Context) {
                 ).readRecords()
             },
             actionLogLines = { featureActionLog.readLines() },
-            metricsReader = { deviceMetricsReader.read() }
+            metricsReader = { deviceMetricsReader.read() },
+            loadAddons = { addons.list() },
+            loadCandidates = { addonCandidatesStore.read() },
+            loadRuntimes = { runtimeManager.list() },
+            loadAgents = {
+                com.novainc.agt.agent.AgentTrust.storedAgents(
+                    store.loadSettings()
+                )
+            },
+            loadJobs = { store.loadJobs() },
+            loadInstallations = { installProgressStore.list() },
+            loadUpdateRun = { dashboardStore.updateRun() },
+            loadMacros = { macroStore.load() },
+            linkResolver = { capabilityId, agentId ->
+                when (
+                    val result = featureRegistry.invoke(
+                        capabilityId, mapOf("agent" to agentId)
+                    )
+                ) {
+                    is com.novainc.agt.features.CapabilityResult.Value ->
+                        result.text
+                    else -> null
+                }
+            },
+            storageReader = dashboardStorageReader,
+            loadAppVersion = { com.novainc.agt.BuildConfig.VERSION_NAME },
+            loadTemplates = {
+                com.novainc.agt.deploy.Templates.all.map {
+                    com.novainc.agt.dashboard.TemplateView(it.id, it.name)
+                }
+            },
+            databaseScanner =
+                com.novainc.agt.dashboard.DatabaseScanner(dashboardStorageReader),
+            databaseReader = com.novainc.agt.dashboard.AndroidDatabaseReader(
+                fileFor = { rootKey, path ->
+                    dashboardStorageReader.fileFor(rootKey, path)
+                }
+            ),
+            tunnelState = { tunnel.state.value.name },
+            tunnelHostname = { AgtConfig.TUNNEL_HOSTNAME }
+        )
+    /** The dashboard's actions (dashboard redesign,
+     * sections build): the same engine paths the job plane
+     * uses, behind the dashboard's owner gate and attributed
+     * "dashboard" wherever a store or a run log records who
+     * acted (the macro run's signer id, the update walk's
+     * source, an add on's installedBy). The deployment
+     * actions call the supervisor's own start, stop and
+     * restart: the signed in owner is the phone's owner,
+     * not an agent signer, so the agent gated variants do
+     * not apply and no agent identity is claimed. The macro
+     * run passes the MAIN role with the "dashboard" signer
+     * id through MacroService's own ownership gate, so the
+     * owner reaches every macro on their own phone while the
+     * run log names the dashboard as the runner. */
+    val dashboardActions: com.novainc.agt.dashboard.DashboardActions =
+        com.novainc.agt.dashboard.RuntimeDashboardActions(
+            loadDeployment = { id ->
+                store.loadDeployments()
+                    .firstOrNull { it.id == id && it.deletedAt == null }
+            },
+            displayStatus = { d -> supervisor.displayStatus(d) },
+            startDeployment = { d -> supervisor.start(d) },
+            stopDeployment = { id -> supervisor.stop(id) },
+            restartDeployment = { d -> supervisor.restart(d) },
+            installAddonPath = { url, sha ->
+                addons.installFromUrl(url, sha, "dashboard")
+            },
+            removeAddonPath = { id -> addons.remove(id) },
+            runMacroPath = { name ->
+                when (
+                    val outcome = macroService.run(
+                        name, "dashboard",
+                        com.novainc.agt.core.AgentKey.ROLE_MAIN
+                    )
+                ) {
+                    is com.novainc.agt.deploy.MacroRunOutcome.Ran ->
+                        com.novainc.agt.dashboard.MacroRunView(
+                            name, true,
+                            "Ran ${outcome.macro.name}.",
+                            outcome.exitCode, outcome.tail
+                        )
+                    is com.novainc.agt.deploy.MacroRunOutcome.StartFailed ->
+                        com.novainc.agt.dashboard.MacroRunView(
+                            name, false, outcome.reason, null, ""
+                        )
+                    is com.novainc.agt.deploy.MacroRunOutcome.Refused ->
+                        com.novainc.agt.dashboard.MacroRunView(
+                            name, false, outcome.reason, null, ""
+                        )
+                }
+            },
+            updateWalk = {
+                kotlinx.coroutines.runBlocking {
+                    updateAll.runAll("dashboard", System.currentTimeMillis())
+                }
+            },
+            recordUpdateRun = { started, finished, report ->
+                dashboardStore.setUpdateRun(started, finished, report.items)
+            },
+            createGitDeployment = { url, name, command, port, env ->
+                kotlinx.coroutines.runBlocking {
+                    deployEngine.createFromGit(
+                        url, name, command, port, env = env, owner = ""
+                    )
+                }
+            },
+            createTemplateDeployment = { templateId, name ->
+                val template = com.novainc.agt.deploy.Templates.byId(templateId)
+                    ?: throw IllegalStateException("unknown template $templateId")
+                deployEngine.createFromTemplate(
+                    template,
+                    name.ifEmpty { template.name },
+                    owner = ""
+                )
+            },
+            defineAndActivateProfile = { deploymentId, profileName, values ->
+                deployEngine.setProfile(deploymentId, profileName, values)
+                deployEngine.switchProfile(deploymentId, profileName, "dashboard")
+            },
+            profileEnv = { profileName ->
+                store.loadDeployments()
+                    .filter { it.deletedAt == null }
+                    .firstOrNull {
+                        com.novainc.agt.deploy.EnvProfiles
+                            .storedProfiles(it).containsKey(profileName)
+                    }
+                    ?.let {
+                        com.novainc.agt.deploy.EnvProfiles
+                            .valuesOf(it, profileName)
+                    }
+            },
+            runtimeNote = { deployment ->
+                val detected = try {
+                    com.novainc.agt.deploy.RuntimeDetector.detect(
+                        store.deploymentDir(deployment.id)
+                    )
+                } catch (e: Exception) {
+                    null
+                }
+                if (detected == null || detected.runtime == "unknown") {
+                    ""
+                } else {
+                    val present = try {
+                        runtimeManager.isPresent(detected.runtime)
+                    } catch (e: Exception) {
+                        false
+                    }
+                    if (!present) {
+                        supervisor.noteLog(
+                            deployment.id,
+                            "detected runtime ${detected.runtime} " +
+                                "(from ${detected.evidence}) is not " +
+                                "provisioned on this host"
+                        )
+                    }
+                    if (present) {
+                        "Detected runtime ${detected.runtime}, " +
+                            "provisioned on this host."
+                    } else {
+                        "Detected runtime ${detected.runtime}, not " +
+                            "provisioned on this host; noted in the " +
+                            "deployment log."
+                    }
+                }
+            }
         )
     /** The dashboard's device metrics reader (dashboard
      * redesign, 2026-12-08): the phone's own Android metric
@@ -191,7 +410,8 @@ class AgtRuntime private constructor(private val context: Context) {
             shellFactory = { linux.startShell(linux.homeDir) }
         )
     val dashboardServer = com.novainc.agt.dashboard.DashboardServer(
-        dashboardStore, dashboardData, dashboardTerminal, AgtConfig.DASHBOARD_PORT,
+        dashboardStore, dashboardData, dashboardTerminal,
+        actions = dashboardActions, port = AgtConfig.DASHBOARD_PORT,
         log = { line -> HeartbeatLog.append(context.applicationContext, line) }
     )
     /** Desktop MacroPads (deploy platform, item 31): the
