@@ -403,11 +403,6 @@ fun ShellScreen(
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold
             )
-            Text(
-                "Part of the published shell, verified on this phone",
-                color = AgtColors.TextDim,
-                fontSize = 13.sp
-            )
         }
 
         Spacer(Modifier.height(18.dp))
