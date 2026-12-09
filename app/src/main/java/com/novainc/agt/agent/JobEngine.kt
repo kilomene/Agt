@@ -79,6 +79,13 @@ class JobEngine(
     private var loop: Job? = null
     var hostId: String? = null
 
+    /** The most recent job poll failure in words, cleared by the
+     * next successful poll. The runtime folds it into telemetry,
+     * so a dead poll is visible from outside instead of silent. */
+    @Volatile
+    var lastPollError: String? = null
+        private set
+
     /** Job lifecycle events for the notification catalogue, wired by
      * the runtime: (kind, title, text). */
     var onJobEvent: ((kind: String, title: String, text: String) -> Unit)? = null
@@ -127,10 +134,15 @@ class JobEngine(
                     val hid = hostId
                     if (hid != null && desk.configured) {
                         val jobs = desk.pollJobs(hid)
+                        lastPollError = null
                         for (job in jobs) handle(job)
                     }
                 } catch (e: Exception) {
-                    // Poll failure is not fatal: the next cycle retries.
+                    // Poll failure is not fatal: the next cycle
+                    // retries, and the failure is kept in words so
+                    // telemetry can show it instead of hiding it.
+                    lastPollError =
+                        (e.message ?: e.javaClass.simpleName).take(180)
                 }
                 // Sleep in short slices so a doorbell ring cuts the
                 // wait short: worst case pickup stays 15s, rung pickup
@@ -165,7 +177,15 @@ class JobEngine(
         // "no such agent" even though the revoke had landed.)
         if (!ownedJobIds.add(jobId)) return
         try {
-            if (!desk.claimJob(jobId)) return
+            if (!desk.claimJob(jobId)) {
+                // A refused claim leaves the row pending for a
+                // later poll, so the guard is released here: a
+                // plain return inside the try never reaches the
+                // catch below, and a job refused once would
+                // otherwise be skipped by this process forever.
+                ownedJobIds.remove(jobId)
+                return
+            }
             val settings = store.loadSettings()
             // Trust root: the trusted agents list. Verification tries
             // the main agent's key first (the paired key when there is

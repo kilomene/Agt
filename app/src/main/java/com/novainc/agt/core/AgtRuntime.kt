@@ -960,7 +960,7 @@ class AgtRuntime private constructor(private val context: Context) {
             addProperty("tunnelState", tunnel.state.value.name)
             addProperty("tunnelDetail", tunnel.detail.value.take(160))
             addProperty("tunnelLog", tunnel.recentOutput().joinToString("\n").takeLast(3500))
-            addProperty("syncError", _syncError.value ?: "")
+            addProperty("syncError", _syncError.value ?: jobEngine.lastPollError ?: "")
             addProperty("installStatus", _installStatus.value.take(120))
             addProperty("deployments", store.loadDeployments().size)
             // FeatureHost acceptance, reported so the publisher can
