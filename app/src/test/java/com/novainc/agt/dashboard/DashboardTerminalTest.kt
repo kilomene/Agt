@@ -320,19 +320,23 @@ class DashboardTerminalTest {
     // ---- the gate ----
 
     @Test
-    fun terminalIsLockedBeforeAnyPasswordIsSet() {
+    fun terminalIsBehindTheSetupGateBeforeAnyPasswordIsSet() {
         val f = Fixture(setPassword = false)
         try {
+            // While no password is set, the website is the
+            // first run setup and nothing else: the terminal
+            // address redirects to the home page, where the
+            // setup page lives.
             val page = http(f.port, "GET", "/terminal")
-            assertEquals(403, page.status)
-            assertTrue(page.body.contains("Dashboard locked"))
+            assertEquals(303, page.status)
+            assertEquals("/", page.headers["location"])
             val post = http(
                 f.port, "POST", "/terminal",
                 form = mapOf("command" to "echo hi")
             )
-            assertEquals(403, post.status)
-            assertTrue(post.body.contains("Dashboard locked"))
-            // No shell was started behind the locked gate.
+            assertEquals(303, post.status)
+            assertEquals("/", post.headers["location"])
+            // No shell was started behind the setup gate.
             assertTrue(f.factory.processes.isEmpty())
         } finally {
             f.close()
