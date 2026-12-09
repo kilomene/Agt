@@ -590,6 +590,42 @@ class PocketBaseLeg(
         }
     }
 
+    /**
+     * Insert one published spec row for this host, exactly as
+     * the publisher wrote it to the old store: the body as the
+     * JSON value itself, its signature and the sha256 of its
+     * canonical form beside it. Verification is the caller's
+     * work (the intake door verifies before it calls this);
+     * this leg transports the row unchanged, like submitJob.
+     * Returns the created row.
+     */
+    suspend fun submitFeatureSpec(
+        hostId: String,
+        version: Long,
+        body: JsonObject,
+        signature: String,
+        sha256: String
+    ): JsonObject = withContext(Dispatchers.IO) {
+        createRecord("feature_specs", JsonObject().apply {
+            addProperty("host_id", hostId)
+            addProperty("spec_version", version)
+            add("body", body)
+            addProperty("signature", signature)
+            addProperty("sha256", sha256)
+        })
+    }
+
+    /** This device's host row, or null when no sync cycle has
+     * written one yet. The row carries the telemetry object and
+     * last_seen the sync cycle upserts; the intake door's
+     * telemetry read serves it to the signed caller. */
+    suspend fun fetchHost(deviceId: String): JsonObject? =
+        withContext(Dispatchers.IO) {
+            listRecords(
+                "hosts", "device_id=${literal(deviceId)}", perPage = 1
+            ).firstOrNull()
+        }
+
     private fun featureSpecRow(row: JsonObject): RemoteSpec? {
         val version = row.get("spec_version")?.takeIf { it.isJsonPrimitive }?.asLong
             ?: return null

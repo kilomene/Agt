@@ -416,6 +416,28 @@ class AgtRuntime private constructor(private val context: Context) {
         actions = dashboardActions, port = AgtConfig.DASHBOARD_PORT,
         log = { line -> HeartbeatLog.append(context.applicationContext, line) }
     )
+    /** The desk intake door: the loopback server Phoenix
+     * delivers signed jobs and signed feature specs into the
+     * desk through, and reads job results and host telemetry
+     * back from, now that the desk inside the app has replaced
+     * the hosted store Phoenix used to write to directly. Its
+     * desk seam delegates to the same PocketBase leg the job
+     * engine polls, its host id is this device's id (the key
+     * job and spec rows carry), and its gate is the Ed25519
+     * signature verification the job plane and the feature
+     * path already run. It starts and stops with the runtime,
+     * wrapped so an intake failure can never take the
+     * foreground service down; its own failures land in the
+     * heartbeat log beside the dashboard's. */
+    val intakeDesk: com.novainc.agt.intake.IntakeDesk =
+        com.novainc.agt.intake.PocketBaseIntakeDesk(desk)
+    val intakeServer = com.novainc.agt.intake.IntakeServer(
+        desk = intakeDesk,
+        loadSettings = { store.loadSettings() },
+        hostId = { deviceId() },
+        port = AgtConfig.INTAKE_PORT,
+        log = { line -> HeartbeatLog.append(context.applicationContext, line) }
+    )
     /** Desktop MacroPads (deploy platform, item 31): the
      * macro store (records in files/agt/macros.json, one run
      * log per macro beside it) and the macro service the job
@@ -1301,6 +1323,10 @@ class AgtRuntime private constructor(private val context: Context) {
         // its password gate. A bind failure is logged by the
         // server itself and never gates the start.
         try { dashboardServer.start() } catch (e: Exception) { }
+        // The desk intake door: loopback only, behind its
+        // Ed25519 signature gate. A bind failure is logged by
+        // the server itself and never gates the start.
+        try { intakeServer.start() } catch (e: Exception) { }
         // The tunnel token is baked into the build from the CI secret.
         // No Settings entry exists and none is needed.
         tunnel.start(scope, AgtConfig.TUNNEL_TOKEN)
@@ -1461,6 +1487,7 @@ class AgtRuntime private constructor(private val context: Context) {
         jobEngine.stop()
         try { groupBalancers.stopAll() } catch (e: Exception) { }
         try { dashboardServer.stop() } catch (e: Exception) { }
+        try { intakeServer.stop() } catch (e: Exception) { }
         try { deskSupervisor.stop() } catch (e: Exception) { }
         firebase.stop()
         tunnel.stop()

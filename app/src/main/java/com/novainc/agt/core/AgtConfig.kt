@@ -78,4 +78,16 @@ object AgtConfig {
     // server binds loopback only; the tunnel is the public
     // door, and the password gate is the lock on it.
     const val DASHBOARD_PORT = 18790
+    // The desk intake door: a plain socket HTTP server inside
+    // the app, bound to loopback on this port, through which
+    // Phoenix delivers signed jobs and signed feature specs
+    // into the desk and reads job results and host telemetry
+    // back. 18791 is chosen clear of the desk (18090), the
+    // dashboard (18790) and the watch gate (18788). The server
+    // binds loopback only; the tunnel is the public door, and
+    // the Ed25519 signature gate is the lock on it. There is
+    // no password and no session on this door: every request
+    // carries its own signature, verified against the main
+    // agent's key, exactly as the job plane has always worked.
+    const val INTAKE_PORT = 18791
 }
