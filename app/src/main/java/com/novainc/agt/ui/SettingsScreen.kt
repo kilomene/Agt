@@ -80,8 +80,9 @@ fun SettingsScreen(onBack: () -> Unit) {
             Text("CONNECTION CONFIG", color = AgtColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "The tunnel token and the Supabase anon key live in the repo's GitHub secrets " +
-                    "and are baked into the build. No pasting, no typing, nothing to set up.",
+                "The tunnel token lives in the repo's GitHub secrets and is baked into the build. " +
+                    "The PocketBase desk inside the app makes its own key on this phone. " +
+                    "No pasting, no typing, nothing to set up.",
                 color = AgtColors.TextPrimary, fontSize = 13.sp
             )
             Spacer(Modifier.height(10.dp))
@@ -91,9 +92,9 @@ fun SettingsScreen(onBack: () -> Unit) {
                 if (AgtConfig.TUNNEL_TOKEN.isNotEmpty()) AgtColors.Emerald else AgtColors.Danger
             )
             StatusRow(
-                "Supabase anon key",
-                if (AgtConfig.SUPABASE_ANON_KEY.isNotEmpty()) "Baked into this build" else "Missing from this build",
-                if (AgtConfig.SUPABASE_ANON_KEY.isNotEmpty()) AgtColors.Emerald else AgtColors.Danger
+                "PocketBase desk",
+                "Runs inside this app, key made on this phone",
+                AgtColors.Emerald
             )
             StatusRow(
                 "Phoenix trust key",

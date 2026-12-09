@@ -102,7 +102,9 @@ fun AgentScreen(onOpenConsole: () -> Unit, onSettings: () -> Unit) {
         }
     }
 
-    val live = serviceRunning && runtime.supabase.configured
+    val deskState by runtime.deskSupervisor.state.collectAsState()
+    val live = serviceRunning &&
+        deskState == com.novainc.agt.legs.DeskSupervisor.State.RUNNING
     val shownJobs = if (expanded) jobs.take(30) else jobs.take(3)
 
     Column(
@@ -160,7 +162,7 @@ fun AgentScreen(onOpenConsole: () -> Unit, onSettings: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(14.dp))
-            AgentRow("Channel", "Outbound realtime · Firebase + Supabase", AgtColors.TextPrimary)
+            AgentRow("Channel", "Outbound realtime · Firebase + PocketBase", AgtColors.TextPrimary)
             AgentDivider()
             AgentRow("Job signing", "Ed25519 · verified", AgtColors.Gold)
             AgentDivider()

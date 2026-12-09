@@ -95,6 +95,7 @@ import com.novainc.agt.core.HeartbeatLog
 import com.novainc.agt.core.NetworkMonitor
 import com.novainc.agt.core.Telemetry
 import com.novainc.agt.core.TelemetrySnapshot
+import com.novainc.agt.legs.DeskSupervisor
 import com.novainc.agt.legs.FirebaseLeg
 import com.novainc.agt.legs.TunnelLeg
 import com.novainc.agt.ui.AgentScreen
@@ -948,9 +949,7 @@ internal fun HomeScreen(
     val firebaseState by runtime.firebase.state.collectAsState()
     val firebaseDetail by runtime.firebase.detail.collectAsState()
     val firebaseLatency by runtime.firebase.latencyMs.collectAsState()
-    val supabaseLatency by runtime.supabase.latencyMs.collectAsState()
-    val syncError by runtime.syncError.collectAsState()
-    val lastSyncOkMs by runtime.lastSyncOkMs.collectAsState()
+    val deskState by runtime.deskSupervisor.state.collectAsState()
     val linuxReady by runtime.linuxReady.collectAsState()
     val installing by runtime.installing.collectAsState()
     val installProgress by runtime.installProgress.collectAsState()
@@ -1021,10 +1020,10 @@ internal fun HomeScreen(
     val runningCount = deployments.count { it.status == "running" }
     val tunnelLive = tunnelState == TunnelLeg.State.CONNECTED
     val firebaseLive = firebaseState == FirebaseLeg.State.CONNECTED
-    // Live means a sync cycle actually landed with no error since,
-    // never merely that a key was baked into the build.
-    val supabaseLive = runtime.supabase.configured && lastSyncOkMs > 0L && syncError == null
-    val liveCount = listOf(tunnelLive, firebaseLive, supabaseLive).count { it }
+    // Live means the desk process is up under its supervisor,
+    // never merely that the app is running.
+    val deskLive = deskState == DeskSupervisor.State.RUNNING
+    val liveCount = listOf(tunnelLive, firebaseLive, deskLive).count { it }
 
     Column(
         modifier = Modifier
@@ -1198,19 +1197,16 @@ internal fun HomeScreen(
             )
             LegDivider()
             LegRow(
-                IconKind.Database, "Supabase", "Registry, jobs and history",
+                IconKind.Database, "PocketBase", "The desk inside this app: mailbox, reports and specs",
                 legStateLabel(
-                    supabaseLive,
-                    runtime.supabase.configured && lastSyncOkMs == 0L && syncError == null,
-                    syncError != null
+                    deskLive,
+                    deskState == DeskSupervisor.State.STARTING,
+                    deskState == DeskSupervisor.State.FAILED
                 ),
-                formatLatency(supabaseLatency),
-                when {
-                    syncError != null -> "Sync failing: $syncError"
-                    !runtime.supabase.configured ->
-                        "This build carries no anon key. CI bakes it from the repo secret."
-                    else -> null
-                }
+                "",
+                if (deskState == DeskSupervisor.State.FAILED)
+                    "The desk failed to start. The app keeps retrying on its own."
+                else null
             )
         }
 
