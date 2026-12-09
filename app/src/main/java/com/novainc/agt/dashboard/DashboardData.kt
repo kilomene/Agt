@@ -62,6 +62,18 @@ data class TimelineEvent(
     val detail: String
 )
 
+/** One connection on the Overview's Connections row: the
+ * three legs the app stands on (the Cloudflare tunnel,
+ * Firebase, and the PocketBase desk), each with the state
+ * its own leg reports at render time and a plain detail
+ * line. An empty state means the leg did not answer, and
+ * the page shows it as unknown rather than guessing. */
+data class ConnectionView(
+    val name: String,
+    val state: String,
+    val detail: String
+)
+
 /**
  * The dashboard's read seam over the app's own state: the
  * same stores the spec data sources read (deployments,
@@ -164,6 +176,12 @@ interface DashboardData {
     /** The Domains page: tunnel state and every deployment
      * address, as the stores carry them. */
     fun domains(): DomainsView = DomainsView("", "", "", emptyList())
+
+    /** The Overview's Connections row: the tunnel, Firebase
+     * and the PocketBase desk, each in the state its own leg
+     * reports. A data source with no legs wired answers an
+     * empty list and the Overview renders no row. */
+    fun connections(): List<ConnectionView> = emptyList()
 }
 
 /**
@@ -200,7 +218,9 @@ class RuntimeDashboardData(
     private val databaseScanner: DatabaseScanner? = null,
     private val databaseReader: DatabaseReader? = null,
     private val tunnelState: () -> String = { "" },
-    private val tunnelHostname: () -> String = { "" }
+    private val tunnelHostname: () -> String = { "" },
+    private val firebaseState: () -> String = { "" },
+    private val deskState: () -> String = { "" }
 ) : DashboardData {
 
     /** The metrics reader's answer, guarded the way every
@@ -521,6 +541,44 @@ class RuntimeDashboardData(
             },
             dashboardAddress = "127.0.0.1:18790",
             entries = entries
+        )
+    }
+
+    /** The three legs, each read from its own leg's state
+     * at render time, guarded the way every read here is:
+     * a leg that throws answers an empty state, which the
+     * page shows as unknown. The leg enum names become
+     * plain lowercase words (CONNECTED reads "connected",
+     * NOT_CONFIGURED reads "not configured"). Supabase is
+     * not among them: the PocketBase desk replaced it. */
+    override fun connections(): List<ConnectionView> {
+        fun legState(read: () -> String): String =
+            try {
+                read().lowercase().replace('_', ' ')
+            } catch (e: Exception) {
+                ""
+            }
+        val hostname = try {
+            tunnelHostname()
+        } catch (e: Exception) {
+            ""
+        }
+        return listOf(
+            ConnectionView(
+                name = "Cloudflare tunnel",
+                state = legState(tunnelState),
+                detail = hostname.ifEmpty { "the tunnel to this phone" }
+            ),
+            ConnectionView(
+                name = "Firebase",
+                state = legState(firebaseState),
+                detail = "wake, presence and the spec pointer"
+            ),
+            ConnectionView(
+                name = "PocketBase",
+                state = legState(deskState),
+                detail = "the desk inside this app: mailbox, reports and specs"
+            )
         )
     }
 

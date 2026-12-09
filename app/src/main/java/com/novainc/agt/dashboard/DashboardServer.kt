@@ -382,7 +382,8 @@ class DashboardServer(
                     DashboardPages.home(
                         data.hostStatus(), data.deviceMetrics(), theme,
                         pageLayout(),
-                        widgets = store.overviewWidgets()?.toSet()
+                        widgets = store.overviewWidgets()?.toSet(),
+                        connections = data.connections()
                     )
                 )
             } else {

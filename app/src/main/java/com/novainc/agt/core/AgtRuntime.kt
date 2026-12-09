@@ -256,7 +256,9 @@ class AgtRuntime private constructor(private val context: Context) {
                 }
             ),
             tunnelState = { tunnel.state.value.name },
-            tunnelHostname = { AgtConfig.TUNNEL_HOSTNAME }
+            tunnelHostname = { AgtConfig.TUNNEL_HOSTNAME },
+            firebaseState = { firebase.state.value.name },
+            deskState = { deskSupervisor.state.value.name }
         )
     /** The dashboard's actions (dashboard redesign,
      * sections build): the same engine paths the job plane

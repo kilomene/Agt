@@ -268,6 +268,35 @@ class DashboardPagesTest {
     }
 
     @Test
+    fun homeConnectionsRowShowsTheThreeLegsAndTheirStates() {
+        val connections = listOf(
+            ConnectionView("Cloudflare tunnel", "connected", "tunnel.example"),
+            ConnectionView("Firebase", "connected", "wake, presence and the spec pointer"),
+            ConnectionView("PocketBase", "running", "the desk inside this app")
+        )
+        val html = DashboardPages.home(
+            plainStatus(), fullMetrics(), "dark", connections = connections
+        )
+        assertTrue(html.contains("Connections"))
+        assertTrue(html.contains("Cloudflare tunnel"))
+        assertTrue(html.contains("Firebase"))
+        assertTrue(html.contains("PocketBase"))
+        assertTrue(html.contains(">connected</span>"))
+        assertTrue(html.contains(">running</span>"))
+        // Supabase is gone from the dashboard: the desk replaced it.
+        assertFalse(html.contains("Supabase"))
+        // No connections wired: no row at all.
+        val bare = DashboardPages.home(plainStatus(), fullMetrics(), "dark")
+        assertFalse(bare.contains("Connections"))
+        // A leg that did not answer reads unknown, never a guess.
+        val unknown = DashboardPages.home(
+            plainStatus(), fullMetrics(), "dark",
+            connections = listOf(ConnectionView("Firebase", "", "wake"))
+        )
+        assertTrue(unknown.contains(">unknown</span>"))
+    }
+
+    @Test
     fun lockedAndSignInPagesCarryNoStoreData() {
         val locked = DashboardPages.locked(DashboardSettingsAccess.THEME_DARK)
         assertTrue(locked.contains("Dashboard locked"))

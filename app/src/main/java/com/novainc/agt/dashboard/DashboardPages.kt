@@ -565,6 +565,24 @@ $errorHtml
         return shell("Sign in", theme, "", authed = false, body = body, layout = layout)
     }
 
+    /** The Overview's Connections row: one card per leg,
+     * its state as a badge (an empty state reads unknown)
+     * and its plain detail line. An empty list renders
+     * nothing, so a data source with no legs wired keeps
+     * the Overview exactly as it was. */
+    private fun connectionsHtml(connections: List<ConnectionView>): String {
+        if (connections.isEmpty()) return ""
+        val cards = connections.joinToString("\n") { c ->
+            val state = c.state.ifEmpty { "unknown" }
+            """<div class="card"><div class="label">${Html.esc(c.name)}</div><div class="val"><span class="badge ${statusClass(state)}">${Html.esc(state)}</span></div><div class="metric-cap">${Html.esc(c.detail)}</div></div>"""
+        }
+        return """<h2 class="section">Connections</h2>
+<div class="cards">
+$cards
+</div>
+"""
+    }
+
     /** The Overview: the device line under the title, the
      * hero status card, the metric cards for the readings
      * the phone actually carries, and the store counts as
@@ -574,7 +592,8 @@ $errorHtml
         metrics: DeviceMetrics,
         theme: String,
         layout: String = "sidebar",
-        widgets: Set<String>? = null
+        widgets: Set<String>? = null,
+        connections: List<ConnectionView> = emptyList()
     ): String {
         fun numCard(label: String, value: Int): String =
             """<div class="card"><div class="label">${Html.esc(label)}</div><div class="num">$value</div></div>"""
@@ -597,7 +616,7 @@ $errorHtml
 <a class="hero-link" href="/deployments">Manage services $ICON_ARROW</a>
 </section>
 ${metricCards(metrics, widgets)}
-<h2 class="section">Services</h2>
+${connectionsHtml(connections)}<h2 class="section">Services</h2>
 <div class="cards">
 ${numCard("Deployments running", status.deploymentsRunning)}
 ${numCard("Deployments total", status.deploymentsTotal)}
@@ -1729,7 +1748,7 @@ $items
      * supervisor's vocabulary is running, stopped, starting,
      * crashed and their kin. */
     fun statusClass(status: String): String = when {
-        status == "running" -> "ok"
+        status == "running" || status == "connected" -> "ok"
         status.contains("crash") || status.contains("error") ||
             status.contains("fail") -> "bad"
         status.contains("start") || status.contains("restart") -> "warn"
