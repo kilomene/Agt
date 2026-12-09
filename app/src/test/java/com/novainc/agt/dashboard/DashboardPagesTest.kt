@@ -395,4 +395,112 @@ class DashboardPagesTest {
         assertTrue(locked.contains("""action="/theme""""))
         assertTrue(signIn.contains("""action="/theme""""))
     }
+
+    @Test
+    fun stateChangingFormsCarryTheCsrfFieldWhenATokenIsGiven() {
+        val field = """<input type="hidden" name="csrf" value="tok-123">"""
+
+        // Deployment row actions and the shell's own sign
+        // out form ride on every authed page.
+        val d = DashboardDeployment(
+            id = "d1", name = "plain app", status = "running",
+            port = 8080, slug = "plain-app", activeProfile = "",
+            lastTriggerSource = null, lastTriggerAt = null,
+            createdAt = 1_699_000_000_000L
+        )
+        val deployments = DashboardPages.deployments(
+            listOf(d), DashboardSettingsAccess.THEME_DARK, csrf = "tok-123"
+        )
+        assertTrue(deployments.contains(field))
+        assertTrue(
+            deployments.contains("""action="/signout">$field""")
+        )
+
+        val create = DashboardPages.newDeployment(
+            emptyList(), emptyList(),
+            DashboardSettingsAccess.THEME_DARK, csrf = "tok-123"
+        )
+        assertTrue(create.contains(field))
+
+        val addons = DashboardPages.addons(
+            emptyList(), emptyList(), emptyList(),
+            DashboardSettingsAccess.THEME_DARK, csrf = "tok-123"
+        )
+        assertTrue(addons.contains(field))
+
+        val macros = DashboardPages.macros(
+            listOf(MacroView("Morning check", "Sun")),
+            DashboardSettingsAccess.THEME_DARK, csrf = "tok-123"
+        )
+        assertTrue(macros.contains(field))
+
+        val updates = DashboardPages.updates(
+            null, false, DashboardSettingsAccess.THEME_DARK,
+            csrf = "tok-123"
+        )
+        assertTrue(updates.contains(field))
+
+        val terminal = DashboardPages.terminal(
+            TerminalView("", running = true, notice = null, failed = false),
+            DashboardSettingsAccess.THEME_DARK, csrf = "tok-123"
+        )
+        assertTrue(terminal.contains(field))
+
+        val database = DashboardPages.databaseDetail(
+            DatabaseFileView("downloads", "app.db", 4096L, "Downloads"),
+            listOf("jobs"), null, null, null, "",
+            DashboardSettingsAccess.THEME_DARK, csrf = "tok-123"
+        )
+        assertTrue(database.contains(field))
+
+        // Settings: the layout, widgets, password and sign
+        // out everywhere else forms carry the field, and the
+        // theme forms on the same page do not (the theme post
+        // is pre session by design and carries no token).
+        val settings = DashboardPages.settings(
+            theme = DashboardSettingsAccess.THEME_DARK,
+            sessions = listOf(
+                SessionView(1_000L, 61_000L, current = true),
+                SessionView(2_000L, 62_000L, current = false)
+            ),
+            csrf = "tok-123"
+        )
+        assertTrue(settings.contains(field))
+        assertTrue(
+            settings.contains(
+                """<form method="post" action="/theme" class="inline-form">""" +
+                    """<input type="hidden" name="theme" value="dark">"""
+            )
+        )
+
+        // The sign in form carries the anonymous token it is
+        // handed, as its double submit field.
+        val signIn = DashboardPages.signIn(
+            DashboardSettingsAccess.THEME_DARK, null, csrfToken = "anon-9"
+        )
+        assertTrue(
+            signIn.contains(
+                """<input type="hidden" name="csrf" value="anon-9">"""
+            )
+        )
+    }
+
+    @Test
+    fun noTokenRendersNoCsrfFieldAnywhere() {
+        val d = DashboardDeployment(
+            id = "d1", name = "plain app", status = "running",
+            port = 8080, slug = "plain-app", activeProfile = "",
+            lastTriggerSource = null, lastTriggerAt = null,
+            createdAt = 1_699_000_000_000L
+        )
+        val deployments = DashboardPages.deployments(
+            listOf(d), DashboardSettingsAccess.THEME_DARK
+        )
+        assertFalse(deployments.contains("""name="csrf""""))
+        val signIn = DashboardPages.signIn(
+            DashboardSettingsAccess.THEME_DARK, null
+        )
+        assertFalse(signIn.contains("""name="csrf""""))
+        assertEquals("", DashboardPages.csrfField(""))
+    }
 }

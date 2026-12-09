@@ -6,14 +6,21 @@ import java.io.File
 /**
  * One live dashboard session, as stored: the SHA-256 hex of
  * the session token (never the token), when it was issued
- * and when it ends. A session whose expiry has passed is
- * dead whether or not anything has pruned it yet; the store
- * prunes on read so the file never grows stale rows forever.
+ * and when it ends, and the SHA-256 hex of the session's
+ * CSRF token (never that token either), minted with the
+ * session at sign in. The CSRF hash is empty on records
+ * written before the field existed; such a session cannot
+ * present a matching token, so its state changing posts
+ * are refused until it signs in again. A session whose
+ * expiry has passed is dead whether or not anything has
+ * pruned it yet; the store prunes on read so the file never
+ * grows stale rows forever.
  */
 data class DashboardSessionRecord(
     val tokenHash: String = "",
     val createdAt: Long = 0L,
-    val expiresAt: Long = 0L
+    val expiresAt: Long = 0L,
+    val csrfHash: String = ""
 )
 
 /**
@@ -271,13 +278,23 @@ class DashboardStore(private val file: File) {
     // ---- sessions ----
 
     /** Issue one session: the record of a token hash, its
-     * issue time and its expiry. Expired sessions are pruned
+     * issue time and its expiry, and the hash of the CSRF
+     * token minted with it. Expired sessions are pruned
      * in the same write, so sign in is also the sweeper. */
-    fun addSession(tokenHash: String, createdAt: Long, expiresAt: Long) {
+    fun addSession(
+        tokenHash: String,
+        createdAt: Long,
+        expiresAt: Long,
+        csrfHash: String = ""
+    ) {
         update { s ->
             val live = DashboardSettingsAccess.storedSessions(s)
                 .filter { it.expiresAt > createdAt }
-            s.copy(sessions = live + DashboardSessionRecord(tokenHash, createdAt, expiresAt))
+            s.copy(
+                sessions = live + DashboardSessionRecord(
+                    tokenHash, createdAt, expiresAt, csrfHash
+                )
+            )
         }
     }
 

@@ -395,6 +395,20 @@ h1{font-size:21px}
         return """<form method="post" action="/theme"><input type="hidden" name="theme" value="$next"><button type="submit" class="side-btn" aria-label="Switch theme">$iconSvg<span>$label theme</span></button></form>"""
     }
 
+    /** The hidden CSRF field one state changing form
+     * carries: the session's token, echoed back on the post
+     * so the server can match it against the hash the
+     * session record keeps. An empty token renders no field
+     * at all, which is what every pre session page (and any
+     * render the server could not verify a token for) gets:
+     * its posts are then refused, never silently accepted. */
+    fun csrfField(csrf: String): String =
+        if (csrf.isEmpty()) {
+            ""
+        } else {
+            """<input type="hidden" name="csrf" value="${Html.esc(csrf)}">"""
+        }
+
     private fun shell(
         title: String,
         theme: String,
@@ -402,7 +416,8 @@ h1{font-size:21px}
         authed: Boolean,
         body: String,
         headExtra: String = "",
-        layout: String = "sidebar"
+        layout: String = "sidebar",
+        csrf: String = ""
     ): String {
         val layoutClass = if (layout == "topbar") "layout topbar" else "layout"
         val frame = if (authed) {
@@ -432,7 +447,7 @@ h1{font-size:21px}
                 item("settings", "/settings", ICON_SLIDERS, "Settings") +
                 "</nav>"
             val signOut =
-                """<form method="post" action="/signout"><button type="submit" class="side-btn" aria-label="Sign out">$ICON_OUT<span>Sign out</span></button></form>"""
+                """<form method="post" action="/signout">${csrfField(csrf)}<button type="submit" class="side-btn" aria-label="Sign out">$ICON_OUT<span>Sign out</span></button></form>"""
             val aside = """<aside class="side">
 <div class="brand">${ICON_LAYERS}<span>AGT</span></div>
 $nav
@@ -629,7 +644,18 @@ $frame
         return shell("Locked", theme, "", authed = false, body = body, layout = layout)
     }
 
-    fun signIn(theme: String, error: String?, layout: String = "sidebar"): String {
+    /** The sign in page. [csrfToken] is the anonymous double
+     * submit token the server minted when it served this
+     * page: it rides here as a hidden field and in a cookie,
+     * and the sign in post must present both halves matching
+     * (see DashboardServer). Empty renders no field, and such
+     * a form's post is refused. */
+    fun signIn(
+        theme: String,
+        error: String?,
+        layout: String = "sidebar",
+        csrfToken: String = ""
+    ): String {
         val errorHtml = if (error != null) {
             """<div class="error">${Html.esc(error)}</div>"""
         } else {
@@ -639,7 +665,7 @@ $frame
 <div class="lock">$ICON_LOCK</div>
 <h1>AGT Dashboard</h1>
 <p>Enter the dashboard password to continue.</p>
-<form method="post" action="/signin">
+<form method="post" action="/signin">${csrfField(csrfToken)}
 <label for="pw">Password</label>
 <input type="password" id="pw" name="password" autocomplete="current-password" required>
 <button type="submit" class="primary">Sign in</button>
@@ -677,7 +703,8 @@ $cards
         theme: String,
         layout: String = "sidebar",
         widgets: Set<String>? = null,
-        connections: List<ConnectionView> = emptyList()
+        connections: List<ConnectionView> = emptyList(),
+        csrf: String = ""
     ): String {
         fun numCard(label: String, value: Int): String =
             """<div class="card"><div class="label">${Html.esc(label)}</div><div class="num">$value</div></div>"""
@@ -710,15 +737,15 @@ ${numCard("Spec version", status.specVersion.toInt())}
 <div class="card"><div class="label">Device</div><div class="val">${Html.esc(status.deviceId)}</div></div>
 </div>
 <p class="note">Every value on this page is read live from the phone itself: the counts from its own stores, the device figures from its own counters and sensors.</p>"""
-        return shell("Overview", theme, "home", authed = true, body = body, layout = layout)
+        return shell("Overview", theme, "home", authed = true, body = body, layout = layout, csrf = csrf)
     }
 
     /** One deployment action button: a plain form posting
      * the deployment id and the action to the action route.
      * No JavaScript; the answer is this page again with the
      * outcome shown. */
-    private fun actionForm(id: String, action: String, label: String): String =
-        """<form method="post" action="/deployments/action" class="inline-form"><input type="hidden" name="id" value="${Html.esc(id)}"><input type="hidden" name="action" value="$action"><button type="submit" class="mini-btn">$label</button></form>"""
+    private fun actionForm(id: String, action: String, label: String, csrf: String): String =
+        """<form method="post" action="/deployments/action" class="inline-form">${csrfField(csrf)}<input type="hidden" name="id" value="${Html.esc(id)}"><input type="hidden" name="action" value="$action"><button type="submit" class="mini-btn">$label</button></form>"""
 
     /** The Deployments page: the header row carries the
      * gold New deployment button at its top right, linking
@@ -730,7 +757,8 @@ ${numCard("Spec version", status.specVersion.toInt())}
         theme: String,
         layout: String = "sidebar",
         notice: String? = null,
-        noticeOk: Boolean = true
+        noticeOk: Boolean = true,
+        csrf: String = ""
     ): String {
         val rows = if (list.isEmpty()) {
             """<tr><td colspan="7">No deployments on this phone yet.</td></tr>"""
@@ -743,9 +771,9 @@ ${numCard("Spec version", status.specVersion.toInt())}
                 }
                 val profile = d.activeProfile.ifEmpty { "none" }
                 val address = if (d.slug.isNotEmpty()) "${d.slug}-agt.novamail.store" else "none"
-                val actions = actionForm(d.id, "start", "Start") +
-                    actionForm(d.id, "stop", "Stop") +
-                    actionForm(d.id, "restart", "Restart")
+                val actions = actionForm(d.id, "start", "Start", csrf) +
+                    actionForm(d.id, "stop", "Stop", csrf) +
+                    actionForm(d.id, "restart", "Restart", csrf)
                 """<tr><td>${Html.esc(d.name)}</td><td><span class="badge ${statusClass(d.status)}">${Html.esc(d.status)}</span></td><td>${if (d.port > 0) d.port.toString() else "none"}</td><td>${Html.esc(address)}</td><td>${Html.esc(profile)}</td><td>${Html.esc(trigger)}</td><td>$actions</td></tr>"""
             }
         }
@@ -756,7 +784,7 @@ ${noticeHtml(notice, noticeOk)}<div class="table-wrap"><table>
 <tr><th>Name</th><th>Status</th><th>Port</th><th>Address</th><th>Profile</th><th>Last trigger</th><th>Actions</th></tr>
 $rows
 </table></div>"""
-        return shell("Deployments", theme, "deployments", authed = true, body = body, layout = layout)
+        return shell("Deployments", theme, "deployments", authed = true, body = body, layout = layout, csrf = csrf)
     }
 
     /** The New deployment page: the create form on its own
@@ -773,7 +801,8 @@ $rows
         theme: String,
         layout: String = "sidebar",
         notice: String? = null,
-        noticeOk: Boolean = true
+        noticeOk: Boolean = true,
+        csrf: String = ""
     ): String {
         val templateOptions = templates.joinToString("\n") { t ->
             """<option value="${Html.esc(t.id)}">${Html.esc(t.name)}</option>"""
@@ -783,7 +812,7 @@ $rows
         }
         val body = """<h1>New deployment</h1>
 <p class="sub">Create a deployment through the engine's own create paths.</p>
-${noticeHtml(notice, noticeOk)}<div class="form-card"><form method="post" action="/deployments/new">
+${noticeHtml(notice, noticeOk)}<div class="form-card"><form method="post" action="/deployments/new">${csrfField(csrf)}
 <label for="dkind">Source</label>
 <select id="dkind" name="kind">
 <option value="git">Git repository</option>
@@ -811,7 +840,7 @@ $profileOptions
 <button type="submit" class="primary">Create deployment</button></form>
 <p class="note">Created through the deployment engine's own create paths, the same doors the deploy job uses, and started the same way. A profile choice copies that profile's values onto the new deployment through the engine's profile paths; the values themselves never appear on this page.</p></div>
 <a class="btn-link ghost" href="/deployments">Back to deployments</a>"""
-        return shell("New deployment", theme, "deployments", authed = true, body = body, layout = layout)
+        return shell("New deployment", theme, "deployments", authed = true, body = body, layout = layout, csrf = csrf)
     }
 
     /** A section outcome banner: green for a landed action,
@@ -836,7 +865,8 @@ $profileOptions
         theme: String,
         layout: String = "sidebar",
         notice: String? = null,
-        noticeOk: Boolean = true
+        noticeOk: Boolean = true,
+        csrf: String = ""
     ): String {
         val sb = StringBuilder()
         sb.append("<h1>Add ons</h1>\n")
@@ -858,7 +888,7 @@ $profileOptions
                     .append("</td><td>").append(Html.esc(a.installedBy))
                     .append("</td><td>")
                     .append(
-                        """<form method="post" action="/addons/remove" class="inline-form"><input type="hidden" name="id" value="${Html.esc(a.id)}"><button type="submit" class="mini-btn danger">Remove</button></form>"""
+                        """<form method="post" action="/addons/remove" class="inline-form">${csrfField(csrf)}<input type="hidden" name="id" value="${Html.esc(a.id)}"><button type="submit" class="mini-btn danger">Remove</button></form>"""
                     )
                     .append("</td></tr>\n")
             }
@@ -867,6 +897,7 @@ $profileOptions
         sb.append("\n<h2 class=\"section\">Install an add on</h2>\n")
         sb.append(
             """<div class="form-card"><form method="post" action="/addons/install">""" +
+                csrfField(csrf) +
                 """<label for="aurl">Package URL</label>""" +
                 """<input type="url" id="aurl" name="url" required>""" +
                 """<label for="apin">SHA-256 pin</label>""" +
@@ -901,7 +932,7 @@ $profileOptions
             }
             sb.append("</table></div>")
         }
-        return shell("Add ons", theme, "addons", authed = true, body = sb.toString(), layout = layout)
+        return shell("Add ons", theme, "addons", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
     }
 
     // ---- Registry ----
@@ -909,7 +940,7 @@ $profileOptions
     /** The Registry: deployments and add ons together as
      * registered services, with a plain search form the
      * server answers filtered. No JavaScript. */
-    fun registry(entries: List<RegistryEntry>, query: String, theme: String, layout: String = "sidebar"): String {
+    fun registry(entries: List<RegistryEntry>, query: String, theme: String, layout: String = "sidebar", csrf: String = ""): String {
         val rows = if (entries.isEmpty()) {
             """<tr><td colspan="4">No registered services match.</td></tr>"""
         } else {
@@ -924,12 +955,12 @@ $profileOptions
 <tr><th>Name</th><th>Kind</th><th>Status</th><th>Detail</th></tr>
 $rows
 </table></div>"""
-        return shell("Registry", theme, "registry", authed = true, body = body, layout = layout)
+        return shell("Registry", theme, "registry", authed = true, body = body, layout = layout, csrf = csrf)
     }
 
     // ---- Agents ----
 
-    fun agents(agents: List<AgentSummary>, theme: String, layout: String = "sidebar"): String {
+    fun agents(agents: List<AgentSummary>, theme: String, layout: String = "sidebar", csrf: String = ""): String {
         val rows = if (agents.isEmpty()) {
             """<tr><td colspan="6">No agents admitted to this phone.</td></tr>"""
         } else {
@@ -945,7 +976,7 @@ $rows
 <tr><th>Agent</th><th>Role</th><th>Admitted</th><th>Last activity</th><th>Deployments</th><th>Jobs</th></tr>
 $rows
 </table></div>"""
-        return shell("Agents", theme, "agents", authed = true, body = body, layout = layout)
+        return shell("Agents", theme, "agents", authed = true, body = body, layout = layout, csrf = csrf)
     }
 
     /** One agent's page: its summary, its own deployments,
@@ -953,7 +984,7 @@ $rows
      * buttons only when the capability registry resolved
      * them live for this agent; the values are sensitive
      * and exist only in this render. */
-    fun agentDetail(detail: AgentDetail, theme: String, layout: String = "sidebar"): String {
+    fun agentDetail(detail: AgentDetail, theme: String, layout: String = "sidebar", csrf: String = ""): String {
         val s = detail.summary
         val sb = StringBuilder()
         sb.append("<h1>").append(Html.esc(s.agentId)).append("</h1>\n")
@@ -1038,13 +1069,13 @@ $rows
         }
         return shell(
             "Agent ${s.agentId}", theme, "agents", authed = true,
-            body = sb.toString(), layout = layout
+            body = sb.toString(), layout = layout, csrf = csrf
         )
     }
 
     // ---- Installations ----
 
-    fun installations(records: List<InstallRecordView>, theme: String, layout: String = "sidebar"): String {
+    fun installations(records: List<InstallRecordView>, theme: String, layout: String = "sidebar", csrf: String = ""): String {
         val sb = StringBuilder()
         sb.append("<h1>Installations</h1>\n")
         sb.append("""<p class="sub">Install progress records, running and newest first, exactly as the install paths reported them.</p>""")
@@ -1084,7 +1115,7 @@ $rows
         }
         return shell(
             "Installations", theme, "installations", authed = true,
-            body = sb.toString(), layout = layout
+            body = sb.toString(), layout = layout, csrf = csrf
         )
     }
 
@@ -1095,7 +1126,8 @@ $rows
         running: Boolean,
         theme: String,
         layout: String = "sidebar",
-        notice: String? = null
+        notice: String? = null,
+        csrf: String = ""
     ): String {
         val sb = StringBuilder()
         sb.append("<h1>Updates</h1>\n")
@@ -1106,7 +1138,7 @@ $rows
             sb.append("\n")
         } else {
             sb.append(
-                """<form method="post" action="/updates/run"><button type="submit" class="primary" style="width:auto;padding:12px 26px">Run update all</button></form>"""
+                """<form method="post" action="/updates/run">${csrfField(csrf)}<button type="submit" class="primary" style="width:auto;padding:12px 26px">Run update all</button></form>"""
             )
             sb.append("\n")
         }
@@ -1138,7 +1170,7 @@ $rows
                 sb.append("</table></div>")
             }
         }
-        return shell("Updates", theme, "updates", authed = true, body = sb.toString(), layout = layout)
+        return shell("Updates", theme, "updates", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
     }
 
     // ---- MacroPads ----
@@ -1147,7 +1179,8 @@ $rows
         macros: List<MacroView>,
         theme: String,
         layout: String = "sidebar",
-        lastRun: MacroRunView? = null
+        lastRun: MacroRunView? = null,
+        csrf: String = ""
     ): String {
         val sb = StringBuilder()
         sb.append("<h1>MacroPads</h1>\n")
@@ -1173,13 +1206,13 @@ $rows
                     .append("</td><td>").append(Html.esc(m.icon))
                     .append("</td><td>")
                     .append(
-                        """<form method="post" action="/macros/run" class="inline-form"><input type="hidden" name="name" value="${Html.esc(m.name)}"><button type="submit" class="mini-btn">Run</button></form>"""
+                        """<form method="post" action="/macros/run" class="inline-form">${csrfField(csrf)}<input type="hidden" name="name" value="${Html.esc(m.name)}"><button type="submit" class="mini-btn">Run</button></form>"""
                     )
                     .append("</td></tr>\n")
             }
             sb.append("</table></div>")
         }
-        return shell("MacroPads", theme, "macros", authed = true, body = sb.toString(), layout = layout)
+        return shell("MacroPads", theme, "macros", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
     }
 
     // ---- Resources ----
@@ -1194,7 +1227,7 @@ $rows
         return """<svg class="chart" viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true"><polyline points="$points" fill="none" stroke="$stroke" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
     }
 
-    fun resources(metrics: DeviceMetrics, theme: String, layout: String = "sidebar"): String {
+    fun resources(metrics: DeviceMetrics, theme: String, layout: String = "sidebar", csrf: String = ""): String {
         val sb = StringBuilder()
         sb.append("<h1>Resources</h1>\n")
         sb.append("""<p class="sub">This phone's load, sampled as its dashboard pages are viewed.</p>""")
@@ -1247,12 +1280,12 @@ $rows
         )
         sb.append(chart(metrics.memorySeries, "var(--gold-soft)"))
         sb.append("</div>")
-        return shell("Resources", theme, "resources", authed = true, body = sb.toString(), layout = layout)
+        return shell("Resources", theme, "resources", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
     }
 
     // ---- Storage ----
 
-    fun storage(roots: List<StorageRoot>, theme: String, layout: String = "sidebar"): String {
+    fun storage(roots: List<StorageRoot>, theme: String, layout: String = "sidebar", csrf: String = ""): String {
         val sb = StringBuilder()
         sb.append("<h1>Storage</h1>\n")
         sb.append("""<p class="sub">Read only. The shared downloads folder and the deployment and agent roots, the same roots the spec storage explorer covers.</p>""")
@@ -1268,10 +1301,10 @@ $rows
                 )
             }
         }
-        return shell("Storage", theme, "storage", authed = true, body = sb.toString(), layout = layout)
+        return shell("Storage", theme, "storage", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
     }
 
-    fun storageRoot(root: StorageRoot, entries: List<StorageEntry>, theme: String, layout: String = "sidebar"): String {
+    fun storageRoot(root: StorageRoot, entries: List<StorageEntry>, theme: String, layout: String = "sidebar", csrf: String = ""): String {
         val sb = StringBuilder()
         sb.append("<h1>").append(Html.esc(root.label)).append("</h1>\n")
         sb.append("""<p class="sub"><a href="/storage">All roots</a></p>""")
@@ -1291,7 +1324,7 @@ $rows
             }
             sb.append("</table></div>")
         }
-        return shell("Storage", theme, "storage", authed = true, body = sb.toString(), layout = layout)
+        return shell("Storage", theme, "storage", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
     }
 
     // ---- Extension and Dock ----
@@ -1305,7 +1338,8 @@ $rows
         metrics: DeviceMetrics,
         deployments: List<DashboardDeployment>,
         theme: String,
-        layout: String = "sidebar"
+        layout: String = "sidebar",
+        csrf: String = ""
     ): String {
         fun numCard(label: String, value: Int): String =
             """<div class="card"><div class="label">${Html.esc(label)}</div><div class="num">$value</div></div>"""
@@ -1360,7 +1394,7 @@ $rows
         )) {
             sb.append("""<a class="btn-link ghost" href="$href">$label</a>""")
         }
-        return shell("Extension", theme, "extension", authed = true, body = sb.toString(), layout = layout)
+        return shell("Extension", theme, "extension", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
     }
 
     /** The Dock face: big type, glanceable, meant to stay
@@ -1372,7 +1406,8 @@ $rows
         metrics: DeviceMetrics,
         deployments: List<DashboardDeployment>,
         theme: String,
-        layout: String = "sidebar"
+        layout: String = "sidebar",
+        csrf: String = ""
     ): String {
         val running = deployments.filter { it.status == "running" }
         val items = if (running.isEmpty()) {
@@ -1396,7 +1431,7 @@ $items
         return shell(
             "Dock", theme, "extension", authed = true, body = body,
             headExtra = """<meta http-equiv="refresh" content="30">""",
-            layout = layout
+            layout = layout, csrf = csrf
         )
     }
 
@@ -1415,7 +1450,8 @@ $items
         noticeOk: Boolean = true,
         widgets: List<String>? = null,
         appVersion: String = "",
-        specVersion: Long = 0
+        specVersion: Long = 0,
+        csrf: String = ""
     ): String {
         val sb = StringBuilder()
         sb.append("<h1>Settings</h1>\n")
@@ -1435,14 +1471,15 @@ $items
             )
         }
         sb.append(
-            """<form method="post" action="/settings/layout" class="inline-form"><input type="hidden" name="layout" value="sidebar"><button type="submit" class="mini-btn">Sidebar layout</button></form>"""
+            """<form method="post" action="/settings/layout" class="inline-form">${csrfField(csrf)}<input type="hidden" name="layout" value="sidebar"><button type="submit" class="mini-btn">Sidebar layout</button></form>"""
         )
         sb.append(
-            """<form method="post" action="/settings/layout" class="inline-form"><input type="hidden" name="layout" value="topbar"><button type="submit" class="mini-btn">Top bar layout</button></form>"""
+            """<form method="post" action="/settings/layout" class="inline-form">${csrfField(csrf)}<input type="hidden" name="layout" value="topbar"><button type="submit" class="mini-btn">Top bar layout</button></form>"""
         )
         sb.append("</div>\n")
         sb.append("""<h2 class="section">Overview widgets</h2>""").append("\n")
         sb.append("""<div class="form-card"><form method="post" action="/settings/widgets">""")
+        sb.append(csrfField(csrf))
         val widgetLabels = listOf(
             "cpu" to "CPU load", "temperature" to "Temperature",
             "network" to "Network", "battery" to "Battery",
@@ -1474,6 +1511,7 @@ $items
         sb.append("""<h2 class="section">Dashboard password</h2>""").append("\n")
         sb.append(
             """<div class="form-card"><form method="post" action="/settings/password">""" +
+                csrfField(csrf) +
                 """<label for="cur">Current password</label>""" +
                 """<input type="password" id="cur" name="current" autocomplete="current-password" required>""" +
                 """<label for="new">New password</label>""" +
@@ -1497,11 +1535,11 @@ $items
             sb.append("</table></div>\n")
             if (sessions.size > 1) {
                 sb.append(
-                    """<form method="post" action="/settings/signout-others" style="margin-top:12px"><button type="submit" class="primary" style="width:auto;padding:12px 26px">Sign out everywhere else</button></form>"""
+                    """<form method="post" action="/settings/signout-others" style="margin-top:12px">${csrfField(csrf)}<button type="submit" class="primary" style="width:auto;padding:12px 26px">Sign out everywhere else</button></form>"""
                 )
             }
         }
-        return shell("Settings", theme, "settings", authed = true, body = sb.toString(), layout = layout)
+        return shell("Settings", theme, "settings", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
     }
 
     // ---- Databases ----
@@ -1512,7 +1550,8 @@ $items
     fun databases(
         files: List<DatabaseFileView>,
         theme: String,
-        layout: String = "sidebar"
+        layout: String = "sidebar",
+        csrf: String = ""
     ): String {
         val sb = StringBuilder()
         sb.append("<h1>Databases</h1>\n")
@@ -1535,7 +1574,7 @@ $items
             }
             sb.append("</table></div>")
         }
-        return shell("Databases", theme, "databases", authed = true, body = sb.toString(), layout = layout)
+        return shell("Databases", theme, "databases", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
     }
 
     /** One database open: its tables, one table's rows a
@@ -1549,7 +1588,8 @@ $items
         queryResult: DatabaseQueryResult?,
         queryText: String,
         theme: String,
-        layout: String = "sidebar"
+        layout: String = "sidebar",
+        csrf: String = ""
     ): String {
         val sb = StringBuilder()
         sb.append("<h1>").append(Html.esc(file.path)).append("</h1>\n")
@@ -1560,7 +1600,7 @@ $items
         sb.append("\n")
         if (tables == null) {
             sb.append("""<div class="empty">This file could not be opened as a database.</div>""")
-            return shell("Database", theme, "databases", authed = true, body = sb.toString(), layout = layout)
+            return shell("Database", theme, "databases", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
         }
         sb.append("""<h2 class="section">Tables</h2>""").append("\n")
         if (tables.isEmpty()) {
@@ -1594,6 +1634,7 @@ $items
         sb.append("""<h2 class="section">Query</h2>""").append("\n")
         sb.append(
             """<div class="form-card"><form method="post" action="/databases/query">""" +
+                csrfField(csrf) +
                 """<input type="hidden" name="root" value="${Html.esc(file.rootKey)}">""" +
                 """<input type="hidden" name="path" value="${Html.esc(file.path)}">""" +
                 """<label for="q">One SELECT statement</label>""" +
@@ -1615,7 +1656,7 @@ $items
                 }
             }
         }
-        return shell("Database", theme, "databases", authed = true, body = sb.toString(), layout = layout)
+        return shell("Database", theme, "databases", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
     }
 
     /** One rows view as a table: every column name and
@@ -1673,7 +1714,8 @@ $items
     fun domains(
         view: DomainsView,
         theme: String,
-        layout: String = "sidebar"
+        layout: String = "sidebar",
+        csrf: String = ""
     ): String {
         val sb = StringBuilder()
         sb.append("<h1>Domains</h1>\n")
@@ -1708,10 +1750,10 @@ $items
         sb.append(
             """<p class="note">DNS records are created by the publisher off the phone. This page never creates or changes a DNS record.</p>"""
         )
-        return shell("Domains", theme, "domains", authed = true, body = sb.toString(), layout = layout)
+        return shell("Domains", theme, "domains", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
     }
 
-    fun logs(blocks: List<DeploymentLogBlock>, actionLines: List<String>, theme: String, layout: String = "sidebar"): String {
+    fun logs(blocks: List<DeploymentLogBlock>, actionLines: List<String>, theme: String, layout: String = "sidebar", csrf: String = ""): String {
         val sb = StringBuilder()
         sb.append("<h1>Logs</h1>\n")
         sb.append("""<p class="sub">The newest lines each deployment has written, and the feature action log.</p>""")
@@ -1732,10 +1774,10 @@ $items
         } else {
             sb.append("<pre>").append(Html.esc(actionLines.joinToString("\n"))).append("</pre>")
         }
-        return shell("Logs", theme, "logs", authed = true, body = sb.toString(), layout = layout)
+        return shell("Logs", theme, "logs", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
     }
 
-    fun timeline(events: List<TimelineEvent>, theme: String, layout: String = "sidebar"): String {
+    fun timeline(events: List<TimelineEvent>, theme: String, layout: String = "sidebar", csrf: String = ""): String {
         val body = if (events.isEmpty()) {
             """<h1>Timeline</h1>
 <p class="sub">Nothing recorded yet.</p>
@@ -1750,7 +1792,7 @@ $items
 $items
 </ul>"""
         }
-        return shell("Timeline", theme, "timeline", authed = true, body = body, layout = layout)
+        return shell("Timeline", theme, "timeline", authed = true, body = body, layout = layout, csrf = csrf)
     }
 
     /** The terminal page (deploy platform, item 24): the
@@ -1763,7 +1805,7 @@ $items
      * offered only while a shell is live; a shell that
      * failed to start shows its failure and no form, since
      * there is nothing to run a command in. */
-    fun terminal(view: TerminalView, theme: String, layout: String = "sidebar"): String {
+    fun terminal(view: TerminalView, theme: String, layout: String = "sidebar", csrf: String = ""): String {
         val sb = StringBuilder()
         sb.append("<h1>Terminal</h1>\n")
         sb.append(
@@ -1779,11 +1821,11 @@ $items
             .append("</span></div>\n")
         if (view.running) {
             sb.append(
-                """<form method="post" action="/terminal/disconnect" style="margin-top:10px"><button type="submit" class="mini-btn danger">Disconnect</button></form>"""
+                """<form method="post" action="/terminal/disconnect" style="margin-top:10px">${csrfField(csrf)}<button type="submit" class="mini-btn danger">Disconnect</button></form>"""
             )
         } else {
             sb.append(
-                """<form method="post" action="/terminal/connect" style="margin-top:10px"><button type="submit" class="mini-btn">Connect</button></form>"""
+                """<form method="post" action="/terminal/connect" style="margin-top:10px">${csrfField(csrf)}<button type="submit" class="mini-btn">Connect</button></form>"""
             )
         }
         sb.append("</div>\n")
@@ -1806,13 +1848,14 @@ $items
         if (view.running) {
             sb.append(
                 """<form method="post" action="/terminal" class="term-form">""" +
+                    csrfField(csrf) +
                     """<input type="text" name="command" autocomplete="off" """ +
                     """maxlength="${SessionTerminals.MAX_COMMAND_CHARS}" """ +
                     """aria-label="Command">""" +
                     """<button type="submit" class="primary">Run</button></form>"""
             ).append("\n")
         }
-        return shell("Terminal", theme, "terminal", authed = true, body = sb.toString(), layout = layout)
+        return shell("Terminal", theme, "terminal", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
     }
 
     /** The plain failure page: a rendering or store failure
@@ -1824,10 +1867,32 @@ $items
         return shell("Error", theme, "", authed = false, body = body, layout = layout)
     }
 
-    fun notFound(theme: String, authed: Boolean, layout: String = "sidebar"): String {
+    fun notFound(
+        theme: String,
+        authed: Boolean,
+        layout: String = "sidebar",
+        csrf: String = ""
+    ): String {
         val body = """<h1>Not found</h1>
 <p class="sub">There is no page at this address on the dashboard.</p>"""
-        return shell("Not found", theme, "", authed = authed, body = body, layout = layout)
+        return shell(
+            "Not found", theme, "", authed = authed, body = body,
+            layout = layout, csrf = csrf
+        )
+    }
+
+    /** The refusal page for a post that failed the CSRF or
+     * Origin checks: plain wording, no store data, and the
+     * unsigned frame, so the page itself carries no form a
+     * refused request could ride. The action the post asked
+     * for never ran. */
+    fun forbidden(theme: String, layout: String = "sidebar"): String {
+        val body = """<div class="center"><div class="panel">
+<div class="lock">$ICON_LOCK</div>
+<h1>Request refused</h1>
+<p>This request did not carry the proof the dashboard requires, so nothing was done. Open the dashboard afresh and try again from the page itself.</p>
+</div></div>"""
+        return shell("Refused", theme, "", authed = false, body = body, layout = layout)
     }
 
     /** The sign in page as it answers during a rate limit

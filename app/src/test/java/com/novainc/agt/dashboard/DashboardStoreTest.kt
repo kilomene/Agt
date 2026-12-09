@@ -107,6 +107,34 @@ class DashboardStoreTest {
     }
 
     @Test
+    fun sessionCarriesItsCsrfHashAndOldRecordsReadWithoutOne() {
+        val hash = PasswordChain.hashToken("token-one")
+        val csrfHash = PasswordChain.hashToken("csrf-one")
+        store.addSession(
+            hash, createdAt = 1_000L, expiresAt = 61_000L,
+            csrfHash = csrfHash
+        )
+        val found = store.findSession(hash, nowMs = 30_000L)
+        assertTrue(found != null)
+        assertEquals(csrfHash, found!!.csrfHash)
+        // A reload of the store still holds the hash.
+        assertEquals(
+            csrfHash,
+            DashboardStore(file).findSession(hash, 30_000L)!!.csrfHash
+        )
+        // A session issued without one (every record written
+        // before the field existed) reads back with the
+        // empty hash, which the server treats as no token
+        // can match.
+        val legacy = PasswordChain.hashToken("token-legacy")
+        store.addSession(legacy, createdAt = 1_000L, expiresAt = 61_000L)
+        assertEquals(
+            "",
+            store.findSession(legacy, nowMs = 30_000L)!!.csrfHash
+        )
+    }
+
+    @Test
     fun addingASessionPrunesExpiredOnes() {
         val dead = PasswordChain.hashToken("token-dead")
         val live = PasswordChain.hashToken("token-live")

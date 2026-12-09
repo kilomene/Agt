@@ -360,13 +360,23 @@ class DashboardSectionsTest {
     ) {
         fun cookieValue(name: String): String? {
             val setCookie = headers["set-cookie"] ?: return null
-            for (part in setCookie.split(';')) {
-                val kv = part.trim().split('=', limit = 2)
-                if (kv.size == 2 && kv[0] == name) return kv[1]
+            // A response can set several cookies; the parser
+            // keeps every Set-Cookie line, joined by newlines.
+            for (line in setCookie.split('\n')) {
+                for (part in line.split(';')) {
+                    val kv = part.trim().split('=', limit = 2)
+                    if (kv.size == 2 && kv[0] == name) return kv[1]
+                }
             }
             return null
         }
     }
+
+    /** The CSRF token each session was issued, by session
+     * token: the client half of the dashboard's CSRF pair,
+     * carried the way a browser carries it (the cookie on
+     * every request, the field in every form). */
+    private val csrfBySession = HashMap<String, String>()
 
     private fun http(
         port: Int,
@@ -374,16 +384,35 @@ class DashboardSectionsTest {
         path: String,
         form: Map<String, String>? = null,
         cookie: String? = null,
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        rawCookie: String? = null
     ): HttpResult {
-        val body = form?.entries?.joinToString("&") { (k, v) ->
+        // A browser's form always carries the session's CSRF
+        // field; the client adds it the same way, unless the
+        // form already names one.
+        var effectiveForm = form
+        val csrf = cookie?.let { csrfBySession[it] }
+        if (method == "POST" && cookie != null && csrf != null) {
+            val base = effectiveForm ?: emptyMap()
+            if (!base.containsKey("csrf")) {
+                effectiveForm = base + ("csrf" to csrf)
+            }
+        }
+        val body = effectiveForm?.entries?.joinToString("&") { (k, v) ->
             "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
         }
         val request = StringBuilder()
         request.append("$method $path HTTP/1.1\r\n")
-        request.append("Host: 127.0.0.1\r\n")
-        if (cookie != null) {
-            request.append("Cookie: ${DashboardServer.COOKIE_NAME}=$cookie\r\n")
+        request.append("Host: 127.0.0.1:$port\r\n")
+        if (rawCookie != null) {
+            request.append("Cookie: $rawCookie\r\n")
+        } else if (cookie != null) {
+            val csrfPart = csrf?.let {
+                "; ${DashboardServer.CSRF_COOKIE_NAME}=$it"
+            } ?: ""
+            request.append(
+                "Cookie: ${DashboardServer.COOKIE_NAME}=$cookie$csrfPart\r\n"
+            )
         }
         for ((k, v) in extraHeaders) request.append("$k: $v\r\n")
         if (body != null) {
@@ -408,22 +437,43 @@ class DashboardSectionsTest {
             for (line in lines.drop(1)) {
                 val colon = line.indexOf(':')
                 if (colon > 0) {
-                    headers[line.substring(0, colon).trim().lowercase()] =
-                        line.substring(colon + 1).trim()
+                    val key = line.substring(0, colon).trim().lowercase()
+                    val value = line.substring(colon + 1).trim()
+                    headers[key] = if (key in headers) {
+                        headers[key] + "\n" + value
+                    } else {
+                        value
+                    }
                 }
             }
             return HttpResult(status, headers, responseBody)
         }
     }
 
-    private fun sessionCookie(f: Fixture, presented: String = password): String {
-        val result = http(
-            f.port, "POST", "/signin", form = mapOf("password" to presented)
+    /** One sign in attempt the way a browser makes it: load
+     * the sign in page, take the anonymous double submit
+     * token it sets, and post the password with the token as
+     * both the cookie and the form field. */
+    private fun signInAttempt(f: Fixture, presented: String): HttpResult {
+        val page = http(f.port, "GET", "/signin")
+        val anon = page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
+        assertNotNull(anon)
+        return http(
+            f.port, "POST", "/signin",
+            form = mapOf("password" to presented, "csrf" to anon!!),
+            rawCookie = "${DashboardServer.ANON_COOKIE_NAME}=$anon"
         )
+    }
+
+    private fun sessionCookie(f: Fixture, presented: String = password): String {
+        val result = signInAttempt(f, presented)
         assertEquals(303, result.status)
         val cookie = result.cookieValue(DashboardServer.COOKIE_NAME)
         assertNotNull(cookie)
-        return cookie!!
+        val csrf = result.cookieValue(DashboardServer.CSRF_COOKIE_NAME)
+        assertNotNull(csrf)
+        csrfBySession[cookie!!] = csrf!!
+        return cookie
     }
 
     private val sectionPaths = listOf(
@@ -440,18 +490,31 @@ class DashboardSectionsTest {
         rawBody: String,
         cookie: String? = null
     ): HttpResult {
+        // The session's CSRF field rides the raw body too,
+        // the way the page's own form would send it.
+        val csrf = cookie?.let { csrfBySession[it] }
+        val fullBody = if (csrf != null) {
+            "$rawBody&csrf=${URLEncoder.encode(csrf, "UTF-8")}"
+        } else {
+            rawBody
+        }
         val request = StringBuilder()
         request.append("POST $path HTTP/1.1\r\n")
-        request.append("Host: 127.0.0.1\r\n")
+        request.append("Host: 127.0.0.1:$port\r\n")
         if (cookie != null) {
-            request.append("Cookie: ${DashboardServer.COOKIE_NAME}=$cookie\r\n")
+            val csrfPart = csrf?.let {
+                "; ${DashboardServer.CSRF_COOKIE_NAME}=$it"
+            } ?: ""
+            request.append(
+                "Cookie: ${DashboardServer.COOKIE_NAME}=$cookie$csrfPart\r\n"
+            )
         }
         request.append("Content-Type: application/x-www-form-urlencoded\r\n")
         request.append(
-            "Content-Length: ${rawBody.toByteArray(Charsets.UTF_8).size}\r\n"
+            "Content-Length: ${fullBody.toByteArray(Charsets.UTF_8).size}\r\n"
         )
         request.append("\r\n")
-        request.append(rawBody)
+        request.append(fullBody)
         Socket(InetAddress.getByName("127.0.0.1"), port).use { socket ->
             socket.soTimeout = 10_000
             val out = socket.getOutputStream()
@@ -775,9 +838,7 @@ class DashboardSectionsTest {
             assertEquals(200, changed.status)
             assertTrue(changed.body.contains("Password changed."))
             // The old password now fails and the new one works.
-            val oldAttempt = http(
-                f.port, "POST", "/signin", form = mapOf("password" to password)
-            )
+            val oldAttempt = signInAttempt(f, password)
             assertEquals(401, oldAttempt.status)
             sessionCookie(f, newPassword)
         } finally {

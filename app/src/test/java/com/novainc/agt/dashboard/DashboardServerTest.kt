@@ -141,13 +141,23 @@ class DashboardServerTest {
     ) {
         fun cookieValue(name: String): String? {
             val setCookie = headers["set-cookie"] ?: return null
-            for (part in setCookie.split(';')) {
-                val kv = part.trim().split('=', limit = 2)
-                if (kv.size == 2 && kv[0] == name) return kv[1]
+            // A response can set several cookies; the parser
+            // keeps every Set-Cookie line, joined by newlines.
+            for (line in setCookie.split('\n')) {
+                for (part in line.split(';')) {
+                    val kv = part.trim().split('=', limit = 2)
+                    if (kv.size == 2 && kv[0] == name) return kv[1]
+                }
             }
             return null
         }
     }
+
+    /** The CSRF token each session was issued, by session
+     * token: the client half of the dashboard's CSRF pair,
+     * carried the way a browser carries it (the cookie on
+     * every request, the field in every form). */
+    private val csrfBySession = HashMap<String, String>()
 
     private fun http(
         port: Int,
@@ -155,16 +165,37 @@ class DashboardServerTest {
         path: String,
         form: Map<String, String>? = null,
         cookie: String? = null,
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        rawCookie: String? = null,
+        sendCsrf: Boolean = true
     ): HttpResult {
-        val body = form?.entries?.joinToString("&") { (k, v) ->
+        // A browser's form always carries the session's CSRF
+        // field; the client adds it the same way, unless the
+        // form already names one (the refusal tests) or the
+        // test turns it off.
+        var effectiveForm = form
+        val csrf = cookie?.let { csrfBySession[it] }
+        if (method == "POST" && cookie != null && csrf != null && sendCsrf) {
+            val base = effectiveForm ?: emptyMap()
+            if (!base.containsKey("csrf")) {
+                effectiveForm = base + ("csrf" to csrf)
+            }
+        }
+        val body = effectiveForm?.entries?.joinToString("&") { (k, v) ->
             "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
         }
         val request = StringBuilder()
         request.append("$method $path HTTP/1.1\r\n")
-        request.append("Host: 127.0.0.1\r\n")
-        if (cookie != null) {
-            request.append("Cookie: ${DashboardServer.COOKIE_NAME}=$cookie\r\n")
+        request.append("Host: 127.0.0.1:$port\r\n")
+        if (rawCookie != null) {
+            request.append("Cookie: $rawCookie\r\n")
+        } else if (cookie != null) {
+            val csrfPart = csrf?.let {
+                "; ${DashboardServer.CSRF_COOKIE_NAME}=$it"
+            } ?: ""
+            request.append(
+                "Cookie: ${DashboardServer.COOKIE_NAME}=$cookie$csrfPart\r\n"
+            )
         }
         for ((k, v) in extraHeaders) request.append("$k: $v\r\n")
         if (body != null) {
@@ -189,23 +220,51 @@ class DashboardServerTest {
             for (line in lines.drop(1)) {
                 val colon = line.indexOf(':')
                 if (colon > 0) {
-                    headers[line.substring(0, colon).trim().lowercase()] =
-                        line.substring(colon + 1).trim()
+                    val key = line.substring(0, colon).trim().lowercase()
+                    val value = line.substring(colon + 1).trim()
+                    headers[key] = if (key in headers) {
+                        headers[key] + "\n" + value
+                    } else {
+                        value
+                    }
                 }
             }
             return HttpResult(status, headers, responseBody)
         }
     }
 
-    private fun signIn(f: Fixture, presented: String): HttpResult =
-        http(f.port, "POST", "/signin", form = mapOf("password" to presented))
+    /** One sign in attempt the way a browser makes it: load
+     * the sign in page, take the anonymous double submit
+     * token it sets, and post the password with the token as
+     * both the cookie and the form field. A locked dashboard
+     * sets no token; the post then goes without the pair and
+     * answers with the locked refusal, as it always has. */
+    private fun signIn(f: Fixture, presented: String): HttpResult {
+        val page = http(f.port, "GET", "/signin")
+        val anon = page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
+        return if (anon != null) {
+            http(
+                f.port, "POST", "/signin",
+                form = mapOf("password" to presented, "csrf" to anon),
+                rawCookie = "${DashboardServer.ANON_COOKIE_NAME}=$anon"
+            )
+        } else {
+            http(
+                f.port, "POST", "/signin",
+                form = mapOf("password" to presented)
+            )
+        }
+    }
 
     private fun sessionCookie(f: Fixture): String {
         val result = signIn(f, password)
         assertEquals(303, result.status)
         val cookie = result.cookieValue(DashboardServer.COOKIE_NAME)
         assertNotNull(cookie)
-        return cookie!!
+        val csrf = result.cookieValue(DashboardServer.CSRF_COOKIE_NAME)
+        assertNotNull(csrf)
+        csrfBySession[cookie!!] = csrf!!
+        return cookie
     }
 
     // ---- the gate ----
@@ -282,6 +341,12 @@ class DashboardServerTest {
             assertTrue(setCookie.contains("HttpOnly"))
             assertTrue(setCookie.contains("SameSite=Strict"))
             assertTrue(setCookie.contains("Path=/"))
+            // The session cookie carries Secure: the remote
+            // path is HTTPS through the tunnel.
+            assertTrue(setCookie.contains("Secure"))
+            // And the session's CSRF token rides its own
+            // cookie beside it.
+            assertNotNull(result.cookieValue(DashboardServer.CSRF_COOKIE_NAME))
             val cookie = result.cookieValue(DashboardServer.COOKIE_NAME)!!
 
             val home = http(f.port, "GET", "/", cookie = cookie)
@@ -435,21 +500,227 @@ class DashboardServerTest {
                 form = mapOf("theme" to "light"),
                 cookie = cookie,
                 extraHeaders = mapOf(
-                    "Referer" to "http://agt.novamail.store/deployments"
+                    "Referer" to "http://127.0.0.1:${f.port}/deployments"
                 )
             )
             assertEquals(303, switched.status)
             assertEquals("/deployments", switched.headers["location"])
-            // A foreign referer never becomes the redirect.
-            val foreign = http(
+            // A same host referer outside the known paths
+            // falls back to the home page, never to the
+            // referer's own path.
+            val unlisted = http(
                 f.port, "POST", "/theme",
                 form = mapOf("theme" to "dark"),
+                cookie = cookie,
+                extraHeaders = mapOf(
+                    "Referer" to "http://127.0.0.1:${f.port}/elsewhere"
+                )
+            )
+            assertEquals(303, unlisted.status)
+            assertEquals("/", unlisted.headers["location"])
+            // A foreign referer refuses the post outright
+            // under Origin validation, and the theme stands.
+            val foreign = http(
+                f.port, "POST", "/theme",
+                form = mapOf("theme" to "light"),
                 cookie = cookie,
                 extraHeaders = mapOf(
                     "Referer" to "https://example.invalid/elsewhere"
                 )
             )
-            assertEquals("/", foreign.headers["location"])
+            assertEquals(403, foreign.status)
+            assertEquals(
+                DashboardSettingsAccess.THEME_DARK,
+                DashboardStore(File(f.dir, "dashboard.json")).theme()
+            )
+        } finally {
+            f.close()
+        }
+    }
+
+    // ---- CSRF and Origin ----
+
+    @Test
+    fun stateChangingPostNeedsTheSessionCsrfToken() {
+        val f = Fixture(setPassword = true)
+        try {
+            val cookie = sessionCookie(f)
+            // No token field at all: refused, nothing saved.
+            val missing = http(
+                f.port, "POST", "/settings/layout",
+                form = mapOf("layout" to "topbar"),
+                cookie = cookie, sendCsrf = false
+            )
+            assertEquals(403, missing.status)
+            assertTrue(missing.body.contains("Request refused"))
+            assertEquals(
+                DashboardSettingsAccess.LAYOUT_SIDEBAR,
+                DashboardStore(File(f.dir, "dashboard.json")).layout()
+            )
+            // A wrong token: refused the same way.
+            val wrong = http(
+                f.port, "POST", "/settings/layout",
+                form = mapOf("layout" to "topbar", "csrf" to "not-the-token"),
+                cookie = cookie
+            )
+            assertEquals(403, wrong.status)
+            assertEquals(
+                DashboardSettingsAccess.LAYOUT_SIDEBAR,
+                DashboardStore(File(f.dir, "dashboard.json")).layout()
+            )
+            // The session's own token: the post runs.
+            val accepted = http(
+                f.port, "POST", "/settings/layout",
+                form = mapOf("layout" to "topbar"),
+                cookie = cookie
+            )
+            assertEquals(200, accepted.status)
+            assertTrue(accepted.body.contains("Layout saved."))
+            assertEquals(
+                DashboardSettingsAccess.LAYOUT_TOPBAR,
+                DashboardStore(File(f.dir, "dashboard.json")).layout()
+            )
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test
+    fun postFromAForeignOriginIsRefusedBeforeRouting() {
+        val f = Fixture(setPassword = true)
+        try {
+            val cookie = sessionCookie(f)
+            // A foreign Origin refuses even a post that
+            // carries a valid session and CSRF token.
+            val foreign = http(
+                f.port, "POST", "/settings/layout",
+                form = mapOf("layout" to "topbar"),
+                cookie = cookie,
+                extraHeaders = mapOf("Origin" to "https://evil.example")
+            )
+            assertEquals(403, foreign.status)
+            assertEquals(
+                DashboardSettingsAccess.LAYOUT_SIDEBAR,
+                DashboardStore(File(f.dir, "dashboard.json")).layout()
+            )
+            // The same post from the dashboard's own origin
+            // runs.
+            val own = http(
+                f.port, "POST", "/settings/layout",
+                form = mapOf("layout" to "topbar"),
+                cookie = cookie,
+                extraHeaders = mapOf(
+                    "Origin" to "http://127.0.0.1:${f.port}"
+                )
+            )
+            assertEquals(200, own.status)
+            // And the pre session theme post is guarded by
+            // the same check: a foreign Origin refuses it
+            // before the theme can move.
+            val themed = http(
+                f.port, "POST", "/theme",
+                form = mapOf("theme" to "light"),
+                extraHeaders = mapOf("Origin" to "https://evil.example")
+            )
+            assertEquals(403, themed.status)
+            assertEquals(
+                DashboardSettingsAccess.THEME_DARK,
+                DashboardStore(File(f.dir, "dashboard.json")).theme()
+            )
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test
+    fun legacySessionWithoutACsrfHashFailsClosedButCanSignOut() {
+        val f = Fixture(setPassword = true)
+        try {
+            // A session recorded the way stores wrote it
+            // before the CSRF field existed: a token hash and
+            // no CSRF hash beside it.
+            val token = "legacy-token"
+            val now = f.clock.get()
+            f.store.addSession(
+                PasswordChain.hashToken(token), now, now + 60_000L
+            )
+            // The session itself is live: its pages render.
+            val home = http(f.port, "GET", "/", cookie = token)
+            assertEquals(200, home.status)
+            // But no token can ever match its empty hash, so
+            // its state changing posts are refused until it
+            // signs in again under the new shape.
+            val action = http(
+                f.port, "POST", "/settings/layout",
+                form = mapOf("layout" to "topbar", "csrf" to "anything"),
+                cookie = token
+            )
+            assertEquals(403, action.status)
+            // Sign out stays open to it, token field or not:
+            // a stale session must always be closable.
+            val out = http(f.port, "POST", "/signout", cookie = token)
+            assertEquals(303, out.status)
+            assertTrue(
+                DashboardSettingsAccess.storedSessions(f.store.load()).isEmpty()
+            )
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test
+    fun signInNeedsTheDoubleSubmitPair() {
+        val f = Fixture(setPassword = true)
+        try {
+            // Serving the page sets the anonymous token as a
+            // cookie and embeds the same value in the form.
+            val page = http(f.port, "GET", "/signin")
+            assertEquals(200, page.status)
+            val anon = page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
+            assertNotNull(anon)
+            assertTrue(page.body.contains("""name="csrf" value="$anon""""))
+            val anonSetCookie = page.headers["set-cookie"] ?: ""
+            assertTrue(anonSetCookie.contains("HttpOnly"))
+            assertTrue(anonSetCookie.contains("Secure"))
+
+            // No pair at all: refused before the password is
+            // even judged, and no failure is counted (the
+            // right pair still signs in below).
+            val bare = http(
+                f.port, "POST", "/signin",
+                form = mapOf("password" to password)
+            )
+            assertEquals(403, bare.status)
+            // Cookie without the matching field: refused.
+            val half = http(
+                f.port, "POST", "/signin",
+                form = mapOf("password" to password, "csrf" to "different"),
+                rawCookie = "${DashboardServer.ANON_COOKIE_NAME}=$anon"
+            )
+            assertEquals(403, half.status)
+            // Field without the cookie: refused.
+            val otherHalf = http(
+                f.port, "POST", "/signin",
+                form = mapOf("password" to password, "csrf" to anon!!)
+            )
+            assertEquals(403, otherHalf.status)
+            assertTrue(
+                DashboardSettingsAccess.storedSessions(f.store.load()).isEmpty()
+            )
+            // The matching pair with the right password signs
+            // in, and the anonymous cookie is cleared as the
+            // session and CSRF cookies land.
+            val ok = http(
+                f.port, "POST", "/signin",
+                form = mapOf("password" to password, "csrf" to anon),
+                rawCookie = "${DashboardServer.ANON_COOKIE_NAME}=$anon"
+            )
+            assertEquals(303, ok.status)
+            assertNotNull(ok.cookieValue(DashboardServer.COOKIE_NAME))
+            assertNotNull(ok.cookieValue(DashboardServer.CSRF_COOKIE_NAME))
+            assertEquals(
+                "", ok.cookieValue(DashboardServer.ANON_COOKIE_NAME)
+            )
         } finally {
             f.close()
         }

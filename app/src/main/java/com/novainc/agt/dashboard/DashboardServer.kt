@@ -7,6 +7,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Collections
 
@@ -46,8 +47,42 @@ import java.util.Collections
  * Sessions: a successful sign in mints a random token
  * (PasswordChain.newSessionToken). Only its SHA-256 hex is
  * stored, with an expiry; the token rides a cookie with
- * HttpOnly and SameSite=Strict. Sign out destroys the
- * stored session, so the cookie dies with it.
+ * HttpOnly, SameSite=Strict and Secure. Secure is honest
+ * here: the dashboard's remote path is HTTPS through the
+ * tunnel, and localhost is a trustworthy origin for the
+ * on phone browser, so the cookie still flows on the
+ * loopback address the owner actually uses. Sign out
+ * destroys the stored session, so the cookie dies with it.
+ *
+ * CSRF: a second, independent token is minted with each
+ * session. Only its SHA-256 hex is kept, on the session
+ * record beside the session token's own hash; the raw
+ * token rides its own cookie (same attributes) and every
+ * state changing form the pages render carries it as a
+ * hidden field. A state changing post whose field is
+ * missing, or whose hash does not match the session
+ * record's, is refused 403 before any action runs. The
+ * token a page embeds is taken from the request's CSRF
+ * cookie and only when that cookie's hash matches the
+ * session record, so a page never prints a token the
+ * server would not accept. Sessions recorded before the
+ * CSRF field existed carry no hash and cannot match, so
+ * their posts are refused until they sign in again (sign
+ * out itself stays open to them, so a stale session can
+ * always be closed). The sign in form is pre session, so
+ * it runs the double submit pattern instead: serving the
+ * sign in page mints an anonymous token, sets it as a
+ * cookie and embeds it as the form's hidden field, and
+ * the sign in post must present both halves matching.
+ *
+ * Origin: every post, in every gate state, is checked
+ * before routing. When an Origin header is present its
+ * host must equal the request's Host header; when Origin
+ * is absent but a Referer is present, the same check
+ * applies to the Referer. A mismatch (or a source that
+ * does not parse to a host at all) is refused 403. A post
+ * carrying neither header has nothing to compare and is
+ * allowed through to the other gates.
  *
  * Rate limiting: failed sign ins count per source address
  * in memory. At [maxFailures] consecutive failures the
@@ -62,7 +97,13 @@ import java.util.Collections
  * record, and the theme switch sits on every page,
  * including the sign in and locked pages, by the owner's
  * item 16 wording (switchable from every page). It reads
- * and writes nothing else.
+ * and writes nothing else. It carries no CSRF token, by
+ * choice: it is pre session by design (it sits on the
+ * sign in and locked pages, where no session token can
+ * exist), so it is guarded instead by the Origin check
+ * above, which every post passes before routing, and by
+ * its redirect whitelist, and the only field it can touch
+ * is the theme.
  *
  * Failure isolation: a connection that fails (a malformed
  * request, a store that throws, a rendering bug) answers
@@ -183,7 +224,13 @@ class DashboardServer(
     private class Response(
         val status: Int,
         val body: String,
-        val headers: Map<String, String> = emptyMap()
+        val headers: Map<String, String> = emptyMap(),
+        /** Set-Cookie values, each emitted as its own header
+         * line: a response can set several cookies at once
+         * (sign in sets the session and CSRF cookies and
+         * clears the anonymous one), and a header map cannot
+         * hold the same header three times. */
+        val cookies: List<String> = emptyList()
     )
 
     private fun serve(client: Socket) {
@@ -311,8 +358,12 @@ class DashboardServer(
         head.append("Content-Length: ").append(body.size).append("\r\n")
         head.append("Connection: close\r\n")
         head.append("X-Content-Type-Options: nosniff\r\n")
+        head.append("X-Frame-Options: DENY\r\n")
         for ((k, v) in response.headers) {
             head.append(k).append(": ").append(v).append("\r\n")
+        }
+        for (cookie in response.cookies) {
+            head.append("Set-Cookie: ").append(cookie).append("\r\n")
         }
         head.append("\r\n")
         val out = client.getOutputStream()
@@ -337,8 +388,21 @@ class DashboardServer(
 
     private fun route(request: Request, source: String): Response {
         val theme = store.theme()
+        // Origin validation stands in front of every post,
+        // in every gate state, before any routing: a post
+        // whose Origin (or, failing that, Referer) names a
+        // different host than the request's own Host header
+        // is not this dashboard's browser talking, whatever
+        // it asks for.
+        if (request.method == "POST" && !originAllowed(request)) {
+            return Response(403, DashboardPages.forbidden(theme, pageLayout()))
+        }
         // The theme switch sits on every page, so its post is
         // answered in every gate state (see the class doc).
+        // It carries no CSRF token, by the choice stated
+        // there: pre session by design, guarded by the Origin
+        // check above plus its redirect whitelist, and it
+        // touches only the theme field.
         if (request.method == "POST" && request.path == "/theme") {
             request.form["theme"]?.let { store.setTheme(it) }
             return redirect(request.headers["referer"]?.let { localPath(it) } ?: "/")
@@ -370,11 +434,26 @@ class DashboardServer(
     private fun routeGet(request: Request, theme: String): Response {
         val session = currentSession(request)
         val authed = session != null
+        // The token the pages embed in their forms: the
+        // request's CSRF cookie value, and only when its hash
+        // matches the session record (see csrfTokenFor).
+        val csrf = if (session != null) csrfTokenFor(request, session) else ""
         return when (request.path) {
             "/signin" -> if (authed) {
                 redirect("/")
             } else {
-                Response(200, DashboardPages.signIn(theme, null, pageLayout()))
+                // Serving the sign in page mints the anonymous
+                // double submit token: cookie and hidden field
+                // carry the same value, and the post must
+                // present both.
+                val anon = PasswordChain.newSessionToken(random)
+                Response(
+                    200,
+                    DashboardPages.signIn(
+                        theme, null, pageLayout(), csrfToken = anon
+                    ),
+                    cookies = listOf(cookieHeader(ANON_COOKIE_NAME, anon))
+                )
             }
             "/" -> if (authed) {
                 Response(
@@ -383,19 +462,20 @@ class DashboardServer(
                         data.hostStatus(), data.deviceMetrics(), theme,
                         pageLayout(),
                         widgets = store.overviewWidgets()?.toSet(),
-                        connections = data.connections()
+                        connections = data.connections(),
+                        csrf = csrf
                     )
                 )
             } else {
                 redirect("/signin")
             }
             "/deployments" -> if (authed) {
-                deploymentsPage(theme, null, true)
+                deploymentsPage(theme, null, true, csrf)
             } else {
                 redirect("/signin")
             }
             "/deployments/new" -> if (authed) {
-                newDeploymentPage(theme, null, true)
+                newDeploymentPage(theme, null, true, csrf)
             } else {
                 redirect("/signin")
             }
@@ -404,14 +484,19 @@ class DashboardServer(
                     200,
                     DashboardPages.logs(
                         data.deploymentLogs(), data.actionLog(), theme,
-                        pageLayout()
+                        pageLayout(), csrf = csrf
                     )
                 )
             } else {
                 redirect("/signin")
             }
             "/timeline" -> if (authed) {
-                Response(200, DashboardPages.timeline(data.timeline(), theme, pageLayout()))
+                Response(
+                    200,
+                    DashboardPages.timeline(
+                        data.timeline(), theme, pageLayout(), csrf = csrf
+                    )
+                )
             } else {
                 redirect("/signin")
             }
@@ -419,7 +504,8 @@ class DashboardServer(
                 Response(
                     200,
                     DashboardPages.terminal(
-                        terminal.view(session.tokenHash), theme, pageLayout()
+                        terminal.view(session.tokenHash), theme,
+                        pageLayout(), csrf = csrf
                     )
                 )
             } else {
@@ -428,64 +514,97 @@ class DashboardServer(
             "/databases" -> if (authed) {
                 Response(
                     200,
-                    DashboardPages.databases(data.databases(), theme, pageLayout())
+                    DashboardPages.databases(
+                        data.databases(), theme, pageLayout(), csrf = csrf
+                    )
                 )
             } else {
                 redirect("/signin")
             }
             "/databases/view" -> if (authed) {
-                databaseDetailPage(request, theme, null, "")
+                databaseDetailPage(request, theme, null, "", csrf)
             } else {
                 redirect("/signin")
             }
             "/domains" -> if (authed) {
                 Response(
                     200,
-                    DashboardPages.domains(data.domains(), theme, pageLayout())
+                    DashboardPages.domains(
+                        data.domains(), theme, pageLayout(), csrf = csrf
+                    )
                 )
             } else {
                 redirect("/signin")
             }
             "/addons" -> if (authed) {
-                addonsPage(theme, null, true)
+                addonsPage(theme, null, true, csrf)
             } else {
                 redirect("/signin")
             }
             "/registry" -> if (authed) {
                 val query = request.query["q"] ?: ""
-                Response(200, DashboardPages.registry(data.registry(query), query, theme, pageLayout()))
+                Response(
+                    200,
+                    DashboardPages.registry(
+                        data.registry(query), query, theme, pageLayout(),
+                        csrf = csrf
+                    )
+                )
             } else {
                 redirect("/signin")
             }
             "/agents" -> if (authed) {
-                Response(200, DashboardPages.agents(data.agents(), theme, pageLayout()))
+                Response(
+                    200,
+                    DashboardPages.agents(
+                        data.agents(), theme, pageLayout(), csrf = csrf
+                    )
+                )
             } else {
                 redirect("/signin")
             }
             "/installations" -> if (authed) {
                 Response(
-                    200, DashboardPages.installations(data.installations(), theme, pageLayout())
+                    200,
+                    DashboardPages.installations(
+                        data.installations(), theme, pageLayout(), csrf = csrf
+                    )
                 )
             } else {
                 redirect("/signin")
             }
             "/updates" -> if (authed) {
-                updatesPage(theme, null)
+                updatesPage(theme, null, csrf)
             } else {
                 redirect("/signin")
             }
             "/macros" -> if (authed) {
-                Response(200, DashboardPages.macros(data.macros(), theme, pageLayout()))
+                Response(
+                    200,
+                    DashboardPages.macros(
+                        data.macros(), theme, pageLayout(), csrf = csrf
+                    )
+                )
             } else {
                 redirect("/signin")
             }
             "/resources" -> if (authed) {
-                Response(200, DashboardPages.resources(data.deviceMetrics(), theme, pageLayout()))
+                Response(
+                    200,
+                    DashboardPages.resources(
+                        data.deviceMetrics(), theme, pageLayout(), csrf = csrf
+                    )
+                )
             } else {
                 redirect("/signin")
             }
             "/storage" -> if (authed) {
-                Response(200, DashboardPages.storage(data.storageRoots(), theme, pageLayout()))
+                Response(
+                    200,
+                    DashboardPages.storage(
+                        data.storageRoots(), theme, pageLayout(), csrf = csrf
+                    )
+                )
             } else {
                 redirect("/signin")
             }
@@ -494,7 +613,7 @@ class DashboardServer(
                     200,
                     DashboardPages.extension(
                         data.hostStatus(), data.deviceMetrics(),
-                        data.deployments(), theme, pageLayout()
+                        data.deployments(), theme, pageLayout(), csrf = csrf
                     )
                 )
             } else {
@@ -505,14 +624,14 @@ class DashboardServer(
                     200,
                     DashboardPages.dock(
                         data.hostStatus(), data.deviceMetrics(),
-                        data.deployments(), theme, pageLayout()
+                        data.deployments(), theme, pageLayout(), csrf = csrf
                     )
                 )
             } else {
                 redirect("/signin")
             }
             "/settings" -> if (authed) {
-                settingsPage(session!!, theme, null, true)
+                settingsPage(session!!, theme, null, true, csrf)
             } else {
                 redirect("/signin")
             }
@@ -522,9 +641,20 @@ class DashboardServer(
                     val detail = if (agentId.isEmpty()) null
                         else data.agentDetail(agentId)
                     if (detail != null) {
-                        Response(200, DashboardPages.agentDetail(detail, theme, pageLayout()))
+                        Response(
+                            200,
+                            DashboardPages.agentDetail(
+                                detail, theme, pageLayout(), csrf = csrf
+                            )
+                        )
                     } else {
-                        Response(404, DashboardPages.notFound(theme, authed = true, layout = pageLayout()))
+                        Response(
+                            404,
+                            DashboardPages.notFound(
+                                theme, authed = true, layout = pageLayout(),
+                                csrf = csrf
+                            )
+                        )
                     }
                 }
                 authed && request.path.startsWith("/storage/") -> {
@@ -535,14 +665,25 @@ class DashboardServer(
                             200,
                             DashboardPages.storageRoot(
                                 root, data.storageEntries(key), theme,
-                                pageLayout()
+                                pageLayout(), csrf = csrf
                             )
                         )
                     } else {
-                        Response(404, DashboardPages.notFound(theme, authed = true, layout = pageLayout()))
+                        Response(
+                            404,
+                            DashboardPages.notFound(
+                                theme, authed = true, layout = pageLayout(),
+                                csrf = csrf
+                            )
+                        )
                     }
                 }
-                authed -> Response(404, DashboardPages.notFound(theme, authed = true, layout = pageLayout()))
+                authed -> Response(
+                    404,
+                    DashboardPages.notFound(
+                        theme, authed = true, layout = pageLayout(), csrf = csrf
+                    )
+                )
                 else -> redirect("/signin")
             }
         }
@@ -556,11 +697,12 @@ class DashboardServer(
      * top. The create form is not on it: its header button
      * links to the form's own page. */
     private fun deploymentsPage(
-        theme: String, notice: String?, noticeOk: Boolean
+        theme: String, notice: String?, noticeOk: Boolean, csrf: String
     ): Response = Response(
         200,
         DashboardPages.deployments(
-            data.deployments(), theme, pageLayout(), notice, noticeOk
+            data.deployments(), theme, pageLayout(), notice, noticeOk,
+            csrf = csrf
         )
     )
 
@@ -568,34 +710,37 @@ class DashboardServer(
      * template and profile choices, and a failed create's
      * notice on top with the form still shown. */
     private fun newDeploymentPage(
-        theme: String, notice: String?, noticeOk: Boolean
+        theme: String, notice: String?, noticeOk: Boolean, csrf: String
     ): Response = Response(
         200,
         DashboardPages.newDeployment(
             data.templates(), data.profileChoices(), theme,
-            pageLayout(), notice, noticeOk
+            pageLayout(), notice, noticeOk, csrf = csrf
         )
     )
 
     /** The Add ons page from the three reads, with an
      * action outcome on top. */
     private fun addonsPage(
-        theme: String, notice: String?, noticeOk: Boolean
+        theme: String, notice: String?, noticeOk: Boolean, csrf: String
     ): Response = Response(
         200,
         DashboardPages.addons(
             data.libraryAddons(), data.addonCandidates(),
-            data.libraryRuntimes(), theme, pageLayout(), notice, noticeOk
+            data.libraryRuntimes(), theme, pageLayout(), notice, noticeOk,
+            csrf = csrf
         )
     )
 
     /** The Updates page from the stored run and the live
      * running flag. */
-    private fun updatesPage(theme: String, notice: String?): Response = Response(
+    private fun updatesPage(
+        theme: String, notice: String?, csrf: String
+    ): Response = Response(
         200,
         DashboardPages.updates(
             data.updateRun(), actions.updateAllRunning(), theme,
-            pageLayout(), notice
+            pageLayout(), notice, csrf = csrf
         )
     )
 
@@ -608,7 +753,8 @@ class DashboardServer(
         request: Request,
         theme: String,
         queryResult: DatabaseQueryResult?,
-        queryText: String
+        queryText: String,
+        csrf: String
     ): Response {
         val rootKey = request.query["root"] ?: ""
         val path = request.query["path"] ?: ""
@@ -616,7 +762,9 @@ class DashboardServer(
             .firstOrNull { it.rootKey == rootKey && it.path == path }
             ?: return Response(
                 200,
-                DashboardPages.databases(data.databases(), theme, pageLayout())
+                DashboardPages.databases(
+                    data.databases(), theme, pageLayout(), csrf = csrf
+                )
             )
         val tables = data.databaseTables(rootKey, path)
         val table = request.query["table"]?.takeIf { it.isNotEmpty() }
@@ -630,7 +778,7 @@ class DashboardServer(
             200,
             DashboardPages.databaseDetail(
                 file, tables, if (rows != null) table else null, rows,
-                queryResult, queryText, theme, pageLayout()
+                queryResult, queryText, theme, pageLayout(), csrf = csrf
             )
         )
     }
@@ -641,7 +789,8 @@ class DashboardServer(
         session: DashboardSessionRecord,
         theme: String,
         notice: String?,
-        noticeOk: Boolean
+        noticeOk: Boolean,
+        csrf: String
     ): Response {
         val sessions = store.liveSessions(nowMs()).map {
             SessionView(
@@ -660,7 +809,8 @@ class DashboardServer(
                 noticeOk = noticeOk,
                 widgets = store.overviewWidgets(),
                 appVersion = data.appVersion(),
-                specVersion = data.hostStatus().specVersion
+                specVersion = data.hostStatus().specVersion,
+                csrf = csrf
             )
         )
     }
@@ -668,6 +818,22 @@ class DashboardServer(
     private fun routePost(request: Request, theme: String, source: String): Response {
         if (request.path == "/signin") return signIn(request, theme, source)
         if (request.path == "/signout") {
+            // Sign out carries the session's CSRF token like
+            // every other state changing post, with one
+            // exception: a session recorded before CSRF
+            // hashes existed has nothing to match against,
+            // and it must still be closable, so the check
+            // applies only when the live record carries a
+            // hash. A request with no live session signs out
+            // nothing and answers as it always has.
+            val live = currentSession(request)
+            if (live != null && live.csrfHash.isNotEmpty() &&
+                !csrfAccepted(request, live)
+            ) {
+                return Response(
+                    403, DashboardPages.forbidden(theme, pageLayout())
+                )
+            }
             request.cookie(COOKIE_NAME)?.let {
                 val tokenHash = PasswordChain.hashToken(it)
                 // The session's shell dies with the
@@ -678,9 +844,11 @@ class DashboardServer(
             }
             return Response(
                 303, "",
-                mapOf(
-                    "Location" to "/signin",
-                    "Set-Cookie" to "$COOKIE_NAME=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+                mapOf("Location" to "/signin"),
+                cookies = listOf(
+                    clearCookieHeader(COOKIE_NAME),
+                    clearCookieHeader(CSRF_COOKIE_NAME),
+                    clearCookieHeader(ANON_COOKIE_NAME)
                 )
             )
         }
@@ -690,6 +858,14 @@ class DashboardServer(
         // redirects to sign in and nothing runs.
         val session = currentSession(request)
             ?: return redirect("/signin")
+        // The CSRF gate stands in front of every action: a
+        // post whose token field is missing, or whose hash
+        // does not match the session record's, is refused
+        // here and nothing below this line runs for it.
+        if (!csrfAccepted(request, session)) {
+            return Response(403, DashboardPages.forbidden(theme, pageLayout()))
+        }
+        val csrf = csrfTokenFor(request, session)
         return when (request.path) {
             "/terminal" -> {
                 val command = request.form["command"] ?: ""
@@ -697,7 +873,7 @@ class DashboardServer(
                     200,
                     DashboardPages.terminal(
                         terminal.runCommand(session.tokenHash, command),
-                        theme, pageLayout()
+                        theme, pageLayout(), csrf = csrf
                     )
                 )
             }
@@ -708,7 +884,8 @@ class DashboardServer(
                 Response(
                     200,
                     DashboardPages.terminal(
-                        terminal.view(session.tokenHash), theme, pageLayout()
+                        terminal.view(session.tokenHash), theme,
+                        pageLayout(), csrf = csrf
                     )
                 )
             }
@@ -730,7 +907,7 @@ class DashboardServer(
                                 "connect to open a new one.",
                             failed = false
                         ),
-                        theme, pageLayout()
+                        theme, pageLayout(), csrf = csrf
                     )
                 )
             }
@@ -739,7 +916,7 @@ class DashboardServer(
                     request.form["id"] ?: "",
                     request.form["action"] ?: ""
                 )
-                deploymentsPage(theme, result.message, result.ok)
+                deploymentsPage(theme, result.message, result.ok, csrf)
             }
             "/deployments/new" -> {
                 val result = actions.createDeployment(
@@ -759,9 +936,9 @@ class DashboardServer(
                 // refused one answers on the form's own page,
                 // notice on top and the form still shown.
                 if (result.ok) {
-                    deploymentsPage(theme, result.message, true)
+                    deploymentsPage(theme, result.message, true, csrf)
                 } else {
-                    newDeploymentPage(theme, result.message, false)
+                    newDeploymentPage(theme, result.message, false, csrf)
                 }
             }
             "/databases/query" -> {
@@ -773,14 +950,14 @@ class DashboardServer(
                     "GET", "/databases/view", request.headers, emptyMap(),
                     mapOf("root" to rootKey, "path" to path)
                 )
-                databaseDetailPage(viewRequest, theme, result, sql)
+                databaseDetailPage(viewRequest, theme, result, sql, csrf)
             }
             "/settings/layout" -> {
                 val name = request.form["layout"] ?: ""
                 if (store.setLayout(name)) {
-                    settingsPage(session, theme, "Layout saved.", true)
+                    settingsPage(session, theme, "Layout saved.", true, csrf)
                 } else {
-                    settingsPage(session, theme, "Unknown layout.", false)
+                    settingsPage(session, theme, "Unknown layout.", false, csrf)
                 }
             }
             "/settings/widgets" -> {
@@ -790,22 +967,27 @@ class DashboardServer(
                 // known card keys.
                 val chosen = request.formValues["widget"] ?: emptyList()
                 store.setOverviewWidgets(chosen)
-                settingsPage(session, theme, "Overview widgets saved.", true)
+                settingsPage(session, theme, "Overview widgets saved.", true, csrf)
             }
             "/addons/install" -> {
                 val result = actions.installAddon(
                     request.form["url"] ?: "",
                     request.form["sha256"] ?: ""
                 )
-                addonsPage(theme, result.message, result.ok)
+                addonsPage(theme, result.message, result.ok, csrf)
             }
             "/addons/remove" -> {
                 val result = actions.removeAddon(request.form["id"] ?: "")
-                addonsPage(theme, result.message, result.ok)
+                addonsPage(theme, result.message, result.ok, csrf)
             }
             "/macros/run" -> {
                 val run = actions.runMacro(request.form["name"] ?: "")
-                Response(200, DashboardPages.macros(data.macros(), theme, pageLayout(), run))
+                Response(
+                    200,
+                    DashboardPages.macros(
+                        data.macros(), theme, pageLayout(), run, csrf = csrf
+                    )
+                )
             }
             "/updates/run" -> {
                 val started = actions.startUpdateAll()
@@ -815,7 +997,8 @@ class DashboardServer(
                         "Update all started. Its results land here when it finishes."
                     } else {
                         "An update all run is already in progress."
-                    }
+                    },
+                    csrf
                 )
             }
             "/settings/password" -> {
@@ -826,17 +1009,18 @@ class DashboardServer(
                 when {
                     !PasswordChain.verify(current, record) -> settingsPage(
                         session, theme,
-                        "The current password does not match.", false
+                        "The current password does not match.", false, csrf
                     )
                     newPassword.isEmpty() -> settingsPage(
-                        session, theme, "The new password is empty.", false
+                        session, theme, "The new password is empty.", false,
+                        csrf
                     )
                     else -> {
                         store.setPasswordRecord(PasswordChain.create(newPassword))
                         settingsPage(
                             session, theme,
                             "Password changed. Use the new password next time you sign in.",
-                            true
+                            true, csrf
                         )
                     }
                 }
@@ -855,10 +1039,15 @@ class DashboardServer(
                     } else {
                         "Signed out ${removed.size} other session(s)."
                     },
-                    true
+                    true, csrf
                 )
             }
-            else -> Response(404, DashboardPages.notFound(theme, authed = true, layout = pageLayout()))
+            else -> Response(
+                404,
+                DashboardPages.notFound(
+                    theme, authed = true, layout = pageLayout(), csrf = csrf
+                )
+            )
         }
     }
 
@@ -874,6 +1063,19 @@ class DashboardServer(
         }
         val record = store.passwordRecord()
             ?: return Response(403, DashboardPages.locked(theme, pageLayout()))
+        // The double submit check stands in front of the
+        // password: the anonymous token cookie set when the
+        // sign in page was served and the form's hidden field
+        // must both be present and equal. A post that fails
+        // it is not a password guess, so it never touches
+        // the failure counter above; it is simply refused.
+        val anonCookie = request.cookie(ANON_COOKIE_NAME)
+        val anonField = request.form[CSRF_FIELD]
+        if (anonCookie.isNullOrEmpty() || anonField.isNullOrEmpty() ||
+            !tokensEqual(anonCookie, anonField)
+        ) {
+            return Response(403, DashboardPages.forbidden(theme, pageLayout()))
+        }
         val presented = request.form["password"] ?: ""
         if (!PasswordChain.verify(presented, record)) {
             synchronized(limiter) {
@@ -883,8 +1085,16 @@ class DashboardServer(
                     limiter.cooldownUntil = now + cooldownMs
                 }
             }
+            // The same anonymous token rides the re-rendered
+            // form: the double submit already proved this
+            // browser holds the cookie, so the retry posts
+            // the pair again without a fresh page load.
             return Response(
-                401, DashboardPages.signIn(theme, "That password does not match.", pageLayout())
+                401,
+                DashboardPages.signIn(
+                    theme, "That password does not match.", pageLayout(),
+                    csrfToken = anonCookie
+                )
             )
         }
         synchronized(limiter) {
@@ -892,14 +1102,18 @@ class DashboardServer(
             limiter.cooldownUntil = 0
         }
         val token = PasswordChain.newSessionToken(random)
+        val csrfToken = PasswordChain.newSessionToken(random)
         store.addSession(
-            PasswordChain.hashToken(token), now, now + sessionTtlMs
+            PasswordChain.hashToken(token), now, now + sessionTtlMs,
+            PasswordChain.hashToken(csrfToken)
         )
         return Response(
             303, "",
-            mapOf(
-                "Location" to "/",
-                "Set-Cookie" to "$COOKIE_NAME=$token; Path=/; HttpOnly; SameSite=Strict"
+            mapOf("Location" to "/"),
+            cookies = listOf(
+                cookieHeader(COOKIE_NAME, token),
+                cookieHeader(CSRF_COOKIE_NAME, csrfToken),
+                clearCookieHeader(ANON_COOKIE_NAME)
             )
         )
     }
@@ -911,6 +1125,89 @@ class DashboardServer(
         val token = request.cookie(COOKIE_NAME) ?: return null
         if (token.isEmpty()) return null
         return store.findSession(PasswordChain.hashToken(token), nowMs())
+    }
+
+    // ---- CSRF and Origin ----
+
+    /** One cookie's Set-Cookie value, with the attributes
+     * every dashboard cookie carries: HttpOnly (no script
+     * reads it), SameSite=Strict (no cross site request
+     * carries it) and Secure (the remote path is HTTPS
+     * through the tunnel, and localhost is a trustworthy
+     * origin for the on phone browser, so the loopback flow
+     * is not starved by it). */
+    private fun cookieHeader(name: String, value: String): String =
+        "$name=$value; Path=/; HttpOnly; SameSite=Strict; Secure"
+
+    /** The clearing form of [cookieHeader]: same attributes,
+     * empty value, already expired. */
+    private fun clearCookieHeader(name: String): String =
+        "$name=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict; Secure"
+
+    /** A constant time string comparison for token material,
+     * so a refusal leaks nothing about how close a guess
+     * was. */
+    private fun tokensEqual(a: String, b: String): Boolean =
+        MessageDigest.isEqual(
+            a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8)
+        )
+
+    /** The CSRF token the pages may embed for [session]: the
+     * request's CSRF cookie value, returned only when its
+     * hash matches the hash the session record keeps. Any
+     * other case (no cookie, an empty cookie, a record with
+     * no hash, a hash that does not match) yields the empty
+     * token, which renders no form field, so the post that
+     * follows is refused rather than waved through. */
+    private fun csrfTokenFor(
+        request: Request, session: DashboardSessionRecord
+    ): String {
+        if (session.csrfHash.isEmpty()) return ""
+        val presented = request.cookie(CSRF_COOKIE_NAME) ?: return ""
+        if (presented.isEmpty()) return ""
+        return if (tokensEqual(PasswordChain.hashToken(presented), session.csrfHash)) {
+            presented
+        } else {
+            ""
+        }
+    }
+
+    /** Whether a state changing post may run for [session]:
+     * its csrf form field hashes to the hash the session
+     * record keeps. A record with no hash (a session from
+     * before the field existed) accepts nothing. */
+    private fun csrfAccepted(
+        request: Request, session: DashboardSessionRecord
+    ): Boolean {
+        if (session.csrfHash.isEmpty()) return false
+        val presented = request.form[CSRF_FIELD] ?: return false
+        if (presented.isEmpty()) return false
+        return tokensEqual(PasswordChain.hashToken(presented), session.csrfHash)
+    }
+
+    /** Whether a post's origin proof matches its Host: the
+     * Origin header when one is present, else the Referer
+     * when one is present, else nothing to compare (a post
+     * from a client that sends neither, which the remaining
+     * gates still judge). A source that does not parse to a
+     * host never matches. */
+    private fun originAllowed(request: Request): Boolean {
+        val host = request.headers["host"] ?: return true
+        val source = request.headers["origin"]
+            ?: request.headers["referer"]
+            ?: return true
+        val sourceHost = hostOf(source) ?: return false
+        return sourceHost.equals(host, ignoreCase = true)
+    }
+
+    /** The host (with port, when the URL carries one) of an
+     * absolute URL, or null when it does not parse as one. */
+    private fun hostOf(url: String): String? {
+        val afterScheme = url.substringAfter("://", "")
+        if (afterScheme.isEmpty()) return null
+        val host = afterScheme.substringBefore('/')
+            .substringBefore('?').substringBefore('#')
+        return host.ifEmpty { null }
     }
 
     private fun redirect(location: String): Response =
@@ -947,6 +1244,16 @@ class DashboardServer(
          * server test, so the two cannot drift apart). */
         const val DEFAULT_PORT = 18790
         const val COOKIE_NAME = "agt_dash_session"
+        /** The cookie carrying the session's CSRF token (the
+         * raw token; only its hash is stored, on the session
+         * record). */
+        const val CSRF_COOKIE_NAME = "agt_dash_csrf"
+        /** The cookie carrying the anonymous double submit
+         * token for the sign in form. */
+        const val ANON_COOKIE_NAME = "agt_dash_anon"
+        /** The form field every state changing form carries
+         * its token in, the sign in form included. */
+        const val CSRF_FIELD = "csrf"
         const val SESSION_TTL_MS = 12L * 60 * 60 * 1000
         const val MAX_SIGN_IN_FAILURES = 5
         const val SIGN_IN_COOLDOWN_MS = 60_000L
