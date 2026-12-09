@@ -631,17 +631,42 @@ $frame
 
     // ---- pages ----
 
-    /** The locked notice: what every page answers until a
-     * password is set. Plain on purpose, and it carries no
-     * data from any store. */
-    fun locked(theme: String, layout: String = "sidebar"): String {
+    /** The first run setup page: what the home page serves
+     * while no password is set (dashboard setup build).
+     * Three fields: the setup code the phone's own Settings
+     * screen shows, and the new password twice. Styled
+     * exactly as the sign in page, because it is the same
+     * door at an earlier moment: before a password exists,
+     * this is the page that creates it. It carries no data
+     * from any store; the code is typed in, never printed
+     * here. [error] rides the same error block the sign in
+     * page uses. */
+    fun setup(
+        theme: String,
+        error: String?,
+        layout: String = "sidebar"
+    ): String {
+        val errorHtml = if (error != null) {
+            """<div class="error">${Html.esc(error)}</div>"""
+        } else {
+            ""
+        }
         val body = """<div class="center"><div class="panel">
 <div class="lock">$ICON_LOCK</div>
-<h1>Dashboard locked</h1>
-<p>No password has been set on this phone yet, so the dashboard refuses every page. There is no default password and no open mode.</p>
-<p>The owner sets the password through the signed job plane. Once it is set, this page is replaced by the sign in page.</p>
+<h1>AGT Dashboard</h1>
+<p>This dashboard has no password yet. Enter the setup code shown in the AGT app on this phone, under Settings, and choose the dashboard password.</p>
+<form method="post" action="/setup">
+<label for="code">Setup code</label>
+<input type="text" id="code" name="code" autocomplete="off" autocapitalize="characters" required>
+<label for="pw">New password</label>
+<input type="password" id="pw" name="password" autocomplete="new-password" required>
+<label for="pw2">Confirm password</label>
+<input type="password" id="pw2" name="confirm" autocomplete="new-password" required>
+<button type="submit" class="primary">Set password</button>
+$errorHtml
+</form>
 </div></div>"""
-        return shell("Locked", theme, "", authed = false, body = body, layout = layout)
+        return shell("Set up", theme, "", authed = false, body = body, layout = layout)
     }
 
     /** The sign in page. [csrfToken] is the anonymous double

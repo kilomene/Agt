@@ -223,6 +223,67 @@ class DashboardStoreTest {
         )
     }
 
+    // ---- the first run setup code ----
+
+    @Test
+    fun setupCodeIsGeneratedOnceAndReadsBackTheSame() {
+        // The pure read never generates: nothing is held
+        // until the display read mints the code.
+        assertNull(store.storedSetupCode())
+        val code = store.setupCode()
+        assertTrue(code != null)
+        assertEquals(DashboardSetupCode.LENGTH, code!!.length)
+        assertTrue(code.all { it in DashboardSetupCode.ALPHABET })
+        // The same code on every later read, and across a
+        // reload of the store over the same file: the code
+        // is generated once and persisted, never re drawn.
+        assertEquals(code, store.setupCode())
+        assertEquals(code, DashboardStore(file).setupCode())
+        assertEquals(code, store.storedSetupCode())
+    }
+
+    @Test
+    fun setupCodeAlphabetCarriesNoConfusableCharacters() {
+        val alphabet = DashboardSetupCode.ALPHABET
+        assertEquals(8, DashboardSetupCode.LENGTH)
+        // Every character distinct, so the draw is uniform
+        // over the whole alphabet.
+        assertEquals(alphabet.length, alphabet.toSet().size)
+        for (bad in listOf('0', 'O', '1', 'I', 'l')) {
+            assertFalse("alphabet must not carry $bad", alphabet.contains(bad))
+        }
+        // Many draws stay inside the alphabet and the shape.
+        repeat(200) {
+            val code = DashboardSetupCode.generate(java.security.SecureRandom())
+            assertEquals(DashboardSetupCode.LENGTH, code.length)
+            assertTrue(code.all { it in alphabet })
+        }
+    }
+
+    @Test
+    fun settingAPasswordWipesTheSetupCodeInTheSameWrite() {
+        val code = store.setupCode()
+        assertTrue(code != null)
+        // The job path's own entry point: the wipe rides it,
+        // so a password set by any path ends the setup state.
+        store.setPassword(password)
+        assertNull(store.storedSetupCode())
+        assertNull(store.setupCode())
+        // The code is gone from the file itself, not just
+        // masked by the reads, and a fresh store agrees.
+        assertFalse(file.readText().contains(code!!))
+        assertNull(DashboardStore(file).storedSetupCode())
+    }
+
+    @Test
+    fun setupCodeReadsNullWhenAPasswordWasSetFirst() {
+        store.setPassword(password)
+        assertNull(store.setupCode())
+        assertNull(store.storedSetupCode())
+        // No code was ever minted into the settings record.
+        assertNull(store.load().setupCode)
+    }
+
     @Test
     fun removeOtherSessionsKeepsOnlyTheNamedOne() {
         store.addSession("keep", createdAt = 100L, expiresAt = 5_000L)

@@ -93,7 +93,11 @@ class DashboardServerTest {
         override fun closeAll() { }
     }
 
-    private class Fixture(setPassword: Boolean) {
+    private class Fixture(
+        setPassword: Boolean,
+        maxFailures: Int = 3,
+        cooldownMs: Long = 30_000L
+    ) {
         val dir: File = Files.createTempDirectory("dashboard-server-test").toFile()
         val store = DashboardStore(File(dir, "dashboard.json"))
         val clock = AtomicLong(1_700_000_000_000L)
@@ -104,8 +108,8 @@ class DashboardServerTest {
             port = 0,
             nowMs = { clock.get() },
             sessionTtlMs = 60_000L,
-            maxFailures = 3,
-            cooldownMs = 30_000L
+            maxFailures = maxFailures,
+            cooldownMs = cooldownMs
         )
 
         init {
@@ -236,9 +240,11 @@ class DashboardServerTest {
     /** One sign in attempt the way a browser makes it: load
      * the sign in page, take the anonymous double submit
      * token it sets, and post the password with the token as
-     * both the cookie and the form field. A locked dashboard
-     * sets no token; the post then goes without the pair and
-     * answers with the locked refusal, as it always has. */
+     * both the cookie and the form field. A dashboard in its
+     * first run state serves no sign in page (it redirects
+     * to the setup page), so it sets no token; the post then
+     * goes without the pair and is redirected like every
+     * other request in that state. */
     private fun signIn(f: Fixture, presented: String): HttpResult {
         val page = http(f.port, "GET", "/signin")
         val anon = page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
@@ -267,23 +273,268 @@ class DashboardServerTest {
         return cookie
     }
 
+    /** One setup post, the way the setup page's own form
+     * makes it: the three fields and no cookies. */
+    private fun setupPost(
+        f: Fixture, code: String, password: String, confirm: String
+    ): HttpResult = http(
+        f.port, "POST", "/setup",
+        form = mapOf(
+            "code" to code, "password" to password, "confirm" to confirm
+        )
+    )
+
+    /** A code one character away from the held one: a wrong
+     * code that is the right shape, so the refusal is the
+     * comparison's, never the shape's. */
+    private fun wrongCodeFor(code: String): String =
+        (if (code.startsWith("A")) "B" else "A") + code.substring(1)
+
     // ---- the gate ----
 
     @Test
-    fun lockedBeforeAnyPasswordIsSet() {
+    fun setupPageServedWhileNoPasswordIsSet() {
         val f = Fixture(setPassword = false)
         try {
             val home = http(f.port, "GET", "/")
-            assertEquals(403, home.status)
-            assertTrue(home.body.contains("Dashboard locked"))
-            // No store data leaks through the locked page.
+            assertEquals(200, home.status)
+            assertTrue(home.body.contains("This dashboard has no password yet"))
+            assertTrue(home.body.contains("""name="code""""))
+            assertTrue(home.body.contains("""name="password""""))
+            assertTrue(home.body.contains("""name="confirm""""))
+            assertTrue(home.body.contains("""action="/setup""""))
+            // No store data leaks through the setup page.
             assertFalse(home.body.contains("agt-test01"))
-            val deployments = http(f.port, "GET", "/deployments")
-            assertEquals(403, deployments.status)
-            assertTrue(deployments.body.contains("Dashboard locked"))
-            val attempt = signIn(f, password)
-            assertEquals(403, attempt.status)
-            assertTrue(attempt.body.contains("Dashboard locked"))
+            // The setup address serves the same page.
+            val setup = http(f.port, "GET", "/setup")
+            assertEquals(200, setup.status)
+            assertTrue(setup.body.contains("""name="code""""))
+            // Every other page redirects to the setup page.
+            for (path in listOf("/deployments", "/signin", "/logs")) {
+                val r = http(f.port, "GET", path)
+                assertEquals(path, 303, r.status)
+                assertEquals(path, "/", r.headers["location"])
+            }
+            // A sign in post in this state runs nothing: it
+            // redirects to the setup page like the rest, and
+            // no session is minted.
+            val attempt = http(
+                f.port, "POST", "/signin",
+                form = mapOf("password" to password)
+            )
+            assertEquals(303, attempt.status)
+            assertEquals("/", attempt.headers["location"])
+            assertTrue(
+                DashboardSettingsAccess.storedSessions(f.store.load()).isEmpty()
+            )
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test
+    fun setupWithTheRightCodeSetsThePasswordAndSignsIn() {
+        val f = Fixture(setPassword = false)
+        try {
+            val code = f.store.setupCode()!!
+            val result = setupPost(f, code, password, password)
+            assertEquals(303, result.status)
+            assertEquals("/", result.headers["location"])
+            // The session cookies land exactly as a sign
+            // in's do, attributes included.
+            val cookie = result.cookieValue(DashboardServer.COOKIE_NAME)
+            assertNotNull(cookie)
+            assertNotNull(result.cookieValue(DashboardServer.CSRF_COOKIE_NAME))
+            val setCookie = result.headers["set-cookie"]
+                ?: throw AssertionError("setup set no cookie")
+            assertTrue(setCookie.contains("HttpOnly"))
+            assertTrue(setCookie.contains("SameSite=Strict"))
+            assertTrue(setCookie.contains("Secure"))
+            // The stored record is the chain's output: it
+            // verifies through the chain, never a raw
+            // compare, and a fresh store over the same file
+            // holds the same record.
+            val record = f.store.passwordRecord()
+            assertTrue(record != null)
+            assertTrue(PasswordChain.verify(password, record!!))
+            assertFalse(PasswordChain.verify(wrongPassword, record))
+            assertEquals(
+                record,
+                DashboardStore(File(f.dir, "dashboard.json")).passwordRecord()
+            )
+            // The setup code is wiped: no read returns it,
+            // and it is gone from the file itself.
+            assertEquals(null, f.store.storedSetupCode())
+            assertEquals(null, f.store.setupCode())
+            assertFalse(File(f.dir, "dashboard.json").readText().contains(code))
+            // The session the setup minted opens the
+            // Overview, with the store's real values on it.
+            csrfBySession[cookie!!] =
+                result.cookieValue(DashboardServer.CSRF_COOKIE_NAME)!!
+            val home = http(f.port, "GET", "/", cookie = cookie)
+            assertEquals(200, home.status)
+            assertTrue(home.body.contains("agt-test01"))
+            // And the gate has turned over: signed out, the
+            // home page now redirects to the sign in page,
+            // and the setup page is gone.
+            val after = http(f.port, "GET", "/")
+            assertEquals(303, after.status)
+            assertEquals("/signin", after.headers["location"])
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test
+    fun setupAcceptsTheCodeTypedInLowercase() {
+        val f = Fixture(setPassword = false)
+        try {
+            val code = f.store.setupCode()!!
+            // The code is shown in capitals; a phone
+            // keyboard's lowercase means the same code.
+            val result = setupPost(f, code.lowercase(), password, password)
+            assertEquals(303, result.status)
+            assertTrue(f.store.passwordRecord() != null)
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test
+    fun setupWithAWrongCodeIsRefusedAndSetsNothing() {
+        val f = Fixture(setPassword = false)
+        try {
+            val code = f.store.setupCode()!!
+            val result = setupPost(f, wrongCodeFor(code), password, password)
+            assertEquals(401, result.status)
+            assertTrue(result.body.contains("That setup code does not match."))
+            assertEquals(null, result.cookieValue(DashboardServer.COOKIE_NAME))
+            // Nothing was set: no record, no session, and
+            // the held code is untouched.
+            assertEquals(null, f.store.passwordRecord())
+            assertTrue(
+                DashboardSettingsAccess.storedSessions(f.store.load()).isEmpty()
+            )
+            assertEquals(code, f.store.storedSetupCode())
+            // The right code still lands after one refusal.
+            assertEquals(303, setupPost(f, code, password, password).status)
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test
+    fun setupFailuresCoolDownLikeSignInFailures() {
+        // The production discipline: five failures, then a
+        // sixty second cooling.
+        val f = Fixture(
+            setPassword = false, maxFailures = 5, cooldownMs = 60_000L
+        )
+        try {
+            val code = f.store.setupCode()!!
+            repeat(5) {
+                assertEquals(
+                    401, setupPost(f, wrongCodeFor(code), password, password).status
+                )
+            }
+            // The cooling delay refuses even the right
+            // code, with the refusal page and no form.
+            val cooled = setupPost(f, code, password, password)
+            assertEquals(429, cooled.status)
+            assertTrue(cooled.body.contains("Too many attempts"))
+            assertFalse(cooled.body.contains("""name="code""""))
+            assertTrue(cooled.headers.containsKey("retry-after"))
+            assertEquals(null, f.store.passwordRecord())
+            // Still cooling just before the delay ends.
+            f.clock.addAndGet(59_000L)
+            assertEquals(429, setupPost(f, code, password, password).status)
+            // Past the delay the right code sets the
+            // password.
+            f.clock.addAndGet(2_000L)
+            assertEquals(303, setupPost(f, code, password, password).status)
+            assertTrue(f.store.passwordRecord() != null)
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test
+    fun setupRefusesAMismatchedConfirmAndABlankPassword() {
+        val f = Fixture(
+            setPassword = false, maxFailures = 5, cooldownMs = 60_000L
+        )
+        try {
+            val code = f.store.setupCode()!!
+            val mismatch = setupPost(f, code, password, wrongPassword)
+            assertEquals(400, mismatch.status)
+            assertTrue(mismatch.body.contains("The two passwords do not match."))
+            assertEquals(null, f.store.passwordRecord())
+            // The one minimum the dashboard_password job
+            // enforces is a password that is not blank, and
+            // this path reuses it exactly: empty and
+            // whitespace only are both refused.
+            val blank = setupPost(f, code, "", "")
+            assertEquals(400, blank.status)
+            assertTrue(blank.body.contains("The password is empty."))
+            val spaces = setupPost(f, code, "   ", "   ")
+            assertEquals(400, spaces.status)
+            assertEquals(null, f.store.passwordRecord())
+            assertTrue(
+                DashboardSettingsAccess.storedSessions(f.store.load()).isEmpty()
+            )
+            // The refusals spent none of the state: the
+            // held code stands and the right post lands.
+            assertEquals(code, f.store.storedSetupCode())
+            assertEquals(303, setupPost(f, code, password, password).status)
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test
+    fun setupPostAfterAPasswordExistsIsRefused() {
+        val f = Fixture(setPassword = true)
+        try {
+            val before = f.store.passwordRecord()
+            val result = setupPost(
+                f, "ABCDEFGH", "a-brand-new-password", "a-brand-new-password"
+            )
+            // Signed out, the post is gated like every other
+            // action post: a redirect to sign in, and nothing
+            // runs.
+            assertEquals(303, result.status)
+            assertEquals("/signin", result.headers["location"])
+            assertEquals(null, result.cookieValue(DashboardServer.COOKIE_NAME))
+            // The record is untouched and no session was
+            // minted for the attempt.
+            assertEquals(before, f.store.passwordRecord())
+            assertTrue(
+                DashboardSettingsAccess.storedSessions(f.store.load()).isEmpty()
+            )
+            assertEquals(null, f.store.storedSetupCode())
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test
+    fun passwordSetThroughTheJobPathEndsTheSetupState() {
+        val f = Fixture(setPassword = false)
+        try {
+            assertEquals(200, http(f.port, "GET", "/").status)
+            val code = f.store.setupCode()!!
+            // The fallback path: the same store entry point
+            // the dashboard_password job calls.
+            f.store.setPassword(password)
+            // It ends the setup state and wipes the code in
+            // the same write, exactly as a website setup does.
+            assertEquals(null, f.store.storedSetupCode())
+            assertFalse(File(f.dir, "dashboard.json").readText().contains(code))
+            val home = http(f.port, "GET", "/")
+            assertEquals(303, home.status)
+            assertEquals("/signin", home.headers["location"])
+            // And the password the job set signs in.
+            assertEquals(303, signIn(f, password).status)
         } finally {
             f.close()
         }

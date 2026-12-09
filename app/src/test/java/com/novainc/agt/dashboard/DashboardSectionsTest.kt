@@ -16,7 +16,8 @@ import java.util.concurrent.atomic.AtomicLong
  * The dashboard's sections (dashboard redesign, sections
  * build) over real loopback sockets, in the
  * DashboardServerTest style: every new route behind the
- * same gate (locked 403, signed out redirects to sign in,
+ * same gate (the first run state redirects to the setup
+ * page, signed out redirects to sign in,
  * including POSTs, and nothing runs signed out), every
  * page rendering its fake store's real values, and every
  * action seam invoked with the right target. Link values
@@ -541,15 +542,23 @@ class DashboardSectionsTest {
     // ---- the gate ----
 
     @Test
-    fun sectionsAreLockedBeforeAnyPasswordIsSet() {
+    fun sectionsRedirectToTheSetupPageBeforeAnyPasswordIsSet() {
         val f = Fixture(setPassword = false)
         try {
+            // The first run state: the website is the setup
+            // page and nothing else, so every section path
+            // redirects to the home page, where it lives,
+            // and no section data renders.
             for (path in sectionPaths) {
                 val r = http(f.port, "GET", path)
-                assertEquals(path, 403, r.status)
-                assertTrue(path, r.body.contains("Dashboard locked"))
+                assertEquals(path, 303, r.status)
+                assertEquals(path, "/", r.headers["location"])
                 assertFalse(path, r.body.contains("plain app"))
             }
+            val home = http(f.port, "GET", "/")
+            assertEquals(200, home.status)
+            assertTrue(home.body.contains("""action="/setup""""))
+            assertFalse(home.body.contains("plain app"))
         } finally {
             f.close()
         }

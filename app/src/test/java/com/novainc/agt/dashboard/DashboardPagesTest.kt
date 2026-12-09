@@ -381,10 +381,18 @@ class DashboardPagesTest {
     }
 
     @Test
-    fun lockedAndSignInPagesCarryNoStoreData() {
-        val locked = DashboardPages.locked(DashboardSettingsAccess.THEME_DARK)
-        assertTrue(locked.contains("Dashboard locked"))
-        assertTrue(locked.contains("no open mode"))
+    fun setupAndSignInPagesCarryNoStoreData() {
+        val setup = DashboardPages.setup(
+            DashboardSettingsAccess.THEME_DARK, null
+        )
+        assertTrue(setup.contains("This dashboard has no password yet"))
+        assertTrue(setup.contains("""name="code""""))
+        assertTrue(setup.contains("""name="password""""))
+        assertTrue(setup.contains("""name="confirm""""))
+        assertTrue(setup.contains("""action="/setup""""))
+        // The setup page never prints a code itself: the
+        // code is typed into it from the phone's screen.
+        assertFalse(setup.contains("setupCode"))
         val signIn = DashboardPages.signIn(
             DashboardSettingsAccess.THEME_DARK, null
         )
@@ -392,7 +400,7 @@ class DashboardPagesTest {
         assertTrue(signIn.contains("""action="/signin""""))
         // The theme switch is present on the pre sign in
         // pages too (item 16: switchable from every page).
-        assertTrue(locked.contains("""action="/theme""""))
+        assertTrue(setup.contains("""action="/theme""""))
         assertTrue(signIn.contains("""action="/theme""""))
     }
 

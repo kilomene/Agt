@@ -47,6 +47,18 @@ fun SettingsScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val runtime = remember { AgtRuntime.get(context) }
     var settings by remember { mutableStateOf(runtime.store.loadSettings()) }
+    // The dashboard's first run state (dashboard setup
+    // build): whether a dashboard password exists yet, and
+    // while none does, the setup code the website asks for.
+    // Refreshed on the same 5 second cadence below, so the
+    // card turns over on its own the moment the owner sets
+    // the password on the website.
+    var dashboardPasswordSet by remember {
+        mutableStateOf(runtime.dashboardStore.passwordRecord() != null)
+    }
+    var dashboardSetupCode by remember {
+        mutableStateOf(runtime.dashboardStore.setupCode())
+    }
     // Grammar generation 2 housekeeping surfaces: soft-deleted
     // deployments inside their restore window, and the offline
     // action queue. Polled on the usual 5 second cadence.
@@ -63,6 +75,14 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
             deleted = io.first
             queued = io.second
+            val dash = withContext(Dispatchers.IO) {
+                Pair(
+                    runtime.dashboardStore.passwordRecord() != null,
+                    runtime.dashboardStore.setupCode()
+                )
+            }
+            dashboardPasswordSet = dash.first
+            dashboardSetupCode = dash.second
             delay(5000)
         }
     }
@@ -116,6 +136,30 @@ fun SettingsScreen(onBack: () -> Unit) {
                 if (settings.fcmToken.isNotEmpty()) "Registered, token on file with Phoenix" else "Registering with Firebase",
                 if (settings.fcmToken.isNotEmpty()) AgtColors.Emerald else AgtColors.Amber
             )
+        }
+        Spacer(Modifier.height(12.dp))
+        AgtCard {
+            Text("DASHBOARD", color = AgtColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            if (dashboardPasswordSet) {
+                StatusRow("Dashboard password", "Set", AgtColors.Emerald)
+                StatusRow("Website", "agt.novamail.store", AgtColors.TextPrimary)
+            } else {
+                Text(
+                    "The dashboard website asks for this code once, when you set your dashboard password there. " +
+                        "After that you sign in on the website with the password alone.",
+                    color = AgtColors.TextPrimary, fontSize = 13.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                Text("SETUP CODE", color = AgtColors.TextDim, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    dashboardSetupCode ?: "",
+                    color = AgtColors.GoldSoft, fontSize = 30.sp, fontWeight = FontWeight.Bold,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    letterSpacing = 4.sp
+                )
+            }
         }
         Spacer(Modifier.height(12.dp))
         AgtCard {

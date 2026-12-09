@@ -37,8 +37,16 @@ import java.util.Collections
  *
  * The gate, in order, for every request:
  * 1. No password set (DashboardStore.passwordRecord is
- *    null): every page is refused with the locked notice.
- *    There is no default password and no open mode.
+ *    null): the website runs its first run setup. The
+ *    home page serves the setup page, where the owner
+ *    types the setup code the phone's own Settings
+ *    screen shows and chooses the first password; every
+ *    other page redirects there. There is no default
+ *    password and no open mode. The dashboard_password
+ *    job kind still works in this state and stays as
+ *    the fallback path: a password set either way ends
+ *    the setup state, and setting it wipes the setup
+ *    code in the same store write.
  * 2. Password set, no live session: everything except the
  *    sign in page, the sign in post and the theme post
  *    redirects to the sign in page.
@@ -92,14 +100,25 @@ import java.util.Collections
  * the counter to be checked less often. A success clears
  * the source's count.
  *
+ * First run setup posts share that limiter exactly: the
+ * same per source counter, the same cooling answer. A
+ * setup post is a credential guess surface of the same
+ * kind (the setup code is a secret, typed once), so a
+ * wrong code counts exactly like a wrong password, and a
+ * cooling source is refused before anything it presents
+ * is judged. A successful setup clears the count, mints
+ * a session exactly as a successful sign in does, and
+ * answers with the same cookies and the redirect to the
+ * Overview.
+ *
  * The theme post is the one state change allowed without a
  * session: it flips only the theme field of the settings
  * record, and the theme switch sits on every page,
- * including the sign in and locked pages, by the owner's
+ * including the sign in and setup pages, by the owner's
  * item 16 wording (switchable from every page). It reads
  * and writes nothing else. It carries no CSRF token, by
  * choice: it is pre session by design (it sits on the
- * sign in and locked pages, where no session token can
+ * sign in and setup pages, where no session token can
  * exist), so it is guarded instead by the Origin check
  * above, which every post passes before routing, and by
  * its redirect whitelist, and the only field it can touch
@@ -408,11 +427,147 @@ class DashboardServer(
             return redirect(request.headers["referer"]?.let { localPath(it) } ?: "/")
         }
         val record = store.passwordRecord()
-            ?: return Response(403, DashboardPages.locked(theme, pageLayout()))
+            ?: return routeSetup(request, theme, source)
         return when (request.method) {
             "GET" -> routeGet(request, theme)
             "POST" -> routePost(request, theme, source)
             else -> Response(405, DashboardPages.notFound(theme, authed = false, layout = pageLayout()))
+        }
+    }
+
+    /** The first run state (dashboard setup build): while
+     * no password is set, the website is the setup page and
+     * nothing else. The home page and the setup address
+     * serve it, the setup post runs it, and every other
+     * request redirects to the home page, where the setup
+     * page lives. The moment a password exists, [route]
+     * stops sending requests here and the ordinary gate
+     * takes over. */
+    private fun routeSetup(
+        request: Request, theme: String, source: String
+    ): Response {
+        return when {
+            request.method == "GET" &&
+                (request.path == "/" || request.path == "/setup") ->
+                Response(
+                    200, DashboardPages.setup(theme, null, pageLayout())
+                )
+            request.method == "POST" && request.path == "/setup" ->
+                setup(request, theme, source)
+            else -> redirect("/")
+        }
+    }
+
+    /** One setup post. The validation order is the brief's:
+     * the cooling gate first (a cooling source is refused
+     * before anything it presents is judged, with the same
+     * 429 answer sign in gives), then the state recheck (a
+     * password set since the page was served, by the job
+     * plane or a racing setup, ends setup and the answer
+     * is the sign in page), then the setup code (constant
+     * time against the code the store holds; the typed
+     * code is uppercased first, because the code is shown
+     * in capitals and a phone keyboard's case is not part
+     * of the secret), then the password pair: the two
+     * fields equal, and the password not blank, which is
+     * the one minimum the dashboard_password job enforces
+     * and the rule this path reuses exactly. Every refusal
+     * past the state recheck counts against the source's
+     * limiter, the same counter sign in uses, and a success
+     * clears it.
+     *
+     * On success the password runs through the chain
+     * exactly as the job path runs it (DashboardStore
+     * .setPassword is the job's own entry point), which
+     * wipes the setup code in the same write, and the
+     * answer is a session and the redirect to the
+     * Overview, the sign in success shape byte for byte. */
+    private fun setup(
+        request: Request, theme: String, source: String
+    ): Response {
+        val now = nowMs()
+        val limiter = signInLimiter(source, now)
+        if (limiter.cooldownUntil > now) {
+            val seconds = (limiter.cooldownUntil - now + 999) / 1000
+            return Response(
+                429,
+                DashboardPages.tooManyAttempts(theme, seconds, pageLayout()),
+                mapOf("Retry-After" to seconds.toString())
+            )
+        }
+        if (store.passwordRecord() != null) {
+            return redirect("/signin")
+        }
+        val presented = (request.form["code"] ?: "").trim().uppercase()
+        val held = store.storedSetupCode()
+        if (held == null || presented.isEmpty() ||
+            !tokensEqual(presented, held)
+        ) {
+            countSetupFailure(limiter, now)
+            return Response(
+                401,
+                DashboardPages.setup(
+                    theme, "That setup code does not match.",
+                    pageLayout()
+                )
+            )
+        }
+        val password = request.form["password"] ?: ""
+        val confirm = request.form["confirm"] ?: ""
+        if (password != confirm) {
+            countSetupFailure(limiter, now)
+            return Response(
+                400,
+                DashboardPages.setup(
+                    theme, "The two passwords do not match.",
+                    pageLayout()
+                )
+            )
+        }
+        if (password.isBlank()) {
+            countSetupFailure(limiter, now)
+            return Response(
+                400,
+                DashboardPages.setup(
+                    theme,
+                    "The password is empty. Choose a password.",
+                    pageLayout()
+                )
+            )
+        }
+        synchronized(limiter) {
+            limiter.failures = 0
+            limiter.cooldownUntil = 0
+        }
+        store.setPassword(password)
+        val token = PasswordChain.newSessionToken(random)
+        val csrfToken = PasswordChain.newSessionToken(random)
+        store.addSession(
+            PasswordChain.hashToken(token), now, now + sessionTtlMs,
+            PasswordChain.hashToken(csrfToken)
+        )
+        return Response(
+            303, "",
+            mapOf("Location" to "/"),
+            cookies = listOf(
+                cookieHeader(COOKIE_NAME, token),
+                cookieHeader(CSRF_COOKIE_NAME, csrfToken),
+                clearCookieHeader(ANON_COOKIE_NAME)
+            )
+        )
+    }
+
+    /** One refused setup post, counted exactly the way a
+     * failed sign in is counted in [signIn]: at
+     * [maxFailures] the counter resets and the source
+     * cools down for [cooldownMs]. */
+    private fun countSetupFailure(limiter: Limiter, now: Long) {
+        synchronized(limiter) {
+            limiter.failures += 1
+            if (limiter.failures >= maxFailures) {
+                limiter.failures = 0
+                limiter.cooldownUntil = now + cooldownMs
+            }
         }
     }
 
@@ -1003,7 +1158,7 @@ class DashboardServer(
             }
             "/settings/password" -> {
                 val record = store.passwordRecord()
-                    ?: return Response(403, DashboardPages.locked(theme, pageLayout()))
+                    ?: return redirect("/")
                 val current = request.form["current"] ?: ""
                 val newPassword = request.form["new"] ?: ""
                 when {
@@ -1061,8 +1216,12 @@ class DashboardServer(
                 mapOf("Retry-After" to seconds.toString())
             )
         }
+        // The gate in route has already answered the no
+        // password state, so a record is present here; the
+        // elvis is the fail closed answer if one ever is
+        // not, and it sends the browser to the setup page.
         val record = store.passwordRecord()
-            ?: return Response(403, DashboardPages.locked(theme, pageLayout()))
+            ?: return redirect("/")
         // The double submit check stands in front of the
         // password: the anonymous token cookie set when the
         // sign in page was served and the form's hidden field
@@ -1263,7 +1422,7 @@ class DashboardServer(
         private const val MAX_BODY_BYTES = 65_536
         private val KNOWN_PATHS =
             setOf(
-                "/", "/deployments", "/deployments/new", "/logs", "/timeline", "/terminal", "/signin",
+                "/", "/setup", "/deployments", "/deployments/new", "/logs", "/timeline", "/terminal", "/signin",
                 "/addons", "/registry", "/agents", "/installations", "/updates",
                 "/macros", "/resources", "/storage", "/extension", "/settings",
                 "/databases", "/domains"

@@ -2,6 +2,7 @@ package com.novainc.agt.dashboard
 
 import com.google.gson.Gson
 import java.io.File
+import java.security.SecureRandom
 
 /**
  * One live dashboard session, as stored: the SHA-256 hex of
@@ -66,7 +67,20 @@ data class DashboardSettings(
     // The Overview's chosen metric cards (settings build):
     // the card keys the owner left switched on. Null means
     // no choice was ever saved, which reads as every card.
-    val overviewWidgets: List<String>? = null
+    val overviewWidgets: List<String>? = null,
+    // The first run setup code (dashboard setup build): the
+    // one code the app holds while no password is set. The
+    // phone's own Settings screen shows it and the owner
+    // types it into the website's setup page once to set
+    // the first password there. Null until the first read
+    // generates it, and null again the moment any password
+    // is set: setting a password wipes it in the same write,
+    // whichever path set the password. It is a secret of the
+    // same order as the password record beside it: it is
+    // never logged, never carried by telemetry and never
+    // returned by a job; the only place it is ever shown is
+    // the phone's own screen.
+    val setupCode: String? = null
 )
 
 /** One item of a stored update run. Nullable fields for the
@@ -127,6 +141,12 @@ object DashboardSettingsAccess {
     fun storedSessions(s: DashboardSettings): List<DashboardSessionRecord> =
         s.sessions ?: emptyList()
 
+    /** The stored setup code, or null when none is held:
+     * never generated yet, or already wiped by a password
+     * set. An empty string reads as none. */
+    fun storedSetupCode(s: DashboardSettings): String? =
+        s.setupCode?.takeIf { it.isNotEmpty() }
+
     /** The stored update run, or null when none has been
      * recorded (or the record is incomplete, in which case
      * the Updates page says no run rather than guessing). */
@@ -151,6 +171,34 @@ object DashboardSettingsAccess {
 }
 
 /**
+ * The first run setup code's shape and generation
+ * (dashboard setup build). The code is [LENGTH] characters
+ * drawn from [ALPHABET] with a secure random source: every
+ * character of the alphabet is one that cannot be mistaken
+ * for another at a glance, so 0 and O, 1 and I, and the
+ * lowercase l never appear in it. The owner reads the code
+ * off the phone's screen and types it into the website, so
+ * legibility is the whole point of the alphabet; at 32
+ * characters to choose from, an 8 character code still
+ * carries 40 bits, and the setup post is rate limited like
+ * sign in, so the code is never the weak side of the door.
+ */
+object DashboardSetupCode {
+    const val LENGTH = 8
+    const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+    /** One fresh code. The random source is the caller's,
+     * so the store's tests can pin the draw. */
+    fun generate(random: SecureRandom): String {
+        val out = StringBuilder(LENGTH)
+        repeat(LENGTH) {
+            out.append(ALPHABET[random.nextInt(ALPHABET.length)])
+        }
+        return out.toString()
+    }
+}
+
+/**
  * The dashboard's own state file, on the phone, beside the
  * app's other state (files/agt/dashboard.json). Plain JSON
  * through Gson, like every other AGT store. All reads and
@@ -160,7 +208,10 @@ object DashboardSettingsAccess {
  * save from two threads could drop a session or a theme
  * change, so no caller does that here either.
  */
-class DashboardStore(private val file: File) {
+class DashboardStore(
+    private val file: File,
+    private val random: SecureRandom = SecureRandom()
+) {
 
     private val gson = Gson()
     private val lock = Any()
@@ -203,13 +254,19 @@ class DashboardStore(private val file: File) {
 
     /** Keep the output of one run of the chain. The raw
      * password never reaches this class: the caller runs
-     * PasswordChain.create and hands over only its record. */
+     * PasswordChain.create and hands over only its record.
+     * Setting a password also wipes the setup code in the
+     * same write, whichever path set it (the website's
+     * setup page or the dashboard_password job): the first
+     * run state is over the moment a password exists, and
+     * the code never outlives it. */
     fun setPasswordRecord(record: PasswordChain.Record) {
         update { s ->
             s.copy(
                 passwordSalt = record.saltB64,
                 passwordIterations = record.iterations,
-                passwordHash = record.hashB64
+                passwordHash = record.hashB64,
+                setupCode = null
             )
         }
     }
@@ -220,6 +277,53 @@ class DashboardStore(private val file: File) {
      * the dashboard_password job calls. */
     fun setPassword(rawPassword: String) {
         setPasswordRecord(PasswordChain.create(rawPassword))
+    }
+
+    // ---- the first run setup code ----
+
+    /** The setup code the store currently holds, or null:
+     * no password is set is the only state that has one, so
+     * a set password reads null here whatever the file
+     * carries. A pure read: it never generates, so the
+     * website's setup post compares against exactly the
+     * code the phone has already shown, and a code nobody
+     * has displayed yet matches nothing. */
+    fun storedSetupCode(): String? {
+        val settings = load()
+        if (DashboardSettingsAccess.storedPassword(settings) != null) {
+            return null
+        }
+        return DashboardSettingsAccess.storedSetupCode(settings)
+    }
+
+    /** The setup code for the phone's own Settings screen:
+     * the stored code, generated and persisted on first
+     * read, so the code the owner sees is the code the
+     * store holds, the same on every later read and across
+     * restarts, until a password set wipes it. Null once a
+     * password is set. The generation runs inside the
+     * store's one lock, through [update], so two first
+     * reads racing can never mint two codes. */
+    fun setupCode(): String? {
+        var result: String? = null
+        update { s ->
+            when {
+                DashboardSettingsAccess.storedPassword(s) != null -> {
+                    result = null
+                    s
+                }
+                DashboardSettingsAccess.storedSetupCode(s) != null -> {
+                    result = DashboardSettingsAccess.storedSetupCode(s)
+                    s
+                }
+                else -> {
+                    val fresh = DashboardSetupCode.generate(random)
+                    result = fresh
+                    s.copy(setupCode = fresh)
+                }
+            }
+        }
+        return result
     }
 
     // ---- theme ----
