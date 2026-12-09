@@ -330,13 +330,18 @@ class PocketBaseLeg(
     /** The pending jobs for one host, oldest first. The desk's
      * pending status is "pending" (the stage 1 writer's word);
      * "queued" is accepted as well so rows written in the older
-     * vocabulary are never stranded. */
+     * vocabulary are never stranded. No sort is sent: the desk
+     * schema carries no created field, and PocketBase refuses the
+     * whole list with HTTP 400 when asked to sort on a field it
+     * does not know, which is what stranded every job on 1.7.5.
+     * Without a sort the desk answers in insertion order, which
+     * is oldest first, the order the engine wants. Never add a
+     * sort here on a field the desk schema does not carry. */
     suspend fun pollJobs(hostId: String): List<JsonObject> = withContext(Dispatchers.IO) {
         listRecords(
             "jobs",
             filter = "host_id=${literal(hostId)} && " +
                 "(status='pending' || status='queued')",
-            sort = "+created",
             perPage = 10
         )
     }

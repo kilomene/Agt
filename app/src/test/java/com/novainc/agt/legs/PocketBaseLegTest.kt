@@ -55,6 +55,9 @@ class PocketBaseLegTest {
     private var failSpecs = false
 
     @Volatile
+    private var lastJobsSort: String? = null
+
+    @Volatile
     private var failDeployments = false
 
     @Before
@@ -351,6 +354,24 @@ class PocketBaseLegTest {
                     else respond(200, row)
                 } else {
                     val filter = query["filter"] ?: ""
+                    val sort = query["sort"]
+                    if (collection == "jobs") lastJobsSort = sort
+                    // The real desk refuses a list whose sort names
+                    // a field the collection schema does not carry,
+                    // with the generic 400 body below. The fake
+                    // must do the same, or a bad sort passes here
+                    // and strands jobs only on the phone, as
+                    // "+created" did on 1.7.5.
+                    if (sort != null && !sortFieldsValid(collection, sort)) {
+                        return respond(400, JsonObject().apply {
+                            add("data", JsonObject())
+                            addProperty(
+                                "message",
+                                "Something went wrong while processing your request."
+                            )
+                            addProperty("status", 400)
+                        })
+                    }
                     val rows: List<JsonObject> = when (collection) {
                         "hosts" -> synchronized(hosts) {
                             hosts.filter { hostMatches(it, filter) }.map { it }
@@ -431,6 +452,40 @@ class PocketBaseLegTest {
                 if (removed) FakeResponse(204, "") else respond(404, JsonObject())
             }
             else -> respond(405, JsonObject())
+        }
+    }
+
+    /** The desk schema's real fields per collection, from the
+     * stage 1 bundle migrations. No collection carries created
+     * or updated, so a sort on either is refused by the desk. */
+    private fun sortFieldsValid(collection: String, sort: String): Boolean {
+        val known = when (collection) {
+            "hosts" -> setOf(
+                "id", "device_id", "name", "telemetry", "last_seen"
+            )
+            "jobs" -> setOf(
+                "id", "host_id", "kind", "payload", "status",
+                "signature", "result"
+            )
+            "feature_specs" -> setOf(
+                "id", "host_id", "spec_version", "body", "signature",
+                "sha256"
+            )
+            "deployments" -> setOf(
+                "id", "host_id", "deployment_id", "name", "kind",
+                "source", "command", "workdir", "env", "port",
+                "auto_restart", "battery_guard", "status", "created_at",
+                "slug", "owner", "secrets", "deleted_at",
+                "deleted_window_days"
+            )
+            "deployment_logs" -> setOf(
+                "id", "host_id", "deployment_id", "line"
+            )
+            else -> return false
+        }
+        return sort.split(",").all { raw ->
+            val field = raw.trim().trimStart('-', '+')
+            field.isNotEmpty() && field in known
         }
     }
 
@@ -538,6 +593,28 @@ class PocketBaseLegTest {
             "hi",
             readBack.getAsJsonObject("result").get("stdout").asString
         )
+    }
+
+    @Test
+    fun pollJobsSendsNoSortTheDeskWouldRefuse() = runBlocking {
+        val payload = JsonObject().apply { addProperty("command", "echo hi") }
+        leg.submitJob("agt-test", "command", payload, "sig-1")
+        val polled = leg.pollJobs("agt-test")
+        assertEquals(1, polled.size)
+        // The desk schema carries no created field: a sort on it
+        // is refused with HTTP 400, which stranded every job on
+        // 1.7.5 while the phone looked alive. The poll must reach
+        // the desk with no sort at all.
+        assertNull(lastJobsSort)
+    }
+
+    @Test
+    fun sortOnUnknownFieldIsRefusedLikeTheRealDesk() {
+        assertFalse(sortFieldsValid("jobs", "+created"))
+        assertFalse(sortFieldsValid("jobs", "created"))
+        assertFalse(sortFieldsValid("jobs", "-created"))
+        assertTrue(sortFieldsValid("jobs", "host_id"))
+        assertTrue(sortFieldsValid("feature_specs", "-spec_version"))
     }
 
     @Test
