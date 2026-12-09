@@ -8,9 +8,9 @@ import com.novainc.agt.features.ExitRecord
  * values the spec hostTelemetry source carries (device,
  * deployments running and total, jobs recorded, addons
  * installed, spec version), read from the same stores. The
- * dashboard shows nothing beyond what the stores honestly
- * hold: there is no battery, memory or uptime figure here
- * because this row's sources do not carry one. */
+ * device figures (battery, memory, uptime and the rest)
+ * ride the separate DeviceMetrics reading, whose sources
+ * are the phone's own Android metric APIs. */
 data class HostStatus(
     val deviceId: String,
     val deploymentsRunning: Int,
@@ -68,6 +68,14 @@ interface DashboardData {
     fun deploymentLogs(): List<DeploymentLogBlock>
     fun actionLog(): List<String>
     fun timeline(): List<TimelineEvent>
+
+    /** The device metrics reading behind the Overview and
+     * Resources pages (dashboard redesign, 2026-12-08). A
+     * default, so a data source with no metrics reader
+     * wired answers the empty reading and those pages
+     * render their store cards only; the production
+     * implementation overrides it with the real reader. */
+    fun deviceMetrics(): DeviceMetrics = DeviceMetrics.EMPTY
 }
 
 /**
@@ -86,8 +94,20 @@ class RuntimeDashboardData(
     private val specVersion: () -> Long,
     private val deviceId: () -> String,
     private val exitRecords: () -> List<ExitRecord>,
-    private val actionLogLines: () -> List<String>
+    private val actionLogLines: () -> List<String>,
+    private val metricsReader: () -> DeviceMetrics = { DeviceMetrics.EMPTY }
 ) : DashboardData {
+
+    /** The metrics reader's answer, guarded the way every
+     * other read here is: a reader that throws answers the
+     * empty reading, and the pages degrade to the store
+     * cards rather than failing. */
+    override fun deviceMetrics(): DeviceMetrics =
+        try {
+            metricsReader()
+        } catch (e: Exception) {
+            DeviceMetrics.EMPTY
+        }
 
     override fun hostStatus(): HostStatus {
         val live = loadDeployments().filter { it.deletedAt == null }

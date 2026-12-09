@@ -34,7 +34,9 @@ class DashboardPagesTest {
             addonsTotal = 5,
             specVersion = 22
         )
-        val html = DashboardPages.home(status, DashboardSettingsAccess.THEME_LIGHT)
+        val html = DashboardPages.home(
+            status, DeviceMetrics.EMPTY, DashboardSettingsAccess.THEME_LIGHT
+        )
         assertTrue(html.contains("""data-theme="light""""))
         // The device id is escaped, never raw markup.
         assertTrue(html.contains("agt-&lt;b&gt;evil&lt;/b&gt;"))
@@ -47,6 +49,117 @@ class DashboardPagesTest {
         assertFalse(html.contains("http://"))
         assertFalse(html.contains("https://"))
         assertFalse(html.contains("<script"))
+    }
+
+    /** A full metrics reading for the Overview tests: every
+     * figure the reference design's cards carry. */
+    private fun fullMetrics(): DeviceMetrics = DeviceMetrics(
+        model = "Xiaomi 220333QAG",
+        androidRelease = "13",
+        uptimeMs = (5L * 24 * 3600 + 13L * 3600) * 1000,
+        cpuLoadPercent = 0.3,
+        cpuCores = 8,
+        cpuTempC = null,
+        batteryPercent = 65,
+        batteryCharging = false,
+        batteryTempC = 41.7,
+        memoryUsedBytes = 2_365_000_000L,
+        memoryTotalBytes = 3_865_000_000L,
+        storageUsedBytes = 26_980_000_000L,
+        storageTotalBytes = 45_850_000_000L,
+        networkDownBps = 7065L,
+        networkUpBps = 7782L,
+        cpuSeries = listOf(1.0, 2.0, 0.5, 0.3),
+        networkDownSeries = listOf(1000.0, 5000.0, 7065.0),
+        networkUpSeries = listOf(900.0, 4000.0, 7782.0)
+    )
+
+    private fun plainStatus(): HostStatus = HostStatus(
+        deviceId = "agt-test01",
+        deploymentsRunning = 5,
+        deploymentsTotal = 5,
+        jobsTotal = 41,
+        addonsTotal = 3,
+        specVersion = 23
+    )
+
+    @Test
+    fun homePageRendersTheHeroAndDeviceLine() {
+        val html = DashboardPages.home(
+            plainStatus(), fullMetrics(), DashboardSettingsAccess.THEME_DARK
+        )
+        assertTrue(html.contains("Overview"))
+        // The device line: model, Android version, uptime.
+        assertTrue(html.contains("Xiaomi 220333QAG · Android 13 · up 5 d 13 h"))
+        // The hero card: online dot, the running count, the
+        // manage services door.
+        assertTrue(html.contains("Your server is online"))
+        assertTrue(html.contains("5 of 5 services running"))
+        assertTrue(html.contains("""href="/deployments""""))
+        assertTrue(html.contains("Manage services"))
+        // The grouped sidebar is the frame now.
+        assertTrue(html.contains("Services and data"))
+        assertTrue(html.contains("Sign out"))
+    }
+
+    @Test
+    fun homePageRendersEveryMetricCardFromRealReadings() {
+        val html = DashboardPages.home(
+            plainStatus(), fullMetrics(), DashboardSettingsAccess.THEME_DARK
+        )
+        // CPU: value with unit, sparkline, core caption.
+        assertTrue(html.contains("CPU load"))
+        assertTrue(html.contains(">0.3<span class=\"unit\">%</span>"))
+        assertTrue(html.contains("<polyline"))
+        assertTrue(html.contains("8 cores"))
+        // Temperature: the battery figure, named as such
+        // (no CPU temperature source exists).
+        assertTrue(html.contains("Temperature"))
+        assertTrue(html.contains("41.7"))
+        assertTrue(html.contains("Battery temperature"))
+        // Network: down rate big, upload in the caption.
+        assertTrue(html.contains("Network"))
+        assertTrue(html.contains("6.9"))
+        assertTrue(html.contains("KB/s"))
+        assertTrue(html.contains("7.6 KB/s upload"))
+        // Battery: percent, a bar at the real width, state.
+        assertTrue(html.contains("Battery"))
+        assertTrue(html.contains("width:65%"))
+        assertTrue(html.contains("On battery"))
+        // Memory and storage: used of total, bar and caption.
+        assertTrue(html.contains("Memory in use"))
+        assertTrue(html.contains("2.2"))
+        assertTrue(html.contains("/ 3.6 GB"))
+        assertTrue(html.contains("Storage in use"))
+        assertTrue(html.contains("25.1"))
+        assertTrue(html.contains("/ 42.7 GB"))
+    }
+
+    @Test
+    fun homePageOmitsMetricCardsForAbsentReadings() {
+        val html = DashboardPages.home(
+            plainStatus(), DeviceMetrics.EMPTY,
+            DashboardSettingsAccess.THEME_DARK
+        )
+        // No metrics section at all, and no invented figure.
+        assertFalse(html.contains("class=\"metrics\""))
+        assertFalse(html.contains("CPU load"))
+        assertFalse(html.contains("Temperature"))
+        assertFalse(html.contains("Battery"))
+        assertFalse(html.contains("Memory in use"))
+        // The hero and the store cards still render.
+        assertTrue(html.contains("Your server is online"))
+        assertTrue(html.contains("agt-test01"))
+    }
+
+    @Test
+    fun homePageEscapesAHostileModel() {
+        val metrics = fullMetrics().copy(model = "<img src=x onerror=1>")
+        val html = DashboardPages.home(
+            plainStatus(), metrics, DashboardSettingsAccess.THEME_DARK
+        )
+        assertTrue(html.contains("&lt;img src=x onerror=1&gt;"))
+        assertFalse(html.contains("<img src=x"))
     }
 
     @Test

@@ -1,0 +1,115 @@
+package com.novainc.agt.dashboard
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * The metric sampler as pure logic: counter pairs become
+ * rates, the first sample computes nothing, a counter that
+ * goes backwards computes nothing, and the series stay
+ * inside their bound.
+ */
+class MetricSamplerTest {
+
+    @Test
+    fun firstSampleComputesNothing() {
+        val sampler = MetricSampler()
+        val snap = sampler.add(
+            atMs = 10_000L, cpuBusy = 500L, cpuTotal = 1000L,
+            rxBytes = 10_000L, txBytes = 5_000L
+        )
+        assertNull(snap.cpuPercent)
+        assertNull(snap.downBps)
+        assertNull(snap.upBps)
+        assertTrue(snap.cpuSeries.isEmpty())
+        assertTrue(snap.downSeries.isEmpty())
+        assertTrue(snap.upSeries.isEmpty())
+    }
+
+    @Test
+    fun secondSampleComputesRatesOverTheInterval() {
+        val sampler = MetricSampler()
+        sampler.add(
+            atMs = 10_000L, cpuBusy = 500L, cpuTotal = 1000L,
+            rxBytes = 10_000L, txBytes = 5_000L
+        )
+        val snap = sampler.add(
+            atMs = 12_000L, cpuBusy = 600L, cpuTotal = 1200L,
+            rxBytes = 24_000L, txBytes = 9_000L
+        )
+        // 100 busy of 200 total jiffies over the interval.
+        assertEquals(50.0, snap.cpuPercent!!, 0.001)
+        // 14,000 bytes down and 4,000 up over 2 seconds.
+        assertEquals(7_000L, snap.downBps)
+        assertEquals(2_000L, snap.upBps)
+        assertEquals(listOf(50.0), snap.cpuSeries)
+        assertEquals(listOf(7_000.0), snap.downSeries)
+        assertEquals(listOf(2_000.0), snap.upSeries)
+    }
+
+    @Test
+    fun counterGoingBackwardsComputesNothingNew() {
+        val sampler = MetricSampler()
+        sampler.add(
+            atMs = 10_000L, cpuBusy = 500L, cpuTotal = 1000L,
+            rxBytes = 10_000L, txBytes = 5_000L
+        )
+        sampler.add(
+            atMs = 12_000L, cpuBusy = 600L, cpuTotal = 1200L,
+            rxBytes = 24_000L, txBytes = 9_000L
+        )
+        // A reboot between samples: every counter restarts.
+        val snap = sampler.add(
+            atMs = 14_000L, cpuBusy = 10L, cpuTotal = 20L,
+            rxBytes = 100L, txBytes = 50L
+        )
+        // The last honest rates stand; nothing new is added.
+        assertEquals(50.0, snap.cpuPercent!!, 0.001)
+        assertEquals(7_000L, snap.downBps)
+        assertEquals(1, snap.cpuSeries.size)
+        assertEquals(1, snap.downSeries.size)
+    }
+
+    @Test
+    fun zeroTimeDeltaComputesNothing() {
+        val sampler = MetricSampler()
+        sampler.add(
+            atMs = 10_000L, cpuBusy = 500L, cpuTotal = 1000L,
+            rxBytes = 10_000L, txBytes = 5_000L
+        )
+        val snap = sampler.add(
+            atMs = 10_000L, cpuBusy = 900L, cpuTotal = 2000L,
+            rxBytes = 99_000L, txBytes = 99_000L
+        )
+        assertNull(snap.cpuPercent)
+        assertNull(snap.downBps)
+        assertTrue(snap.cpuSeries.isEmpty())
+    }
+
+    @Test
+    fun seriesStayInsideTheirBound() {
+        val sampler = MetricSampler(capacity = 3)
+        var at = 0L
+        var busy = 0L
+        var total = 0L
+        var rx = 0L
+        var tx = 0L
+        repeat(8) {
+            at += 1000L
+            busy += 10L
+            total += 100L
+            rx += 1000L
+            tx += 500L
+            sampler.add(at, busy, total, rx, tx)
+        }
+        val snap = sampler.snapshot()
+        assertEquals(3, snap.cpuSeries.size)
+        assertEquals(3, snap.downSeries.size)
+        assertEquals(3, snap.upSeries.size)
+        // Every computed point here is the same honest rate.
+        assertTrue(snap.cpuSeries.all { it == 10.0 })
+        assertTrue(snap.downSeries.all { it == 1000.0 })
+    }
+}

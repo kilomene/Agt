@@ -348,7 +348,12 @@ class DashboardServer(
                 Response(200, DashboardPages.signIn(theme, null))
             }
             "/" -> if (authed) {
-                Response(200, DashboardPages.home(data.hostStatus(), theme))
+                Response(
+                    200,
+                    DashboardPages.home(
+                        data.hostStatus(), data.deviceMetrics(), theme
+                    )
+                )
             } else {
                 redirect("/signin")
             }

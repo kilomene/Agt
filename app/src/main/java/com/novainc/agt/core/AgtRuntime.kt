@@ -162,8 +162,20 @@ class AgtRuntime private constructor(private val context: Context) {
                     context.applicationContext.filesDir
                 ).readRecords()
             },
-            actionLogLines = { featureActionLog.readLines() }
+            actionLogLines = { featureActionLog.readLines() },
+            metricsReader = { deviceMetricsReader.read() }
         )
+    /** The dashboard's device metrics reader (dashboard
+     * redesign, 2026-12-08): the phone's own Android metric
+     * sources (battery sticky intent, MemoryInfo, StatFs,
+     * /proc/stat and TrafficStats through its sampler)
+     * behind the dashboard data seam. It holds the sampler,
+     * so the CPU and network rates and series build up
+     * across page renders; a render with no interval behind
+     * it simply shows no rate yet. */
+    val deviceMetricsReader = com.novainc.agt.dashboard.AndroidDeviceMetrics(
+        context.applicationContext
+    )
     /** The dashboard terminal's shells (deploy platform,
      * item 24): one keeper session per dashboard session,
      * raised by the native layer in the home directory, the
