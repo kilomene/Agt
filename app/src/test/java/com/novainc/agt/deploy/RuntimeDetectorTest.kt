@@ -125,6 +125,149 @@ class RuntimeDetectorTest {
         )
     }
 
+    @Test fun pythonEntryPointsBeyondRequirements() {
+        val pyproject = project(
+            "pyproject.toml" to "[project]\nname = \"app\"",
+            "main.py" to "# main"
+        )
+        val pd = RuntimeDetector.detect(pyproject)
+        assertEquals("python", pd.runtime)
+        assertEquals("pyproject.toml", pd.evidence)
+        assertEquals("pip install .", pd.installCommand)
+        assertEquals("python main.py", pd.startCommand)
+
+        val pipfile = project("Pipfile" to "[[source]]")
+        val fd = RuntimeDetector.detect(pipfile)
+        assertEquals("python", fd.runtime)
+        assertEquals("Pipfile", fd.evidence)
+        assertEquals("pipenv install", fd.installCommand)
+        assertNull(fd.startCommand)
+
+        val setup = project(
+            "setup.py" to "from setuptools import setup",
+            "app.py" to "# app"
+        )
+        val sd = RuntimeDetector.detect(setup)
+        assertEquals("python", sd.runtime)
+        assertEquals("setup.py", sd.evidence)
+        assertEquals("pip install .", sd.installCommand)
+        assertEquals("python app.py", sd.startCommand)
+    }
+
+    @Test fun nodeWinsOverPythonWhenBothMarkersExist() {
+        // The documented precedence: Node is checked before
+        // Python, so a repo carrying both markers resolves as
+        // Node.
+        val root = project(
+            "package.json" to "{}",
+            "pyproject.toml" to "[project]\nname = \"app\""
+        )
+        val d = RuntimeDetector.detect(root)
+        assertEquals("node", d.runtime)
+        assertEquals("package.json", d.evidence)
+        assertEquals("npm install", d.installCommand)
+    }
+
+    @Test fun goWorkspaceBesideModuleKeepsModuleCommands() {
+        val root = project(
+            "go.work" to "go 1.22\n\nuse .",
+            "go.mod" to "module example.com/app"
+        )
+        val d = RuntimeDetector.detect(root)
+        assertEquals("go", d.runtime)
+        assertEquals("go.mod", d.evidence)
+        assertEquals("go mod download", d.installCommand)
+        assertEquals("go build -o app .", d.buildCommand)
+        assertEquals("./app", d.startCommand)
+    }
+
+    @Test fun goWorkspaceAloneNamesGoAndDerivesNothing() {
+        // A workspace with no root module: the runtime is
+        // honestly Go, but which module is the application is
+        // not written anywhere, so no command is derived.
+        val root = project("go.work" to "go 1.22\n\nuse ./api")
+        val d = RuntimeDetector.detect(root)
+        assertEquals("go", d.runtime)
+        assertEquals("go.work", d.evidence)
+        assertNull(d.installCommand)
+        assertNull(d.buildCommand)
+        assertNull(d.startCommand)
+    }
+
+    @Test fun phpComposerLockChoosesTheInstallForm() {
+        val locked = project(
+            "composer.json" to "{}",
+            "composer.lock" to "{}"
+        )
+        assertEquals(
+            "composer install",
+            RuntimeDetector.detect(locked).installCommand
+        )
+        val unlocked = project("composer.json" to "{}")
+        assertEquals(
+            "composer update",
+            RuntimeDetector.detect(unlocked).installCommand
+        )
+    }
+
+    @Test fun rubyLockfileIsTheEvidence() {
+        val locked = project(
+            "Gemfile" to "source 'https://rubygems.org'",
+            "Gemfile.lock" to "GEM"
+        )
+        val d = RuntimeDetector.detect(locked)
+        assertEquals("ruby", d.runtime)
+        assertEquals("Gemfile.lock", d.evidence)
+        assertEquals("bundle install", d.installCommand)
+        val plain = project("Gemfile" to "source 'https://rubygems.org'")
+        assertEquals("Gemfile", RuntimeDetector.detect(plain).evidence)
+    }
+
+    @Test fun rustLockfileLocksTheBuild() {
+        val locked = project(
+            "Cargo.toml" to "[package]\nname = \"myserver\"\nversion = \"0.1.0\"",
+            "Cargo.lock" to "# lock"
+        )
+        val d = RuntimeDetector.detect(locked)
+        assertEquals("rust", d.runtime)
+        assertEquals("cargo build --release --locked", d.buildCommand)
+        assertEquals("./target/release/myserver", d.startCommand)
+    }
+
+    @Test fun javaWrappersAreChosenWhenPresent() {
+        val mavenWrapper = project(
+            "pom.xml" to "<project/>",
+            "mvnw" to "#!/bin/sh"
+        )
+        assertEquals(
+            "./mvnw package",
+            RuntimeDetector.detect(mavenWrapper).buildCommand
+        )
+        val gradleWrapper = project(
+            "build.gradle" to "// build",
+            "gradlew" to "#!/bin/sh"
+        )
+        assertEquals(
+            "./gradlew build",
+            RuntimeDetector.detect(gradleWrapper).buildCommand
+        )
+        val gradleKtsWrapper = project(
+            "build.gradle.kts" to "// build",
+            "gradlew" to "#!/bin/sh"
+        )
+        assertEquals(
+            "./gradlew build",
+            RuntimeDetector.detect(gradleKtsWrapper).buildCommand
+        )
+        // No wrapper in the tree: the bare tool is the honest
+        // command, never a wrapper script that is not there.
+        val gradleBare = project("build.gradle" to "// build")
+        assertEquals(
+            "gradle build",
+            RuntimeDetector.detect(gradleBare).buildCommand
+        )
+    }
+
     @Test fun rustUsesPackageName() {
         val root = project(
             "Cargo.toml" to "[package]\nname = \"myserver\"\nversion = \"0.1.0\""

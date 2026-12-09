@@ -20,7 +20,21 @@ import java.io.File
  *
  * Order matters: specific ecosystems are checked before the
  * general ones they build on. Deno and Bun both live beside a
- * package.json, so their own markers win over Node.
+ * package.json, so their own markers win over Node. The check
+ * order IS the precedence, stated once here so a clash has one
+ * answer: deno, bun, node, go, php, python, ruby, rust, java.
+ * A repo carrying markers for two ecosystems resolves as the
+ * one checked first: a repo with both package.json and
+ * pyproject.toml is a Node project to this detector, because
+ * Node is checked before Python.
+ *
+ * Lockfiles and wrapper scripts refine commands inside an
+ * ecosystem, each only where the file is really there: a
+ * composer.lock makes the PHP install the locked form, a
+ * Gemfile.lock becomes the Ruby evidence, a Cargo.lock adds
+ * the locked flag to the Rust build, and a Java build runs
+ * through the project's own wrapper (mvnw, gradlew) when the
+ * wrapper script is present and the bare tool when it is not.
  */
 data class DetectedRuntime(
     /** node, bun, deno, python, go, php, ruby, rust, java or unknown. */
@@ -94,22 +108,35 @@ object RuntimeDetector {
                 }
             )
         }
-        // Go: a module builds to one binary by convention.
-        if (root.has("go.mod")) {
+        // Go: a module builds to one binary by convention. A
+        // workspace file (go.work) is Go evidence on its own,
+        // but the module commands and the binary start rest on
+        // go.mod: a workspace alone names the runtime and
+        // derives nothing else, rather than guessing which of
+        // its modules is the application.
+        if (root.has("go.mod") || root.has("go.work")) {
+            val hasModule = root.has("go.mod")
             return DetectedRuntime(
                 runtime = "go",
-                evidence = "go.mod",
-                installCommand = "go mod download",
-                buildCommand = "go build -o app .",
-                startCommand = "./app"
+                evidence = if (hasModule) "go.mod" else "go.work",
+                installCommand = if (hasModule) "go mod download" else null,
+                buildCommand = if (hasModule) "go build -o app ." else null,
+                startCommand = if (hasModule) "./app" else null
             )
         }
         // PHP: Composer for dependencies; Laravel's artisan when present.
+        // With a lock file the install is the locked form; without
+        // one there is nothing to install from yet, and resolving
+        // (and writing) the lock is what composer update names.
         if (root.has("composer.json")) {
             return DetectedRuntime(
                 runtime = "php",
                 evidence = "composer.json",
-                installCommand = "composer install",
+                installCommand = if (root.has("composer.lock")) {
+                    "composer install"
+                } else {
+                    "composer update"
+                },
                 buildCommand = null,
                 startCommand = when {
                     root.has("artisan") ->
@@ -142,16 +169,20 @@ object RuntimeDetector {
             )
         }
         // Ruby: Bundler; the start varies too much to derive honestly.
+        // A lock file is the stronger evidence when it is there;
+        // the install is bundle install either way, since Bundler
+        // resolves against the lock when one exists.
         if (root.has("Gemfile")) {
             return DetectedRuntime(
                 runtime = "ruby",
-                evidence = "Gemfile",
+                evidence = if (root.has("Gemfile.lock")) "Gemfile.lock" else "Gemfile",
                 installCommand = "bundle install",
                 buildCommand = null,
                 startCommand = null
             )
         }
         // Rust: Cargo builds into target/release under the package name.
+        // A lock file pins the build to the recorded versions.
         if (root.has("Cargo.toml")) {
             val name = CARGO_NAME.find(File(root, "Cargo.toml").readText())
                 ?.groupValues?.get(1)
@@ -159,18 +190,31 @@ object RuntimeDetector {
                 runtime = "rust",
                 evidence = "Cargo.toml",
                 installCommand = null,
-                buildCommand = "cargo build --release",
+                buildCommand = if (root.has("Cargo.lock")) {
+                    "cargo build --release --locked"
+                } else {
+                    "cargo build --release"
+                },
                 startCommand = name?.let { "./target/release/$it" }
             )
         }
         // Java: Maven or Gradle builds; the run target is project specific.
+        // The build runs through the project's own wrapper script
+        // when the wrapper is really in the tree, and through the
+        // bare tool when it is not: naming ./gradlew for a project
+        // that carries no wrapper would offer a command that
+        // cannot run.
         root.firstOf("pom.xml", "build.gradle", "build.gradle.kts")?.let { marker ->
             return DetectedRuntime(
                 runtime = "java",
                 evidence = marker,
                 installCommand = null,
-                buildCommand = if (marker == "pom.xml") "mvn package"
-                    else "./gradlew build",
+                buildCommand = when {
+                    marker == "pom.xml" ->
+                        if (root.has("mvnw")) "./mvnw package" else "mvn package"
+                    root.has("gradlew") -> "./gradlew build"
+                    else -> "gradle build"
+                },
                 startCommand = null
             )
         }
