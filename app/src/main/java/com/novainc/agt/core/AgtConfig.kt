@@ -38,9 +38,10 @@ object AgtConfig {
     // own prefix (bash, busybox, libncurses; see NativeLinux and
     // report section 16), staged into assets by the build from the
     // repo's native-bootstrap directory and verified there against
-    // the sha256 below. It replaces the Debian rootfs bundle
-    // (101 MB, proot guest) entirely: the download the owner pays
-    // for shrank by roughly the rootfs's whole size. The installed
+    // the sha256 below. It replaces the old Debian rootfs bundle
+    // entirely (101 MB, the tree the proot guest used to run
+    // from): the download the owner pays for shrank by roughly
+    // the rootfs's whole size. The installed
     // bundle's version is recorded in the settings' rootfsVersion
     // field, whose name predates the change.
     const val BOOTSTRAP_ASSET = "bootstrap-aarch64.zip"

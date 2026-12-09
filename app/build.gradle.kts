@@ -14,10 +14,12 @@ android {
         minSdk = 26
         // targetSdk stays at 28 on purpose: Android's SELinux policy
         // for apps targeting 29+ denies execve of files in the app
-        // data dir, which is exactly where the PRoot guest tree
-        // lives, so at 34 the guest's bash could never start
-        // ("Permission denied" on the phone, v1.6.3). Every PRoot
-        // app (Termux included) targets 28 for this reason.
+        // data dir, which is exactly where the native bootstrap
+        // tree lives (the Bionic binaries NativeLinux executes
+        // from the app's own prefix), so at 34 its bash could
+        // never start ("Permission denied" on the phone, v1.6.3).
+        // Every app that executes binaries from its data dir
+        // (Termux included) targets 28 for this reason.
         // compileSdk stays 34; only the target is pinned.
         targetSdk = 28
         versionCode = 35

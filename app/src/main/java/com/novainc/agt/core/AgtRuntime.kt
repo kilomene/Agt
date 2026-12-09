@@ -1430,11 +1430,14 @@ class AgtRuntime private constructor(private val context: Context) {
 
     /** The living shell session for a console tab key, started on
      * first ask and returned as-is on every later ask. The
-     * workdir/binds arguments are the console's proot-era calling
-     * shape, translated here: a deployment tab's bind named the
-     * host directory its guest session was mounted at, and that
-     * directory is simply the native session's working directory
-     * now; the host tab's "/root" is the home directory. */
+     * workdir/binds arguments are a calling shape left over from
+     * the console's proot era, translated here: a deployment
+     * tab's bind named the host directory its session was mounted
+     * at under the guest, and that directory is simply the native
+     * session's working directory now, because the native layer
+     * runs the shell directly in the app's own directories, with
+     * no guest and nothing mounted; the host tab's "/root" is the
+     * home directory. */
     fun shellSession(
         key: String,
         workdir: String = "/root",

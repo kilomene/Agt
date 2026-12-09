@@ -70,13 +70,12 @@ Owner's ruling, 2026-11-14: the app does not narrow what the phone can
 host. It carries a Linux layer and hosts anything, and the hosting is to be
 extremely powerful, not basic.
 
-- Linux layer: a full Linux userland bundled inside the app (Debian class
-  rootfs), running without root through a PRoot style sandbox, so arbitrary
-  Linux programs run: Node, Python, native binaries, background daemons,
-  the meme bot, agent deployments. On phones that support hardware
-  virtualization (Android Virtualization Framework), the same layer can
-  run in a real VM for near native speed. The sandbox path works on every
-  phone; the VM path is an accelerator where available.
+- Linux layer: a userland of native Bionic binaries bundled inside the
+  app and installed into the app's own prefix, running without root and
+  with no guest layer: no rootfs, no PRoot, nothing traced or
+  translated, so arbitrary Linux programs run as ordinary native
+  processes: Node, Python, native binaries, background daemons, the
+  meme bot, agent deployments. The native path works on every phone.
 - Deployments: install from a git URL, an uploaded bundle, or an agent
   issued deployment job arriving through the Supabase queue with a Firebase
   ring. Each deployment gets its own directory, environment, secrets, port,
