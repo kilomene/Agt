@@ -58,12 +58,19 @@ object Html {
  * SVG polylines generated here from the sampler's series.
  *
  * Layouts: one markup for phone and desktop widths. The
- * sidebar is a fixed column on wide screens and collapses
- * under the phone breakpoint to a stacked top block with a
- * grid nav; the content column caps at 1060px, the cards
- * flow in auto fitting grids, and the deployments table
- * scrolls sideways inside its own wrapper rather than
- * breaking the page.
+ * sidebar is a fixed column on wide screens; under the
+ * phone breakpoint the sidebar layout becomes a top bar
+ * with a CSS only drawer (a hidden checkbox, a label menu
+ * button and a label scrim, no JavaScript) that slides the
+ * same grouped nav in from the left, while the topbar
+ * layout keeps its stacked mobile shape. The content
+ * column caps at 1060px, the cards flow in auto fitting
+ * grids, and the deployments table scrolls sideways
+ * inside its own wrapper rather than breaking the page.
+ * A CSS only motion layer (page rise, staggered cards,
+ * a pulsing hero dot, growing bars, drawing sparklines,
+ * hover and press states) sits in the same stylesheet
+ * and is switched off whole under prefers-reduced-motion.
  */
 object DashboardPages {
 
@@ -98,6 +105,9 @@ object DashboardPages {
     )
     private val ICON_OUT = icon(
         """<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>"""
+    )
+    private val ICON_MENU = icon(
+        """<path d="M4 7h16M4 12h16M4 17h16"/>"""
     )
     private val ICON_CPU = icon(
         """<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>"""
@@ -197,7 +207,7 @@ h1{font-size:25px;margin:0 0 4px}
 .metric-value .unit{font-size:15px;font-weight:600;color:var(--dim);margin-left:5px}
 .spark{width:100%;height:30px;display:block;margin-top:10px}
 .track{height:7px;border-radius:99px;background:var(--bg);border:1px solid var(--border);margin-top:12px;overflow:hidden}
-.fill{height:100%;background:var(--gold)}
+.fill{height:100%;background:var(--gold);width:var(--w,0%)}
 .fill.green{background:var(--emerald)}
 .fill.amber{background:var(--amber)}
 .metric-cap{color:var(--dim);font-size:13px;margin-top:10px}
@@ -288,6 +298,46 @@ select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--border)
 .check-row input{width:19px;height:19px;accent-color:var(--gold)}
 textarea.query{width:100%;min-height:74px;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:14.5px;font-family:ui-monospace,Menlo,Consolas,monospace;margin-bottom:10px}
 .pager{display:flex;gap:10px;align-items:center;margin:12px 0}
+.page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.page-head .btn-link{margin:2px 0 0;flex:0 0 auto}
+.nav-check{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.mobile-bar{display:none;align-items:center;gap:12px;background:var(--surface);border-bottom:1px solid var(--border);padding:10px 14px;position:sticky;top:0;z-index:50}
+.mobile-bar .brand{padding:0}
+.mobile-bar .page-title{font-weight:600;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.menu-btn{margin-left:auto;display:inline-flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:10px;padding:8px 12px;font-size:14px;font-weight:600;cursor:pointer}
+.menu-btn svg{width:19px;height:19px;flex:0 0 19px}
+.scrim{display:none}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+@keyframes fillgrow{from{width:0}}
+@keyframes drawline{from{stroke-dasharray:420;stroke-dashoffset:420}to{stroke-dasharray:420;stroke-dashoffset:0}}
+@keyframes drawchart{from{stroke-dasharray:1000;stroke-dashoffset:1000}to{stroke-dasharray:1000;stroke-dashoffset:0}}
+@keyframes ringpulse{from{transform:scale(.55);opacity:.75}to{transform:scale(1.6);opacity:0}}
+main>*{animation:rise .38s ease-out backwards}
+.metric,.card{animation:rise .45s ease-out backwards}
+.metrics>.metric:nth-child(2),.cards>.card:nth-child(2){animation-delay:.05s}
+.metrics>.metric:nth-child(3),.cards>.card:nth-child(3){animation-delay:.1s}
+.metrics>.metric:nth-child(4),.cards>.card:nth-child(4){animation-delay:.15s}
+.metrics>.metric:nth-child(5),.cards>.card:nth-child(5){animation-delay:.2s}
+.metrics>.metric:nth-child(6),.cards>.card:nth-child(6){animation-delay:.25s}
+.metrics>.metric:nth-child(7){animation-delay:.3s}
+.metrics>.metric:nth-child(8){animation-delay:.35s}
+.dot{position:relative}
+.dot::after{content:"";position:absolute;inset:-4px;border-radius:50%;border:2px solid var(--emerald);opacity:0;animation:ringpulse 2.2s ease-out infinite}
+.fill{animation:fillgrow .85s ease-out backwards}
+.spark polyline{animation:drawline 1.1s ease-out .1s backwards}
+.chart polyline{animation:drawchart 1.2s ease-out .1s backwards}
+button.primary,.btn-link,.mini-btn,.icon-btn,.side-btn,.menu-btn{transition:transform .16s ease,box-shadow .16s ease,color .16s ease,background-color .16s ease,border-color .16s ease}
+button.primary:hover,.btn-link:hover{transform:translateY(-1px);box-shadow:0 5px 16px rgba(0,0,0,.35)}
+button.primary:active,.btn-link:active{transform:translateY(0)}
+.mini-btn:hover,.icon-btn:hover{transform:translateY(-1px)}
+.mini-btn:active,.icon-btn:active,.side-btn:active,.menu-btn:active{transform:scale(.97)}
+.side nav a{transition:color .15s ease,background-color .15s ease}
+td{transition:background-color .15s ease}
+tr:hover td{background:var(--bg)}
+.badge{transition:color .2s ease,border-color .2s ease,background-color .2s ease}
+input,select,textarea{transition:border-color .15s ease,box-shadow .15s ease}
+input:focus,select:focus,textarea:focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(217,166,46,.18);outline:none}
+details>*:not(summary){animation:rise .3s ease-out backwards}
 @media (max-width:760px){
 .layout{flex-direction:column}
 .side{width:auto;flex:none;position:static;height:auto;border-right:none;border-bottom:1px solid var(--border);padding:12px}
@@ -303,6 +353,21 @@ h1{font-size:21px}
 .metrics{grid-template-columns:repeat(2,1fr)}
 .cards{grid-template-columns:repeat(2,1fr)}
 .center{margin-top:4vh}
+.layout:not(.topbar) .mobile-bar{display:flex}
+.layout:not(.topbar) .side{position:fixed;top:0;left:0;bottom:0;width:min(300px,84vw);height:100vh;height:100dvh;padding:18px 14px;border-right:1px solid var(--border);border-bottom:none;z-index:60;transform:translateX(-106%);transition:transform .34s cubic-bezier(.32,.72,.24,1),box-shadow .34s ease;overflow-y:auto}
+.layout:not(.topbar) .nav-check:checked~.side{transform:translateX(0);box-shadow:24px 0 48px rgba(0,0,0,.45)}
+.layout:not(.topbar) .scrim{display:block;position:fixed;inset:0;background:rgba(0,0,0,.55);opacity:0;visibility:hidden;transition:opacity .3s ease,visibility 0s linear .3s;z-index:55}
+.layout:not(.topbar) .nav-check:checked~.scrim{opacity:1;visibility:visible;transition:opacity .3s ease}
+.layout:not(.topbar) .side .brand{padding:2px 8px 12px}
+.layout:not(.topbar) .side nav{display:flex;flex-direction:column;gap:2px;grid-template-columns:none}
+.layout:not(.topbar) .nav-group{grid-column:auto;padding:15px 10px 5px}
+.layout:not(.topbar) .side nav a{flex-direction:row;gap:10px;font-size:15px;padding:9px 10px;justify-content:flex-start;text-align:left}
+.layout:not(.topbar) .side-foot{flex-direction:column;flex-wrap:nowrap}
+.layout:not(.topbar) .side-foot form{flex:none}
+.layout:not(.topbar) .side-btn{justify-content:flex-start}
+}
+@media (prefers-reduced-motion:reduce){
+*,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:.01ms!important;transition-delay:0s!important;scroll-behavior:auto!important}
 }
 """
 
@@ -368,12 +433,28 @@ h1{font-size:21px}
                 "</nav>"
             val signOut =
                 """<form method="post" action="/signout"><button type="submit" class="side-btn" aria-label="Sign out">$ICON_OUT<span>Sign out</span></button></form>"""
-            """<div class="$layoutClass"><aside class="side">
+            val aside = """<aside class="side">
 <div class="brand">${ICON_LAYERS}<span>AGT</span></div>
 $nav
 <div class="side-foot">${themeSideForm(theme)}$signOut</div>
-</aside>
+</aside>"""
+            if (layout == "topbar") {
+                """<div class="$layoutClass">$aside
 <main>$body</main></div>"""
+            } else {
+                // The mobile drawer, pure CSS: the hidden
+                // checkbox is the state, the mobile bar's
+                // label is the menu button, and the scrim
+                // label dims the page and closes the drawer
+                // when tapped. On wide screens the checkbox,
+                // bar and scrim are invisible and the aside
+                // is the fixed sidebar, exactly as before.
+                """<div class="$layoutClass"><input type="checkbox" id="nav-toggle" class="nav-check" aria-hidden="true">
+<header class="mobile-bar"><div class="brand">${ICON_LAYERS}<span>AGT</span></div><span class="page-title">${Html.esc(title)}</span><label for="nav-toggle" class="menu-btn" aria-label="Open menu">${ICON_MENU}<span>Menu</span></label></header>
+$aside
+<label for="nav-toggle" class="scrim" aria-hidden="true"></label>
+<main>$body</main></div>"""
+            }
         } else {
             """<header class="topbar"><div class="bar">
 <div class="brand">${ICON_LAYERS}<span>AGT</span></div>
@@ -407,9 +488,12 @@ $frame
         return """<svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="$points" fill="none" stroke="$stroke" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
     }
 
-    /** A pure CSS progress bar at a real percent. */
+    /** A pure CSS progress bar at a real percent: the
+     * final width rides in the --w custom property and the
+     * stylesheet's fillgrow keyframes animate the bar from
+     * zero to it on load. */
     private fun bar(percent: Double, fillClass: String): String =
-        """<div class="track"><div class="fill $fillClass" style="width:${MetricFormat.barWidth(percent)}%"></div></div>"""
+        """<div class="track"><div class="fill $fillClass" style="--w:${MetricFormat.barWidth(percent)}%"></div></div>"""
 
     private fun metricCard(
         iconSvg: String,
@@ -636,14 +720,17 @@ ${numCard("Spec version", status.specVersion.toInt())}
     private fun actionForm(id: String, action: String, label: String): String =
         """<form method="post" action="/deployments/action" class="inline-form"><input type="hidden" name="id" value="${Html.esc(id)}"><input type="hidden" name="action" value="$action"><button type="submit" class="mini-btn">$label</button></form>"""
 
+    /** The Deployments page: the header row carries the
+     * gold New deployment button at its top right, linking
+     * to the form's own page; below it the table with its
+     * per row actions. The form itself lives on
+     * [newDeployment], never dumped open here. */
     fun deployments(
         list: List<DashboardDeployment>,
         theme: String,
         layout: String = "sidebar",
         notice: String? = null,
-        noticeOk: Boolean = true,
-        templates: List<TemplateView> = emptyList(),
-        profiles: List<String> = emptyList()
+        noticeOk: Boolean = true
     ): String {
         val rows = if (list.isEmpty()) {
             """<tr><td colspan="7">No deployments on this phone yet.</td></tr>"""
@@ -662,20 +749,41 @@ ${numCard("Spec version", status.specVersion.toInt())}
                 """<tr><td>${Html.esc(d.name)}</td><td><span class="badge ${statusClass(d.status)}">${Html.esc(d.status)}</span></td><td>${if (d.port > 0) d.port.toString() else "none"}</td><td>${Html.esc(address)}</td><td>${Html.esc(profile)}</td><td>${Html.esc(trigger)}</td><td>$actions</td></tr>"""
             }
         }
+        val body = """<div class="page-head"><div><h1>Deployments</h1>
+<p class="sub">${list.size} on this phone.</p></div>
+<a class="btn-link" href="/deployments/new">New deployment</a></div>
+${noticeHtml(notice, noticeOk)}<div class="table-wrap"><table>
+<tr><th>Name</th><th>Status</th><th>Port</th><th>Address</th><th>Profile</th><th>Last trigger</th><th>Actions</th></tr>
+$rows
+</table></div>"""
+        return shell("Deployments", theme, "deployments", authed = true, body = body, layout = layout)
+    }
+
+    /** The New deployment page: the create form on its own
+     * page, reached from the Deployments page's header
+     * button. It posts to the same /deployments/new route
+     * the form has always posted to, so the action seam,
+     * its validation and the engine create paths are
+     * untouched; a failed create answers here with the
+     * form still shown, a successful one answers on the
+     * Deployments page. */
+    fun newDeployment(
+        templates: List<TemplateView>,
+        profiles: List<String>,
+        theme: String,
+        layout: String = "sidebar",
+        notice: String? = null,
+        noticeOk: Boolean = true
+    ): String {
         val templateOptions = templates.joinToString("\n") { t ->
             """<option value="${Html.esc(t.id)}">${Html.esc(t.name)}</option>"""
         }
         val profileOptions = profiles.joinToString("\n") { p ->
             """<option value="${Html.esc(p)}">${Html.esc(p)}</option>"""
         }
-        val body = """<h1>Deployments</h1>
-<p class="sub">${list.size} on this phone.</p>
-${noticeHtml(notice, noticeOk)}<div class="table-wrap"><table>
-<tr><th>Name</th><th>Status</th><th>Port</th><th>Address</th><th>Profile</th><th>Last trigger</th><th>Actions</th></tr>
-$rows
-</table></div>
-<h2 class="section">New deployment</h2>
-<div class="form-card"><form method="post" action="/deployments/new">
+        val body = """<h1>New deployment</h1>
+<p class="sub">Create a deployment through the engine's own create paths.</p>
+${noticeHtml(notice, noticeOk)}<div class="form-card"><form method="post" action="/deployments/new">
 <label for="dkind">Source</label>
 <select id="dkind" name="kind">
 <option value="git">Git repository</option>
@@ -701,8 +809,9 @@ $templateOptions
 $profileOptions
 </select>
 <button type="submit" class="primary">Create deployment</button></form>
-<p class="note">Created through the deployment engine's own create paths, the same doors the deploy job uses, and started the same way. A profile choice copies that profile's values onto the new deployment through the engine's profile paths; the values themselves never appear on this page.</p></div>"""
-        return shell("Deployments", theme, "deployments", authed = true, body = body, layout = layout)
+<p class="note">Created through the deployment engine's own create paths, the same doors the deploy job uses, and started the same way. A profile choice copies that profile's values onto the new deployment through the engine's profile paths; the values themselves never appear on this page.</p></div>
+<a class="btn-link ghost" href="/deployments">Back to deployments</a>"""
+        return shell("New deployment", theme, "deployments", authed = true, body = body, layout = layout)
     }
 
     /** A section outcome banner: green for a landed action,

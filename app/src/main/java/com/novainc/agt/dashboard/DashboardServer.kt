@@ -394,6 +394,11 @@ class DashboardServer(
             } else {
                 redirect("/signin")
             }
+            "/deployments/new" -> if (authed) {
+                newDeploymentPage(theme, null, true)
+            } else {
+                redirect("/signin")
+            }
             "/logs" -> if (authed) {
                 Response(
                     200,
@@ -547,16 +552,28 @@ class DashboardServer(
      * change lands on the next page every browser loads. */
     private fun pageLayout(): String = store.layout()
 
-    /** The Deployments page, with the New deployment form's
-     * choices and an action outcome on top. */
+    /** The Deployments page, with an action outcome on
+     * top. The create form is not on it: its header button
+     * links to the form's own page. */
     private fun deploymentsPage(
         theme: String, notice: String?, noticeOk: Boolean
     ): Response = Response(
         200,
         DashboardPages.deployments(
-            data.deployments(), theme, pageLayout(), notice, noticeOk,
-            templates = data.templates(),
-            profiles = data.profileChoices()
+            data.deployments(), theme, pageLayout(), notice, noticeOk
+        )
+    )
+
+    /** The New deployment page: the create form with its
+     * template and profile choices, and a failed create's
+     * notice on top with the form still shown. */
+    private fun newDeploymentPage(
+        theme: String, notice: String?, noticeOk: Boolean
+    ): Response = Response(
+        200,
+        DashboardPages.newDeployment(
+            data.templates(), data.profileChoices(), theme,
+            pageLayout(), notice, noticeOk
         )
     )
 
@@ -737,7 +754,15 @@ class DashboardServer(
                         profileName = request.form["profile"] ?: ""
                     )
                 )
-                deploymentsPage(theme, result.message, result.ok)
+                // A landed create answers on the Deployments
+                // page with its notice, as it always has; a
+                // refused one answers on the form's own page,
+                // notice on top and the form still shown.
+                if (result.ok) {
+                    deploymentsPage(theme, result.message, true)
+                } else {
+                    newDeploymentPage(theme, result.message, false)
+                }
             }
             "/databases/query" -> {
                 val rootKey = request.form["root"] ?: ""
@@ -931,7 +956,7 @@ class DashboardServer(
         private const val MAX_BODY_BYTES = 65_536
         private val KNOWN_PATHS =
             setOf(
-                "/", "/deployments", "/logs", "/timeline", "/terminal", "/signin",
+                "/", "/deployments", "/deployments/new", "/logs", "/timeline", "/terminal", "/signin",
                 "/addons", "/registry", "/agents", "/installations", "/updates",
                 "/macros", "/resources", "/storage", "/extension", "/settings",
                 "/databases", "/domains"

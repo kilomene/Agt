@@ -247,16 +247,21 @@ class DashboardSectionsTest {
         val createCalls = mutableListOf<NewDeploymentRequest>()
         var updateStarts = 0
         var updateStartAnswer = true
+        var createOk = true
 
         override fun createDeployment(
             request: NewDeploymentRequest
         ): ActionResult {
             createCalls += request
-            return ActionResult(
-                true,
-                "Created and started ${request.name}. " +
-                    "Detected runtime python, provisioned on this host."
-            )
+            return if (createOk) {
+                ActionResult(
+                    true,
+                    "Created and started ${request.name}. " +
+                        "Detected runtime python, provisioned on this host."
+                )
+            } else {
+                ActionResult(false, "bad repo URL")
+            }
         }
 
         override fun deploymentAction(
@@ -816,10 +821,23 @@ class DashboardSectionsTest {
         val f = Fixture()
         try {
             val cookie = sessionCookie(f)
+            // The Deployments page carries the header button
+            // and no form; the form lives on its own page.
             val page = http(f.port, "GET", "/deployments", cookie = cookie)
+            assertTrue(page.body.contains("""href="/deployments/new""""))
             assertTrue(page.body.contains("New deployment"))
-            assertTrue(page.body.contains("Static site"))
-            assertTrue(page.body.contains("production"))
+            assertFalse(page.body.contains("Create deployment"))
+
+            val form = http(f.port, "GET", "/deployments/new", cookie = cookie)
+            assertEquals(200, form.status)
+            assertTrue(form.body.contains("""action="/deployments/new""""))
+            assertTrue(form.body.contains("Static site"))
+            assertTrue(form.body.contains("production"))
+            assertTrue(form.body.contains("Create deployment"))
+
+            // Signed out, the form page is behind the gate.
+            val gatedForm = http(f.port, "GET", "/deployments/new")
+            assertEquals(303, gatedForm.status)
 
             val created = http(
                 f.port, "POST", "/deployments/new",
@@ -852,6 +870,34 @@ class DashboardSectionsTest {
             )
             assertEquals(303, gated.status)
             assertEquals(1, f.actions.createCalls.size)
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test
+    fun failedCreateAnswersOnTheFormPageWithTheFormShown() {
+        val f = Fixture()
+        try {
+            f.actions.createOk = false
+            val cookie = sessionCookie(f)
+            val refused = http(
+                f.port, "POST", "/deployments/new",
+                form = mapOf(
+                    "kind" to "git",
+                    "name" to "broken app",
+                    "git" to "not a url"
+                ),
+                cookie = cookie
+            )
+            assertEquals(200, refused.status)
+            assertEquals(1, f.actions.createCalls.size)
+            // The refusal lands on the form's own page: the
+            // notice is there and the form is still shown.
+            assertTrue(refused.body.contains("bad repo URL"))
+            assertTrue(refused.body.contains("notice bad"))
+            assertTrue(refused.body.contains("""action="/deployments/new""""))
+            assertTrue(refused.body.contains("Create deployment"))
         } finally {
             f.close()
         }

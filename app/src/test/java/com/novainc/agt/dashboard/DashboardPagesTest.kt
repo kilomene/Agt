@@ -123,8 +123,10 @@ class DashboardPagesTest {
         assertTrue(html.contains("KB/s"))
         assertTrue(html.contains("7.6 KB/s upload"))
         // Battery: percent, a bar at the real width, state.
+        // The width rides in the --w custom property the
+        // fillgrow keyframes animate to.
         assertTrue(html.contains("Battery"))
-        assertTrue(html.contains("width:65%"))
+        assertTrue(html.contains("--w:65%"))
         assertTrue(html.contains("On battery"))
         // Memory and storage: used of total, bar and caption.
         assertTrue(html.contains("Memory in use"))
@@ -184,6 +186,88 @@ class DashboardPagesTest {
         assertTrue(html.contains("production"))
         assertTrue(html.contains("git auto deploy"))
         assertTrue(html.contains("8080"))
+    }
+
+    @Test
+    fun deploymentsPageHasTheNewButtonInItsHeaderAndNoForm() {
+        val html = DashboardPages.deployments(
+            emptyList(), DashboardSettingsAccess.THEME_DARK
+        )
+        // The header row carries the gold button at the top
+        // right, before the table.
+        assertTrue(html.contains("""<div class="page-head">"""))
+        assertTrue(
+            html.contains(
+                """<a class="btn-link" href="/deployments/new">New deployment</a>"""
+            )
+        )
+        assertTrue(
+            html.indexOf("""<div class="page-head">""") <
+                html.indexOf("""<div class="table-wrap">""")
+        )
+        // The form is not dumped on this page any more.
+        assertFalse(html.contains("Create deployment"))
+        assertFalse(html.contains("""name="git""""))
+        assertFalse(html.contains("""name="kind""""))
+    }
+
+    @Test
+    fun newDeploymentPageCarriesTheFormAndPostsToTheSameRoute() {
+        val html = DashboardPages.newDeployment(
+            listOf(TemplateView("static", "Static site")),
+            listOf("production"),
+            DashboardSettingsAccess.THEME_DARK
+        )
+        assertTrue(
+            html.contains("""<form method="post" action="/deployments/new">""")
+        )
+        for (field in listOf(
+            "kind", "template", "name", "git", "branch",
+            "command", "port", "profile"
+        )) {
+            assertTrue(html.contains("""name="$field""""))
+        }
+        assertTrue(html.contains("Static site"))
+        assertTrue(html.contains("production"))
+        assertTrue(html.contains("Create deployment"))
+        assertTrue(html.contains("""href="/deployments">Back to deployments</a>"""))
+        // A refusal renders here too, notice and form together.
+        val refused = DashboardPages.newDeployment(
+            emptyList(), emptyList(),
+            DashboardSettingsAccess.THEME_DARK,
+            notice = "bad repo URL", noticeOk = false
+        )
+        assertTrue(refused.contains("notice bad"))
+        assertTrue(refused.contains("bad repo URL"))
+        assertTrue(refused.contains("Create deployment"))
+    }
+
+    @Test
+    fun shellCarriesTheCssOnlyMobileDrawerAndTheMotionLayer() {
+        val html = DashboardPages.deployments(
+            emptyList(), DashboardSettingsAccess.THEME_DARK
+        )
+        // The drawer's moving parts: the hidden checkbox,
+        // the mobile bar with its menu label, and the scrim
+        // label, in sibling order behind the aside.
+        assertTrue(
+            html.contains(
+                """<input type="checkbox" id="nav-toggle" class="nav-check""""
+            )
+        )
+        assertTrue(html.contains("""<header class="mobile-bar">"""))
+        assertTrue(html.contains("""<label for="nav-toggle" class="menu-btn""""))
+        assertTrue(html.contains("""<label for="nav-toggle" class="scrim""""))
+        assertTrue(
+            html.indexOf("nav-toggle") < html.indexOf("<aside")
+        )
+        // The drawer and the motion layer live in the one
+        // stylesheet, and reduced motion switches them off.
+        assertTrue(html.contains(".nav-check:checked~.side"))
+        assertTrue(html.contains("@keyframes rise"))
+        assertTrue(html.contains("@keyframes fillgrow"))
+        assertTrue(html.contains("prefers-reduced-motion"))
+        assertFalse(html.contains("<script"))
     }
 
     @Test
