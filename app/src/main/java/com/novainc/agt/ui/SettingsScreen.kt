@@ -59,6 +59,15 @@ fun SettingsScreen(onBack: () -> Unit) {
     var dashboardSetupCode by remember {
         mutableStateOf(runtime.dashboardStore.setupCode())
     }
+    // The desk's live state and, when it cannot start, the
+    // failure in its own words: the desk must never fail
+    // silently again. Refreshed on the same 5 second cadence.
+    var deskState by remember {
+        mutableStateOf(runtime.deskSupervisor.state.value)
+    }
+    var deskError by remember {
+        mutableStateOf(runtime.deskSupervisor.lastError.value)
+    }
     // Grammar generation 2 housekeeping surfaces: soft-deleted
     // deployments inside their restore window, and the offline
     // action queue. Polled on the usual 5 second cadence.
@@ -81,6 +90,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                     runtime.dashboardStore.setupCode()
                 )
             }
+            deskState = runtime.deskSupervisor.state.value
+            deskError = runtime.deskSupervisor.lastError.value
             dashboardPasswordSet = dash.first
             dashboardSetupCode = dash.second
             delay(5000)
@@ -113,8 +124,23 @@ fun SettingsScreen(onBack: () -> Unit) {
             )
             StatusRow(
                 "PocketBase desk",
-                "Runs inside this app, key made on this phone",
-                AgtColors.Emerald
+                when (deskState) {
+                    com.novainc.agt.legs.DeskSupervisor.State.RUNNING ->
+                        "Running inside this app"
+                    com.novainc.agt.legs.DeskSupervisor.State.STARTING ->
+                        "Starting"
+                    com.novainc.agt.legs.DeskSupervisor.State.FAILED ->
+                        "Error: " + (deskError ?: "the desk could not start")
+                    com.novainc.agt.legs.DeskSupervisor.State.STOPPED ->
+                        "Stopped"
+                },
+                when (deskState) {
+                    com.novainc.agt.legs.DeskSupervisor.State.RUNNING ->
+                        AgtColors.Emerald
+                    com.novainc.agt.legs.DeskSupervisor.State.STARTING ->
+                        AgtColors.Amber
+                    else -> AgtColors.Danger
+                }
             )
             StatusRow(
                 "Phoenix trust key",

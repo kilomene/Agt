@@ -91,6 +91,16 @@ class DeskSupervisor(
     private val _state = MutableStateFlow(State.STOPPED)
     val state: StateFlow<State> = _state
 
+    /** The most recent supervise failure in the desk's own
+     * words, or null while the desk is up. A desk that cannot
+     * start must never fail silently again: the state word
+     * alone (the first desk builds) left the owner and Phoenix
+     * both blind, so the failure itself is carried here for
+     * the Settings screen to show. Cleared the moment the
+     * desk reaches RUNNING. */
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError
+
     @Volatile
     private var desired: Boolean = false
 
@@ -136,6 +146,7 @@ class DeskSupervisor(
                 val live = process
                 if (live != null && live.isAlive()) {
                     _state.value = State.RUNNING
+                    _lastError.value = null
                     backoffMs = initialBackoffMs
                     delay(monitorDelayMs)
                     continue
@@ -163,11 +174,13 @@ class DeskSupervisor(
                     setupMarker.writeText(AgtConfig.DESK_BUNDLE_VERSION + "\n")
                 }
                 _state.value = State.RUNNING
+                _lastError.value = null
                 backoffMs = initialBackoffMs
                 delay(monitorDelayMs)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                _lastError.value = e.message ?: e.javaClass.simpleName
                 _state.value = State.FAILED
                 try {
                     process?.destroy()

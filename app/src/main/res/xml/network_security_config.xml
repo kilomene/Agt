@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The desk rule: the app speaks plain HTTP in exactly one
+  place, its own PocketBase desk on this device's loopback
+  (127.0.0.1, port 18090). The app targets API 28, where
+  Android refuses cleartext traffic by default, so without
+  this file every desk call the app makes is refused by the
+  platform before it leaves the process, and the desk can
+  never be reached even while it runs perfectly. Cleartext
+  is permitted for the loopback names only; every other
+  destination stays HTTPS only through the base config.
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

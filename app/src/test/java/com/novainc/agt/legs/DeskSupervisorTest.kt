@@ -166,6 +166,44 @@ class DeskSupervisorTest {
     }
 
     @Test
+    fun unhealthyDeskReportsItsFailureInWords() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val starter = FakeStarter()
+        val root = File(tmp.root, "desk-" + System.nanoTime())
+        val supervisor = DeskSupervisor(
+            deskRoot = root,
+            installer = okInstaller(root),
+            firstStartSetup = DeskSupervisor.FirstStartSetup { _, _ -> true },
+            processStarter = starter,
+            healthProbe = { false },
+            setupVerifier = { true },
+            dataLinker = { _, _ -> },
+            supervisorScope = scope,
+            monitorDelayMs = 20,
+            initialBackoffMs = 10,
+            maxBackoffMs = 20,
+            healthTimeoutMs = 200,
+            healthPollMs = 5
+        )
+        try {
+            supervisor.start()
+            waitUntil("desk failed state reported") {
+                supervisor.state.value == DeskSupervisor.State.FAILED
+            }
+            // The failure must travel in words, never as a bare
+            // state: a silent desk failure is what left the
+            // first desk builds blind on the real phone.
+            assertEquals(
+                "desk did not become healthy",
+                supervisor.lastError.value
+            )
+        } finally {
+            supervisor.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun failingProcessStartReportsFailedAndNeverThrows() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val starter = FakeStarter().apply { fail = true }
