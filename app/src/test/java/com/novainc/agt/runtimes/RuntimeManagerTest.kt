@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
@@ -85,8 +86,45 @@ class RuntimeManagerTest {
         return RuntimeManager.ProbeResult(127, "$binary: not found\n")
     }
 
-    private inner class Rig {
-        val root: File = tmp.newFolder("runtimes")
+    /** A payload zip from raw byte entries, for entries whose
+     * content is not text (the expanded size fixtures). */
+    private fun payloadZipBytes(entries: Map<String, ByteArray>): ByteArray {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zip ->
+            for ((name, content) in entries) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(content)
+                zip.closeEntry()
+            }
+        }
+        return baos.toByteArray()
+    }
+
+    /** A payload zip of STORED entries: the zip headers carry
+     * each entry's true size up front, which is what lets a
+     * test exercise the declared size refusal. */
+    private fun storedZip(entries: Map<String, ByteArray>): ByteArray {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zip ->
+            for ((name, content) in entries) {
+                val entry = ZipEntry(name)
+                entry.method = ZipEntry.STORED
+                entry.size = content.size.toLong()
+                val crc = CRC32()
+                crc.update(content)
+                entry.crc = crc.value
+                zip.putNextEntry(entry)
+                zip.write(content)
+                zip.closeEntry()
+            }
+        }
+        return baos.toByteArray()
+    }
+
+    private inner class Rig(
+        private val cap: Long = RuntimeManager.MAX_EXPANDED_BYTES
+    ) {
+        val root: File = tmp.newFolder()
         val downloads = mutableMapOf<String, ByteArray>()
         val manager = RuntimeManager(
             rootDir = root,
@@ -99,7 +137,8 @@ class RuntimeManagerTest {
             },
             baseEnv = {
                 mapOf("PATH" to "/system/bin", "LD_LIBRARY_PATH" to "/usr/lib")
-            }
+            },
+            maxExpandedBytes = cap
         )
 
         /** Serve [bytes] at [url]; returns the pin an honest
@@ -110,7 +149,7 @@ class RuntimeManagerTest {
         }
     }
 
-    private fun rig() = Rig()
+    private fun rig(cap: Long = RuntimeManager.MAX_EXPANDED_BYTES) = Rig(cap)
 
     private fun expectRefusal(block: () -> Unit): String {
         try {
@@ -261,6 +300,128 @@ class RuntimeManagerTest {
             File(rig.root, "node/bin/node").readText().contains("v18.19.0")
         )
         assertTrue(rig.manager.isPresent("node"))
+    }
+
+    @Test
+    fun payloadExpandingPastTheCapRefusesAndLeavesThePriorInstallUntouched() {
+        val rig = rig(cap = 16_384L)
+        val url = "https://example.test/node.zip"
+        val pin1 = rig.serve(url, nodePayload("v18.19.0"))
+        rig.manager.install("node", url, pin1, "phoenix")
+        // A small download that expands far past the cap: the
+        // library entry is 64 KiB of zeros, which deflates to
+        // almost nothing on the wire and lands whole on disk.
+        val bomb = payloadZipBytes(
+            mapOf(
+                "bin/node" to "#!/bin/sh\necho v20.11.0\n"
+                    .toByteArray(Charsets.UTF_8),
+                "lib/libnode.so.108" to ByteArray(65_536)
+            )
+        )
+        val pin2 = rig.serve(url, bomb)
+        val msg = expectRefusal {
+            rig.manager.install("node", url, pin2, "phoenix")
+        }
+        assertTrue(msg, msg.contains("did not unpack"))
+        assertTrue(msg, msg.contains("expanded past the size limit"))
+        // The prior runtime, files and record alike, is as it
+        // was, and the staging scratch is gone.
+        val records = rig.manager.list()
+        assertEquals(1, records.size)
+        assertEquals("v18.19.0", records[0].version)
+        assertEquals(pin1, records[0].sha256)
+        assertTrue(
+            File(rig.root, "node/bin/node").readText().contains("v18.19.0")
+        )
+        val staging = File(rig.root, ".staging")
+        assertTrue(
+            "staging is clean: ${staging.list()?.toList()}",
+            staging.listFiles()?.isEmpty() ?: true
+        )
+    }
+
+    @Test
+    fun payloadExpandingPastTheCapInstallsNothingOnAFreshRoot() {
+        val rig = rig(cap = 16_384L)
+        val url = "https://example.test/node.zip"
+        val bomb = payloadZipBytes(
+            mapOf(
+                "bin/node" to "#!/bin/sh\necho v20.11.0\n"
+                    .toByteArray(Charsets.UTF_8),
+                "lib/libnode.so.108" to ByteArray(65_536)
+            )
+        )
+        val pin = rig.serve(url, bomb)
+        expectRefusal { rig.manager.install("node", url, pin, "phoenix") }
+        assertTrue(rig.manager.list().isEmpty())
+        assertFalse(File(rig.root, "node").exists())
+        assertFalse(rig.manager.isPresent("node"))
+    }
+
+    @Test
+    fun payloadUnderTheCapInstalls() {
+        val rig = rig(cap = 16_384L)
+        val url = "https://example.test/node.zip"
+        val pin = rig.serve(url, nodePayload("v20.11.0"))
+        val rec = rig.manager.install("node", url, pin, "phoenix")
+        assertEquals("v20.11.0", rec.version)
+        assertTrue(File(rig.root, "node/bin/node").isFile)
+        assertTrue(rig.manager.isPresent("node"))
+    }
+
+    @Test
+    fun expandedCounterCountsEverySmallEntry() {
+        // No single entry is anywhere near the cap: forty
+        // 200 byte library files are 8,000 bytes between them,
+        // and only an honest running total refuses this.
+        val entries = LinkedHashMap<String, ByteArray>()
+        entries["bin/node"] = "#!/bin/sh\necho v20.11.0\n"
+            .toByteArray(Charsets.UTF_8)
+        for (i in 1..40) {
+            entries["lib/part$i.bin"] = ByteArray(200) { 'x'.code.toByte() }
+        }
+        val bytes = payloadZipBytes(entries)
+        val url = "https://example.test/node.zip"
+
+        val tight = rig(cap = 4_096L)
+        val pin = tight.serve(url, bytes)
+        val msg = expectRefusal {
+            tight.manager.install("node", url, pin, "phoenix")
+        }
+        assertTrue(msg, msg.contains("expanded past the size limit"))
+        assertTrue(tight.manager.list().isEmpty())
+
+        // The same archive under a cap its total honestly
+        // fits installs whole, every small entry counted in.
+        val roomy = rig(cap = 16_384L)
+        val pin2 = roomy.serve(url, bytes)
+        val rec = roomy.manager.install("node", url, pin2, "phoenix")
+        assertEquals("v20.11.0", rec.version)
+        assertTrue(File(roomy.root, "node/lib/part40.bin").isFile)
+    }
+
+    @Test
+    fun singleEntryDeclaringPastTheCapIsRefusedFromItsHeader() {
+        val rig = rig(cap = 4_096L)
+        val url = "https://example.test/node.zip"
+        // A STORED entry's header declares its size up front:
+        // 8,192 declared bytes against a 4,096 cap refuses
+        // before the entry's bytes are written at all.
+        val bytes = storedZip(
+            mapOf(
+                "bin/node" to "#!/bin/sh\necho v20.11.0\n"
+                    .toByteArray(Charsets.UTF_8),
+                "lib/huge.bin" to ByteArray(8_192)
+            )
+        )
+        val pin = rig.serve(url, bytes)
+        val msg = expectRefusal {
+            rig.manager.install("node", url, pin, "phoenix")
+        }
+        assertTrue(msg, msg.contains("declares"))
+        assertTrue(msg, msg.contains("8192"))
+        assertTrue(rig.manager.list().isEmpty())
+        assertFalse(File(rig.root, "node").exists())
     }
 
     @Test

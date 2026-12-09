@@ -72,13 +72,33 @@ class RuntimeManager(
      * behaves identically either way, and the fetch seam
      * reports no byte counts, so a runtime install's percent
      * is its step percent alone, never an invented byte one. */
-    private val progress: InstallProgressSink? = null
+    private val progress: InstallProgressSink? = null,
+    /** The expanded size cap unpack() enforces, in bytes. A
+     * constructor seam only so unit tests can hold the cap
+     * down to fixture sizes; production always takes the
+     * default, [MAX_EXPANDED_BYTES]. */
+    private val maxExpandedBytes: Long = MAX_EXPANDED_BYTES
 ) {
 
     /** One probe's outcome: the process exit code and its
      * combined output (a version answer may ride either stream:
      * older java prints its version to stderr). */
     data class ProbeResult(val exitCode: Int, val output: String)
+
+    companion object {
+        /**
+         * The most bytes a payload zip may expand to during
+         * unpack, counted as the bytes land. The download cap
+         * in [RuntimeDownloads] bounds the COMPRESSED payload
+         * at 1 GiB; a zip's expanded size is a different number
+         * and was unbounded, so a small signed payload could
+         * expand without limit into staging (a zip bomb costs
+         * the phone its storage). Twice the download cap is
+         * room for every honest runtime tree, whose libraries
+         * compress well, and a hard stop for anything else.
+         */
+        const val MAX_EXPANDED_BYTES: Long = 2_147_483_648L
+    }
 
     private val registryFile: File = File(rootDir, "registry.json")
     private val stagingDir: File = File(rootDir, ".staging")
@@ -323,20 +343,56 @@ class RuntimeManager(
      * bin/ and lib/ files get their exec bits. The payload's
      * root is the runtime tree's root: bin/<binary> must sit at
      * the top, which install() checks before probing.
+     *
+     * The expanded size is capped at [maxExpandedBytes],
+     * counted as the bytes actually land (SYMLINKS.txt counts
+     * too): the download cap bounds the compressed payload,
+     * but only this counter bounds what it expands INTO, and
+     * an entry whose zip header declares a size past the cap
+     * on its own is refused before a byte of it is written.
+     * The refusal is an IllegalStateException like every other
+     * unpack failure, so install() wraps it the same way and
+     * its finally block clears the staging scratch, leaving
+     * any previous install untouched.
      */
     private fun unpack(zipFile: File, dest: File) {
         dest.mkdirs()
         val symlinks = mutableListOf<Pair<String, String>>()
+        var expandedBytes = 0L
+        fun countChunk(n: Int, entryName: String) {
+            if (expandedBytes + n > maxExpandedBytes) {
+                throw IllegalStateException(
+                    "payload expanded past the size limit of " +
+                        "$maxExpandedBytes bytes at entry $entryName"
+                )
+            }
+            expandedBytes += n
+        }
         ZipInputStream(zipFile.inputStream().buffered()).use { zip ->
             val buffer = ByteArray(8192)
             while (true) {
                 val entry = zip.nextEntry ?: break
                 if (entry.name == "SYMLINKS.txt") {
-                    val text = zip.readBytes().toString(Charsets.UTF_8)
+                    val collected = java.io.ByteArrayOutputStream()
+                    while (true) {
+                        val n = zip.read(buffer)
+                        if (n < 0) break
+                        countChunk(n, entry.name)
+                        collected.write(buffer, 0, n)
+                    }
+                    val text = collected.toByteArray()
+                        .toString(Charsets.UTF_8)
                     symlinks += RuntimeRecords.parseSymlinks(text)
                 } else if (entry.isDirectory) {
                     File(dest, entry.name).mkdirs()
                 } else {
+                    if (entry.size > maxExpandedBytes) {
+                        throw IllegalStateException(
+                            "payload entry ${entry.name} declares " +
+                                "${entry.size} bytes, past the expanded " +
+                                "size limit of $maxExpandedBytes bytes"
+                        )
+                    }
                     val target = File(dest, entry.name)
                     check(target.canonicalPath.startsWith(dest.canonicalPath)) {
                         "payload entry escapes the runtime directory: ${entry.name}"
@@ -346,6 +402,7 @@ class RuntimeManager(
                         while (true) {
                             val n = zip.read(buffer)
                             if (n < 0) break
+                            countChunk(n, entry.name)
                             out.write(buffer, 0, n)
                         }
                     }
