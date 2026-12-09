@@ -35,7 +35,9 @@ phone into that computer:
 
 The pictures below come from the AGT design kit, the exact design the app is
 built to: matte black, AGT gold, and an emerald status light, with a bottom
-bar of five tabs: Host, Deploy, Console, Agent, Templates.
+bar of five tabs: Host, Deploy, Console, Agent, Extension. Templates still
+lives inside the app; the fifth bar slot belongs to Extension, the server
+experience home described below.
 
 ### 1. Host
 
@@ -44,7 +46,7 @@ bar of five tabs: Host, Deploy, Console, Agent, Templates.
 The home screen: the phone as a server, at a glance. It shows whether the
 host is online, which phone it is, how long it has been up, and the live
 state of the three connections that keep it reachable (Cloudflare, Firebase,
-Supabase, explained below). Think of it as the dashboard of your server: if
+PocketBase, explained below). Think of it as the dashboard of your server: if
 anything needs attention, it shows here first.
 
 ### 2. Deployments
@@ -107,6 +109,19 @@ servers, APIs, scheduled jobs, and more. Every template is tuned for low
 power and low bandwidth, because the server is a phone. Pick one, and the
 New Deployment form arrives mostly filled in.
 
+### 8. Extension
+
+The server experience home. It opens on the live state of the server
+itself: how many deployments are running, how many jobs the host has
+recorded, which spec version is live, and the searchable list of services.
+From there it leads to the full services list with start, stop and restart,
+the live logs, the deployment timeline, a storage explorer, resource
+graphs drawn from real counts, a status widgets board, the app library,
+the searchable service registry, a dependencies view, and two faces made
+for a phone left on a desk: Dock mode, a big type status face, and Kiosk
+mode, a clean status board. Every figure on these screens is read from the
+app's own live state. Nothing is filled in with a guess.
+
 ## How it works
 
 AGT stands on three legs, each doing one job:
@@ -117,16 +132,26 @@ AGT stands on three legs, each doing one job:
 - **Firebase** is the doorbell and the presence light. It wakes the app the
   moment an agent sends work, and shows whether the host is online. It
   carries no data of record.
-- **Supabase** is the database of record and the job channel. Deployments,
-  telemetry, and signed agent jobs live there, and the app syncs with it
-  continuously.
+- **PocketBase** is the database of record and the job channel, and it
+  lives inside the app itself. AGT carries its own small database server,
+  called the desk: the mailbox for signed agent jobs, the report desk for
+  telemetry and host state, the store for feature specs, and the record of
+  deployments and their logs. The agent reaches the desk through the
+  Cloudflare tunnel, and the app subscribes to the desk for changes instead
+  of polling a cloud database on a timer. There is no database account, no
+  outside service that can be switched off, and nothing metered.
+
+Earlier builds of AGT stood on Supabase for this job. That leg is retired:
+PocketBase replaces it completely, because the workload was always light
+and the polling pattern against a metered cloud service was the only heavy
+thing about it.
 
 Here is the whole flow, from an agent deciding to run something to the world
 reaching it:
 
 ```mermaid
 flowchart LR
-    A["AI agent"] -->|"signed job"| S[("Supabase<br/>job channel")]
+    A["AI agent"] -->|"signed job"| S[("PocketBase desk<br/>inside the app")]
     F["Firebase<br/>doorbell"] -->|"wakes the app"| APP
     S --> APP["AGT app<br/>on the phone"]
     APP -->|"runs and supervises"| D["Deployments<br/>and Linux shell"]
@@ -147,8 +172,122 @@ Step by step, a deployment going live looks like this:
 5. The Cloudflare tunnel publishes it at its own address, in the form
    `name-agt.novamail.store` on the Nova Inc setup, and the world can reach
    it over HTTPS.
-6. Logs, state, and telemetry stream back to the app and the database, so
+6. Logs, state, and telemetry stream back to the app and its desk, so
    the owner and the agent always see the truth of what is running.
+
+## The deployment platform
+
+The deployment engine grew from a supervisor into a small platform:
+
+- **Runtime detection.** When a deployment arrives, AGT reads its files and
+  names its stack on its own: Node.js, Bun, Deno, Python, Go, PHP, Ruby,
+  Rust or Java, with the package manager chosen from the lockfiles it finds.
+  It derives install, build and start commands only where the files
+  honestly support them, and guesses at nothing.
+- **Runtime provisioning.** Runtimes themselves can be installed and removed
+  as signed jobs. A payload is hashed against its pin before anything is
+  unpacked, probed in a staging tree, and only then swapped into place, so
+  a bad payload never disturbs the runtime that is already working.
+- **Triggers.** A git deployment can watch its own repository and redeploy
+  when the head moves, from GitHub or from GitLab alike. Deployments can
+  also be redeployed by a deploy hook job carrying a scoped token that is
+  minted on the phone, stored only as a hash, and revocable by minting a
+  new one. A redeploy downloads beside the live tree and swaps only when
+  the new tree is whole, so a failed download never takes a running
+  service down.
+- **Environment profiles.** Every deployment can carry named profiles
+  (development, staging, production, or its own names) and switch between
+  them. The switch merges the profile over the deployment's own values,
+  vault secrets still merge last, and a running deployment restarts only
+  when its effective environment truly changed.
+- **Load balancing.** Deployments can stand together in a named instance
+  group behind one local port. The balancer walks the group in rotation,
+  resolves the live instance ports fresh for every connection, and falls
+  through to the next instance when one refuses.
+- **Installation progress.** Every install the phone performs (add ons,
+  runtimes, git deployments) writes a progress record as it goes: the
+  stages it declared, where it stands, a percent only where a real
+  denominator exists, and the failing stage and reason when one fails.
+- **Update all.** One signed job walks add ons against their registered
+  update candidates, runtimes against their recorded sources, and git
+  deployments against their upstream heads, and reports each item on its
+  own: updated, already current, not checkable with its reason, or failed
+  with its reason. One failure never stops the walk.
+
+## MacroPads
+
+A macro is a named command the owner defines once and runs with one tap.
+Macros are defined and deleted over the signed job plane by the main agent
+only, run through the ownership gate, and every run is logged under its own
+name with the output passed through the vault redactor first, so a secret
+can never land in a macro log. Macros run from the app, from the job plane,
+and from the web dashboard.
+
+## The web dashboard
+
+AGT also serves a full web dashboard from the phone itself, reached at
+`agt.novamail.store` through the tunnel. It is the owner's window into the
+server from any browser, anywhere: when the phone is home and the owner is
+travelling, the server is still in front of them. It is also a second road
+in for the agent when its usual road is down.
+
+The dashboard is guarded by a password the owner sets, and the password is
+never stored. What is stored is the output of a chain: a fresh salt,
+PBKDF2 with HmacSHA256 at 600,000 iterations, a Base64 encoding, and a
+SHA-256 digest over the two, compared in constant time at sign in. Until a
+password is set the dashboard answers every road with a locked notice.
+There is no default password and no open mode.
+
+Its sections, each one reading or acting on the phone's real state:
+
+- **Overview.** An online hero card, the live device figures (CPU load,
+  battery temperature, network rates, battery, memory and storage, each
+  drawn only when the phone truly reports it), and a Connections row
+  showing the live state of the Cloudflare tunnel, Firebase and the
+  PocketBase desk.
+- **Deployments.** Every deployment with start, stop and restart, and a
+  New deployment button that opens its own form page and deploys through
+  the same engine the app and the job plane use.
+- **Add ons.** Installed packages with their update candidates, install
+  from a URL against its sha256 pin, and remove.
+- **Registry.** Deployments and add ons together as registered services,
+  searchable.
+- **Agents.** Every admitted agent, and a page per agent with its own
+  deployments, its recent jobs, and its desktop and watch links, resolved
+  live for that agent and shown only on that page to the signed in owner.
+- **Installations.** The install progress records, stage by stage.
+- **Updates.** The update all walk, run from the page, with the per item
+  outcome list of the most recent run.
+- **MacroPads.** The macros on the phone, each runnable from the page.
+- **Logs and Timeline.** Deployment logs, the feature action log, and the
+  host timeline.
+- **Resources.** Charts of CPU, network and memory, drawn on the server
+  from the samples the dashboard itself collects as its pages are viewed.
+- **Storage.** A read only explorer over the shared folders and the
+  deployment and agent roots.
+- **Databases.** The SQLite databases the hosted apps keep, opened read
+  only: their tables, their rows a page at a time, and a query box that
+  accepts a single SELECT statement and nothing else.
+- **Domains.** Every address the phone answers to, as its own stores carry
+  them. DNS records are created by the publisher off the phone; the page
+  itself never touches DNS.
+- **Extension and Dock.** The server experience home on the web, and the
+  Dock face: big type, glanceable, refreshing itself, made for a phone
+  standing on a desk as a dedicated server status display.
+- **Terminal.** A real shell in the phone's Linux layer, one per sign in,
+  with connect and disconnect controls. It closes on sign out, on idle,
+  and when the dashboard stops.
+- **Settings.** Four color themes, a sidebar or top bar layout, the choice
+  of which metric cards the Overview shows, the live sessions with sign
+  out everywhere else, and the dashboard password change.
+
+The dashboard is built the deliberate way: pages are rendered on the
+server, there is no JavaScript and no external asset anywhere, and every
+value is escaped before it reaches a page. Its motion is all in the
+stylesheet: cards rise in, bars fill, the online light breathes, and on a
+phone width screen the navigation becomes a side menu that slides in over
+a dimmed page, the same sections in the same groups as the desktop side
+bar.
 
 ## FeatureHost: new features without a new app
 
@@ -165,14 +304,15 @@ reach the shell.
 How a feature arrives:
 
 1. A spec is signed with the owner's main key (Ed25519) and published to the
-   backend. No other key is accepted: not an admitted agent's key, not any
-   other signature.
+   spec store, which lives in the PocketBase desk. No other key is
+   accepted: not an admitted agent's key, not any other signature.
 2. The app fetches it, checks the signature and the document hash, and
    checks its version against the highest version it has ever accepted.
    Versions only move forward. A tampered, wrongly signed, or older spec is
    rejected whole, and the app keeps running on the last good one.
-3. An accepted feature appears in a Features section on the Host screen.
-   Tapping it opens its panel inside the app.
+3. An accepted feature appears in the app where the spec arranges it, in
+   the bottom bar tabs and screens the shell carries. Tapping it opens its
+   panel inside the app.
 
 What a panel can do is deliberately small:
 
@@ -236,7 +376,9 @@ your own server platform, separate from Nova Inc's.
 
 To build your own you need:
 
-- Your own Supabase project (the database and job channel).
+- No database account at all. The PocketBase desk is built into the app
+  and sets itself up on first start, on the phone, under the app's own
+  superuser lock.
 - Your own Firebase project (the doorbell and presence).
 - Your own Cloudflare tunnel (the public entry).
 - Your own signing key for your builds.
@@ -270,6 +412,13 @@ remains its author's.
 
 ## Status
 
-AGT is live and in daily use: version 1.6.20 is installed on the owner's
+AGT is live and in daily use: version 1.7.0 is installed on the owner's
 phone, hosting real deployments, with its Linux shell, agent channel, and
-public routing all proven on device.
+public routing all proven on device. The deployment platform build, with
+the PocketBase desk, the web dashboard, triggers, environment profiles,
+load balancing, runtime provisioning, MacroPads, the dashboard terminal,
+installation progress and update all, is built and proven in CI on its
+branch and is waiting on the owner's install to go live on the phone. The
+Supabase leg still compiled into the phone's current build stays dormant
+in the new one until the desk is proven live on the device, and then it
+comes out for good.
