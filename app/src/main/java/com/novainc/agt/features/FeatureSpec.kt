@@ -145,7 +145,7 @@ object FeatureGrammar {
         "heading", "caption", "linkText", "monoText", "quote",
         "bulletList", "numberList", "checkList",
         "statusDot", "labeledDivider", "spacer",
-        "iconLabel", "avatarGroup", "copyText",
+        "iconLabel", "iconTile", "searchField", "avatarGroup", "copyText",
         "image", "badge", "chipRow",
         "progressBar", "progressRing", "meter",
         "banner", "skeleton", "emptyState", "errorState",
@@ -202,7 +202,10 @@ object FeatureGrammar {
     /** Query filter operators. */
     val FILTER_OPS = setOf(
         "eq", "ne", "gt", "gte", "lt", "lte", "contains", "in",
-        "isEmpty", "notEmpty"
+        "isEmpty", "notEmpty",
+        // Exact prefix, for path shapes such as the rows under
+        // one folder. Additive: older specs never name it.
+        "startsWith"
     )
 
     /** Aggregate functions for scalar query bindings. */

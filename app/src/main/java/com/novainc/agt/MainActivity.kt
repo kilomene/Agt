@@ -167,7 +167,10 @@ private sealed class Dest {
     data object Templates : Dest()
     data object Settings : Dest()
     data class Feature(val id: String) : Dest()
-    data class SpecScreen(val id: String) : Dest()
+    data class SpecScreen(
+        val id: String,
+        val params: Map<String, String> = emptyMap()
+    ) : Dest()
 }
 
 @Composable
@@ -276,7 +279,7 @@ private fun AgtApp() {
             is ActionExecutor.Outcome.Navigate -> when (val t = outcome.target) {
                 is NavTarget.Console -> goTab(Dest.Console)
                 is NavTarget.DeploymentDetail -> push(Dest.Detail(t.deploymentId))
-                is NavTarget.Screen -> push(Dest.SpecScreen(t.screenId))
+                is NavTarget.Screen -> push(Dest.SpecScreen(t.screenId, t.params))
                 is NavTarget.Tab -> goTab(destForTab(t.dest))
                 is NavTarget.Link -> openLink(t.linkId)
                 is NavTarget.Back -> pop()
@@ -486,12 +489,15 @@ private fun AgtApp() {
                     onBack = ::pop,
                     onOpenConsole = { goTab(Dest.Console) },
                     onOpenDeployment = { push(Dest.Detail(it)) },
-                    onOpenScreen = { push(Dest.SpecScreen(it)) },
+                    onOpenScreen = { id, params ->
+                        push(Dest.SpecScreen(id, params))
+                    },
                     onOpenTab = { goTab(destForTab(it)) },
                     onOpenLink = { openLink(it) }
                 )
                 is Dest.SpecScreen -> com.novainc.agt.ui.ShellScreen(
                     current.id,
+                    params = current.params,
                     onOpenConsole = { goTab(Dest.Console) },
                     onOpenDeployment = { push(Dest.Detail(it)) },
                     onOpenFeature = { push(Dest.Feature(it)) },
@@ -501,7 +507,9 @@ private fun AgtApp() {
                     onDeployed = { id ->
                         stack = listOf(Dest.Deployments, Dest.Detail(id))
                     },
-                    onOpenScreen = { push(Dest.SpecScreen(it)) },
+                    onOpenScreen = { id, params ->
+                        push(Dest.SpecScreen(id, params))
+                    },
                     onOpenTab = { goTab(destForTab(it)) },
                     onOpenLink = { openLink(it) },
                     onBack = ::pop
@@ -509,7 +517,7 @@ private fun AgtApp() {
             }
         }
         BottomBar(
-            current = current,
+            stack = stack,
             shell = shell,
             specIcons = activeSpec?.icons ?: emptyMap(),
             dataEnv = runtime.dataEnv,
@@ -817,7 +825,7 @@ private fun DrawerRow(
 
 @Composable
 private fun BottomBar(
-    current: Dest,
+    stack: List<Dest>,
     shell: ValidatedShell,
     specIcons: Map<String, SpecIcon>,
     dataEnv: DataEnv,
@@ -841,21 +849,31 @@ private fun BottomBar(
         is TabDest.Feature -> "feature:${d.id}"
         is TabDest.Screen -> "screen:${d.id}"
     }
-    val currentKey = when (current) {
+    fun keyOf(dest: Dest): String = when (dest) {
         is Dest.Home -> "native:home"
         is Dest.Deployments, is Dest.Detail, is Dest.New -> "native:deployments"
         is Dest.Console -> "native:console"
         is Dest.Agent -> "native:agent"
         is Dest.Templates -> "native:templates"
         is Dest.Settings -> "native:settings"
-        is Dest.Feature -> "feature:${current.id}"
-        is Dest.SpecScreen -> "screen:${current.id}"
+        is Dest.Feature -> "feature:${dest.id}"
+        is Dest.SpecScreen -> "screen:${dest.id}"
     }
-    // The compiled app's highlight families survive as fallbacks: a
-    // feature with no tab of its own still lights the Host tab, and
-    // so does Settings when the bar carries no Settings tab.
+    val current = stack.last()
+    val currentKey = keyOf(current)
+    // The tab stays lit on child screens: walk the stack from
+    // the top and light the first destination that owns a tab,
+    // so a screen pushed from the Extension tab keeps Extension
+    // gold exactly as the approved pictures show. The compiled
+    // app's highlight families survive as fallbacks: a feature
+    // with no tab of its own still lights the Host tab, and so
+    // does Settings when the bar carries no Settings tab.
+    val tabKeys = shell.tabs.map { tabKey(it) }.toSet()
+    val ancestorKey = stack.asReversed()
+        .map { keyOf(it) }
+        .firstOrNull { it in tabKeys }
     val selectedKey = when {
-        shell.tabs.any { tabKey(it) == currentKey } -> currentKey
+        ancestorKey != null -> ancestorKey
         current is Dest.Feature -> "native:home"
         current is Dest.Settings -> "native:home"
         else -> currentKey

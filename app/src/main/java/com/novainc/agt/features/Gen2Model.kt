@@ -20,6 +20,10 @@ sealed class Gen2Value {
     data class Bool(val value: Boolean) : Gen2Value()
     data class FieldRef(val fieldId: String) : Gen2Value()
     data class ItemRef(val path: String) : Gen2Value()
+
+    /** A navigation parameter the screen was opened with, by
+     * name. Absent parameters resolve to null. */
+    data class ParamRef(val name: String) : Gen2Value()
     data class BindingRef(val source: String, val id: String, val field: String) : Gen2Value()
     data class QueryScalar(val query: Query) : Gen2Value()
     data class ExprVal(val expr: Expr) : Gen2Value()
@@ -134,7 +138,18 @@ data class DeploymentCreate(
 ) : FeatureAction()
 
 object NavBack : FeatureAction()
-data class NavScreen(val screenId: String) : FeatureAction()
+
+/** nav.screen, optionally carrying parameters into the target
+ * screen. Parameter values are literals, field values or item
+ * values, resolved at prepare time like capability params; the
+ * target reads them back as {"param":"name"} values, param
+ * expression atoms and {param.name} template placeholders. A
+ * folder row taps through with its path this way, and the
+ * target query filters on the parameter. */
+data class NavScreen(
+    val screenId: String,
+    val params: Map<String, ParamValue> = emptyMap()
+) : FeatureAction()
 
 /** nav.deployment whose target is an [IdRef]: the natural row
  * tap inside a list of deployments. */
@@ -195,6 +210,33 @@ data class LabeledDivider(val label: String) : FeatureNode()
 /** spacer: size is "small", "medium" or "large". */
 data class SpacerNode(val size: String) : FeatureNode()
 data class IconLabel(val icon: String, val text: Gen2Value) : FeatureNode()
+
+/**
+ * The approved file row: a 40dp rounded icon tile at the start,
+ * a bold name beside it and one dim metadata line under the
+ * name. [iconByExt] picks the glyph by the item's extension
+ * (the item ext field, else the name suffix), so one template
+ * draws folder, image, archive and document rows; [icon] is
+ * the fallback and the folder glyph. An empty subtitle draws
+ * no second line.
+ */
+data class IconTile(
+    val icon: String,
+    val iconByExt: Map<String, String> = emptyMap(),
+    val title: Gen2Value,
+    val subtitle: Gen2Value? = null
+) : FeatureNode()
+
+/**
+ * One quiet search box with its placeholder inside it, bound to
+ * screen search state under [id]. Lists naming the same id in
+ * their searchField key filter on this one box and draw no box
+ * of their own, so one field can serve grouped lists.
+ */
+data class SearchFieldNode(
+    val id: String,
+    val placeholder: String = "Search"
+) : FeatureNode()
 data class AvatarGroup(val values: List<Gen2Value>) : FeatureNode()
 data class ImageNode(val value: Gen2Value, val heightDp: Int?) : FeatureNode()
 
@@ -236,10 +278,33 @@ data class ErrorStateNode(
 
 // ---- Generation 2 nodes: layout ----
 
-data class RowNode(val children: List<FeatureNode>) : FeatureNode()
+/**
+ * A horizontal row. The default alignment is the legacy equal
+ * split. The additive alignments draw children at natural width:
+ * "spaceBetween" pins the first child to the start and the last
+ * to the end, which is the approved service card meta row, and
+ * "start", "center" and "end" pack children with a fixed gap.
+ * [weights], when present, runs parallel to [children]: a
+ * positive weight takes that share of the leftover width and a
+ * zero weight keeps natural width.
+ */
+data class RowNode(
+    val children: List<FeatureNode>,
+    val align: String = "equal",
+    val weights: List<Double> = emptyList()
+) : FeatureNode()
 data class ColumnNode(val children: List<FeatureNode>) : FeatureNode()
 data class GridNode(val columns: Int, val children: List<FeatureNode>) : FeatureNode()
-data class CardNode(val children: List<FeatureNode>) : FeatureNode()
+/**
+ * A card. Padding defaults to the design card padding; a spec
+ * may tighten it per axis, bounded by the parser, for the
+ * approved compact service and file cards.
+ */
+data class CardNode(
+    val children: List<FeatureNode>,
+    val padX: Int = 16,
+    val padY: Int = 16
+) : FeatureNode()
 data class Collapsible(
     val title: String,
     val startsOpen: Boolean,
@@ -277,7 +342,11 @@ data class ListNode(
     val swipeRight: FeatureAction? = null,
     val dragReorder: Boolean = false,
     val searchable: Boolean = false,
-    val emptyText: String? = null
+    val emptyText: String? = null,
+    /** The id of a searchField node elsewhere on the screen
+     * whose text filters this list. The list draws no search
+     * box of its own when this is set. */
+    val searchFieldId: String? = null
 ) : FeatureNode()
 
 data class TableNode(val query: Query, val columns: List<Column>) : FeatureNode() {
@@ -293,7 +362,11 @@ data class ChartNode(
     val valueField: String,
     /** Gauge and meter danger threshold: at or above it the
      * value renders in the danger tone. */
-    val dangerAbove: Double? = null
+    val dangerAbove: Double? = null,
+    /** Group order for bar and pie charts: "valueDesc", the
+     * approved largest first order and the default, or "query"
+     * to keep the order the query produced. */
+    val order: String = "valueDesc"
 ) : FeatureNode()
 
 /** A live-tailing log: rows from a log-shaped source, each row's

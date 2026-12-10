@@ -619,6 +619,45 @@ class Gen2Parse(
                 val t = textOf() ?: return skip("iconLabel has no text")
                 IconLabel(icon, t)
             }
+            "iconTile" -> {
+                val iconRaw = obj.string("icon") ?: "File"
+                val icon = if (iconRaw in iconNames) iconRaw else defaultIcon
+                val byExt = mutableMapOf<String, String>()
+                obj.get("iconByExt")?.let { el ->
+                    val map = el.asObjectOrNull()
+                        ?: return skip("iconTile iconByExt is not an object")
+                    if (map.size() > 32) {
+                        return skip("iconTile iconByExt has too many entries")
+                    }
+                    for ((ext, nameEl) in map.entrySet()) {
+                        if (!ext.matches(Regex("[a-z0-9]{1,10}"))) {
+                            return skip("iconTile iconByExt has a bad extension: $ext")
+                        }
+                        val name = nameEl.asStringOrNull()
+                            ?: return skip("iconTile iconByExt value is not a string")
+                        byExt[ext] = if (name in iconNames) name else defaultIcon
+                    }
+                }
+                val title = obj.get("title")?.let {
+                    parseValue(it, ctx, asTemplate = true)
+                } ?: return skip("iconTile has no title")
+                val subtitle = obj.get("subtitle")?.let {
+                    parseValue(it, ctx, asTemplate = true)
+                        ?: return skip("iconTile has a bad subtitle")
+                }
+                IconTile(icon, byExt, title, subtitle)
+            }
+            "searchField" -> {
+                val id = obj.string("id")
+                if (id == null || !FeatureGrammar.SLUG.matches(id)) {
+                    return skip("searchField has a bad id")
+                }
+                val placeholder = obj.string("placeholder") ?: "Search"
+                if (placeholder.length > 64) {
+                    return skip("searchField placeholder is too long")
+                }
+                SearchFieldNode(id, placeholder)
+            }
             "avatarGroup" -> {
                 val arr = obj.get("values")
                 if (arr == null || !arr.isJsonArray) {
@@ -700,9 +739,48 @@ class Gen2Parse(
                     ErrorStateNode(t, action, mods)
                 }
             }
-            "row" -> RowNode(children() ?: return skip("row has no children"))
+            "row" -> {
+                val align = obj.string("align") ?: "equal"
+                if (align !in setOf(
+                        "equal", "spaceBetween", "start", "center", "end"
+                    )
+                ) {
+                    return skip("row has a bad align: $align")
+                }
+                val kids = children() ?: return skip("row has no children")
+                val weights = mutableListOf<Double>()
+                obj.get("weights")?.let { el ->
+                    if (!el.isJsonArray) return skip("row weights is not an array")
+                    for (w in el.asJsonArray) {
+                        if (!w.isJsonPrimitive ||
+                            !w.asJsonPrimitive.isNumber
+                        ) {
+                            return skip("row weight is not a number")
+                        }
+                        val d = w.asDouble
+                        if (d < 0.0 || d > 12.0) {
+                            return skip("row weight out of range")
+                        }
+                        weights.add(d)
+                    }
+                    if (weights.size != kids.size) {
+                        return skip("row weights do not match its children")
+                    }
+                }
+                RowNode(kids, align, weights)
+            }
             "column" -> ColumnNode(children() ?: return skip("column has no children"))
-            "card" -> CardNode(children() ?: return skip("card has no children"))
+            "card" -> {
+                val padX = obj.longOrNull("padX") ?: 16L
+                val padY = obj.longOrNull("padY") ?: 16L
+                if (padX !in 0..32 || padY !in 0..32) {
+                    return skip("card padding out of range")
+                }
+                CardNode(
+                    children() ?: return skip("card has no children"),
+                    padX.toInt(), padY.toInt()
+                )
+            }
             "stickyFooter" -> StickyFooter(
                 children() ?: return skip("stickyFooter has no children")
             )
@@ -758,7 +836,7 @@ class Gen2Parse(
             }
             "conditional" -> {
                 val whenEl = obj.get("when")
-                val expr = ExprParser.parse(whenEl)
+                val expr = parseExpr(whenEl, ctx)
                     ?: return skip("conditional has a bad when expression")
                 Conditional(
                     expr,
@@ -803,7 +881,14 @@ class Gen2Parse(
                 if (labelField != null && !ExprParser.isPath(labelField)) {
                     return skip("chart has a bad labelField")
                 }
-                ChartNode(kind, q, labelField, valueField, obj.doubleOrNull("dangerAbove"))
+                val order = obj.string("order") ?: "valueDesc"
+                if (order !in setOf("valueDesc", "query")) {
+                    return skip("chart has a bad order: $order")
+                }
+                ChartNode(
+                    kind, q, labelField, valueField,
+                    obj.doubleOrNull("dangerAbove"), order
+                )
             }
             "logView" -> LogView(
                 queryOf(obj, ctx) ?: return skip("logView has a bad query")
@@ -901,7 +986,7 @@ class Gen2Parse(
                     if (kids == null || !kids.isJsonArray) {
                         return skip("flow step has no children")
                     }
-                    val nextWhen = so.get("nextWhen")?.let { ExprParser.parse(it) }
+                    val nextWhen = so.get("nextWhen")?.let { parseExpr(it, ctx) }
                     if (so.has("nextWhen") && nextWhen == null) {
                         return skip("flow step has a bad nextWhen")
                     }
@@ -963,9 +1048,20 @@ class Gen2Parse(
             swipeRight = swipeRight,
             dragReorder = obj.boolOrNull("dragReorder") ?: false,
             searchable = obj.boolOrNull("searchable") ?: false,
-            emptyText = obj.string("emptyText")
+            emptyText = obj.string("emptyText"),
+            searchFieldId = obj.string("searchField")?.also { id ->
+                if (!FeatureGrammar.SLUG.matches(id)) {
+                    return skip("list searchField is not a slug")
+                }
+            }
         )
     }
+
+    /** One expression in this context, with query atoms wired
+     * to the query parser so a formatted aggregate can stand
+     * inside an expression. */
+    private fun parseExpr(el: JsonElement?, ctx: Ctx): Expr? =
+        ExprParser.parse(el, 0) { qo -> parseQuery(qo, ctx) }
 
     private fun queryOf(obj: JsonObject, ctx: Ctx): Query? {
         val q = obj.get("query")?.asObjectOrNull() ?: return null
@@ -1139,6 +1235,11 @@ class Gen2Parse(
                 if (!ExprParser.isPath(path)) return null
                 Gen2Value.ItemRef(path)
             }
+            obj.has("param") -> {
+                val name = obj.string("param") ?: return null
+                if (!FeatureGrammar.SLUG.matches(name)) return null
+                Gen2Value.ParamRef(name)
+            }
             obj.has("binding") -> {
                 val bo = obj.get("binding")?.asObjectOrNull() ?: return null
                 val source = bo.string("source") ?: return null
@@ -1155,7 +1256,7 @@ class Gen2Parse(
                 Gen2Value.QueryScalar(q)
             }
             obj.has("expr") -> {
-                val expr = ExprParser.parse(obj.get("expr")) ?: return null
+                val expr = parseExpr(obj.get("expr"), ctx) ?: return null
                 Gen2Value.ExprVal(expr)
             }
             obj.has("lit") -> {
@@ -1201,7 +1302,7 @@ class Gen2Parse(
         }
         var whenExpr: Expr? = null
         obj.get("when")?.let { el ->
-            whenExpr = ExprParser.parse(el)
+            whenExpr = parseExpr(el, ctx)
                 ?: throw Gen2Reject("${ctx.ownerRef} has a malformed when expression")
         }
         return ActionModifiers(
@@ -1280,7 +1381,11 @@ class Gen2Parse(
                 if (!FeatureGrammar.SLUG.matches(screen)) {
                     throw Gen2Reject("${ctx.ownerRef} nav.screen screen is not a slug")
                 }
-                NavScreen(screen)
+                // Additive: params carry values into the target
+                // screen, resolved at prepare time from literals,
+                // fields and the tapped item, exactly like the
+                // open params of a template creation.
+                NavScreen(screen, parseOpenParams(obj, ctx))
             }
             "nav.tab" -> {
                 val destRaw = obj.string("dest")
@@ -1987,7 +2092,7 @@ class Gen2Parse(
             val (action, mods) = parseActionWithModifiers(actionEl, ctx)
             val badge = obj.get("badge")?.let { parseBadge(it, ctx) }
             val hiddenWhen = obj.get("hiddenWhen")?.let {
-                ExprParser.parse(it)
+                parseExpr(it, ctx)
                     ?: throw Gen2Reject("drawer entry has a bad hiddenWhen")
             }
             DrawerEntry(icon, label, action, mods, badge, hiddenWhen)
@@ -2030,11 +2135,11 @@ class Gen2Parse(
             ?: throw Gen2Reject("${ctx.ownerRef} fab has no action")
         val (action, mods) = parseActionWithModifiers(actionEl, ctx)
         val hiddenWhen = obj.get("hiddenWhen")?.let {
-            ExprParser.parse(it)
+            parseExpr(it, ctx)
                 ?: throw Gen2Reject("${ctx.ownerRef} fab has a bad hiddenWhen")
         }
         val disabledWhen = obj.get("disabledWhen")?.let {
-            ExprParser.parse(it)
+            parseExpr(it, ctx)
                 ?: throw Gen2Reject("${ctx.ownerRef} fab has a bad disabledWhen")
         }
         val tone = obj.string("tone") ?: "gold"

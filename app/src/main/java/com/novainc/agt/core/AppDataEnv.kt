@@ -5,8 +5,15 @@ import com.google.gson.JsonParser
 import com.novainc.agt.agent.AgentTrust
 import com.novainc.agt.features.DataEnv
 import com.novainc.agt.features.ExitInfoStore
+import com.novainc.agt.features.ActionLog
+import com.novainc.agt.features.ExitReasons
 import com.novainc.agt.features.Query
 import java.io.File
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 /**
  * The production [DataEnv]: generation 2 data sources read from
@@ -68,7 +75,8 @@ class AppDataEnv(
                     "status" to status,
                     "port" to d.port.toDouble(),
                     "slug" to d.slug,
-                    "owner" to (d.owner ?: ""),
+                    "owner" to DataRowShaping.ownerLabel(d.owner),
+                    "ownerId" to (d.owner?.trim() ?: ""),
                     "autoRestart" to d.autoRestart,
                     "batteryGuard" to d.batteryGuard,
                     "createdAt" to d.createdAt.toDouble(),
@@ -112,26 +120,20 @@ class AppDataEnv(
     }
 
     private fun logRows(): List<Map<String, Any?>> {
-        val out = mutableListOf<Map<String, Any?>>()
-        val processes = store.loadProcesses()
-            .sortedByDescending { it.startedAt }
-        for (p in processes) {
-            val lines = logLinesFor(p)
-            val mtime = logFileFor(p)?.lastModified()?.toDouble() ?: 0.0
-            lines.forEachIndexed { index, line ->
-                out.add(
-                    mapOf(
-                        "id" to "${p.id}:$index",
-                        "deploymentId" to p.deploymentId,
-                        "processId" to p.id,
-                        "text" to line,
-                        "at" to mtime
-                    )
-                )
-            }
-            if (out.size >= MAX_LOG_ROWS) break
+        val names = store.loadDeployments().associate { it.id to it.name }
+        val sources = store.loadProcesses().map { p ->
+            DataRowShaping.LogSource(
+                name = names[p.deploymentId]?.takeIf { it.isNotBlank() }
+                    ?: p.name.takeIf { it.isNotBlank() }
+                    ?: p.deploymentId,
+                deploymentId = p.deploymentId,
+                processId = p.id,
+                startedAt = p.startedAt,
+                fileModifiedAt = logFileFor(p)?.lastModified() ?: 0L,
+                lines = logLinesFor(p)
+            )
         }
-        return out.take(MAX_LOG_ROWS)
+        return DataRowShaping.mergeLogLines(sources, MAX_LOG_ROWS)
     }
 
     private fun logFileFor(process: ProcessRecord): File? {
@@ -204,7 +206,15 @@ class AppDataEnv(
                     "pid" to r.pid?.toDouble(),
                     "pssKb" to r.pssKb?.toDouble(),
                     "rssKb" to r.rssKb?.toDouble(),
-                    "text" to "${r.reasonName} ${r.description ?: ""}".trim()
+                    "plainReason" to DataRowShaping.plainExitReason(
+                        r.reasonName, r.reason, r.signal, r.description
+                    ),
+                    "title" to DataRowShaping.exitTitle(
+                        r.reasonName, r.reason, r.signal, r.description
+                    ),
+                    "text" to DataRowShaping.exitTitle(
+                        r.reasonName, r.reason, r.signal, r.description
+                    )
                 )
             }
 
@@ -237,20 +247,27 @@ class AppDataEnv(
             } catch (e: Exception) {
                 return@mapIndexedNotNull null
             }
-            val row = mutableMapOf<String, Any?>(
-                "id" to index.toString(),
-                "text" to line
-            )
+            val row = mutableMapOf<String, Any?>("id" to index.toString())
             for ((key, value) in obj.entrySet()) {
                 if (!value.isJsonPrimitive) continue
-                val p = value.asJsonPrimitive
+                val prim = value.asJsonPrimitive
                 row[key] = when {
-                    p.isNumber -> p.asDouble
-                    p.isBoolean -> p.asBoolean
-                    p.isString -> p.asString
+                    prim.isNumber -> prim.asDouble
+                    prim.isBoolean -> prim.asBoolean
+                    prim.isString -> prim.asString
                     else -> null
                 }
             }
+            val ts = (row["ts"] as? Double)?.toLong()
+            row["at"] = ts?.toDouble() ?: 0.0
+            row["target"] = (row["feature"] as? String) ?: ""
+            row["text"] = ActionLog.readableLine(
+                ts = ts,
+                feature = row["feature"] as? String,
+                action = row["action"] as? String,
+                phase = row["phase"] as? String,
+                detail = row["detail"] as? String
+            )
             row
         }
     }
@@ -288,6 +305,7 @@ class AppDataEnv(
                 return@forEach
             }
             val rel = canonical.path.removePrefix(base.path + File.separator)
+                .replace(File.separatorChar, '/')
             val isDir = file.isDirectory
             if (imagesOnly && (isDir || !isImage(file.name))) return@forEach
             out.add(
@@ -295,6 +313,10 @@ class AppDataEnv(
                     "id" to rel,
                     "name" to file.name,
                     "path" to rel,
+                    "parent" to DataRowShaping.parentName(rel),
+                    "parentPath" to DataRowShaping.parentPath(rel),
+                    "ancestorPaths" to DataRowShaping.ancestorPaths(rel),
+                    "depth" to DataRowShaping.depth(rel).toDouble(),
                     "size" to (if (isDir) 0L else file.length()).toDouble(),
                     "isDir" to isDir,
                     "modified" to file.lastModified().toDouble(),
@@ -370,4 +392,254 @@ class AppDataEnv(
         private const val MAX_TEXT_BYTES = 256 * 1024L
         private const val MAX_BYTES = 8 * 1024 * 1024L
     }
+}
+
+/**
+ * Pure row shaping for the Extension screens. Kept apart from the
+ * store reads above so unit tests can pin the exact text forms
+ * and field names the spec and the renderer rely on.
+ */
+internal object DataRowShaping {
+
+    /** One process log file worth of raw lines, before shaping. */
+    data class LogSource(
+        val name: String,
+        val deploymentId: String,
+        val processId: String,
+        val startedAt: Long,
+        val fileModifiedAt: Long,
+        val lines: List<String>
+    )
+
+    private val clockFormat: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("HH:mm:ss")
+
+    private val fullStamp = Regex(
+        """^\[?(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})""" +
+            """(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?\]?\s*"""
+    )
+    private val clockStamp = Regex(
+        """^(?:\[(\d{2}:\d{2}:\d{2})\]|(\d{2}:\d{2}:\d{2}))\s+"""
+    )
+
+    /**
+     * Merge raw process lines from every deployment into one
+     * chronological list. Each row text reads as a bracketed
+     * clock time, the service name, then the line itself, which
+     * is the approved picture form.
+     *
+     * A line that carries its own leading stamp keeps that time
+     * and loses the stamp from its body so the time shows once.
+     * Most process output carries no stamp at all. Those lines
+     * show a bracketed placeholder clock rather than an invented
+     * time, carry timeKnown false, and sort by the moment their
+     * log file last changed, which is when the newest line in
+     * that file landed. Lines from one file always keep file
+     * order. Blank lines are dropped. Only the newest maxRows
+     * rows survive the merge.
+     */
+    fun mergeLogLines(
+        sources: List<LogSource>,
+        maxRows: Int,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): List<Map<String, Any?>> {
+        data class Shaped(
+            val at: Long,
+            val startedAt: Long,
+            val processId: String,
+            val index: Int,
+            val row: Map<String, Any?>
+        )
+        val shaped = mutableListOf<Shaped>()
+        for (source in sources) {
+            source.lines.forEachIndexed { index, rawLine ->
+                val raw = rawLine.trimEnd()
+                if (raw.isBlank()) return@forEachIndexed
+                val parsed = parseStamp(raw, source, zone)
+                val body = parsed?.body ?: raw.trim()
+                val clock = parsed?.clock ?: "--:--:--"
+                val at = parsed?.at ?: source.fileModifiedAt
+                    .takeIf { it > 0 } ?: source.startedAt
+                shaped.add(
+                    Shaped(
+                        at = at,
+                        startedAt = source.startedAt,
+                        processId = source.processId,
+                        index = index,
+                        row = mapOf(
+                            "id" to "${source.processId}:$index",
+                            "deploymentId" to source.deploymentId,
+                            "processId" to source.processId,
+                            "name" to source.name,
+                            "raw" to raw,
+                            "line" to index.toDouble(),
+                            "timeKnown" to (parsed != null),
+                            "text" to "[$clock] ${source.name} $body",
+                            "at" to at.toDouble()
+                        )
+                    )
+                )
+            }
+        }
+        val ordered = shaped.sortedWith(
+            compareBy<Shaped> { it.at }
+                .thenBy { it.startedAt }
+                .thenBy { it.processId }
+                .thenBy { it.index }
+        )
+        return ordered.takeLast(maxRows.coerceAtLeast(0)).map { it.row }
+    }
+
+    private data class Stamp(val at: Long, val clock: String, val body: String)
+
+    private fun parseStamp(
+        raw: String,
+        source: LogSource,
+        zone: ZoneId
+    ): Stamp? {
+        val trimmed = raw.trimStart()
+        fullStamp.find(trimmed)?.let { match ->
+            val datePart = match.groupValues[1]
+            val timePart = match.groupValues[2]
+            val offsetPart = match.groupValues[3]
+            val local = try {
+                LocalDateTime.parse("${datePart}T$timePart")
+            } catch (e: Exception) {
+                return@let
+            }
+            val at = try {
+                when {
+                    offsetPart == "Z" ->
+                        Instant.parse("${datePart}T${timePart}Z").toEpochMilli()
+                    offsetPart.isNotEmpty() -> {
+                        val normalized = if (offsetPart.length == 5) {
+                            offsetPart.substring(0, 3) + ":" +
+                                offsetPart.substring(3)
+                        } else {
+                            offsetPart
+                        }
+                        java.time.OffsetDateTime.parse(
+                            "${datePart}T$timePart$normalized"
+                        ).toInstant().toEpochMilli()
+                    }
+                    else -> local.atZone(zone).toInstant().toEpochMilli()
+                }
+            } catch (e: Exception) {
+                return@let
+            }
+            val clock = Instant.ofEpochMilli(at).atZone(zone)
+                .format(clockFormat)
+            return Stamp(at, clock, trimmed.substring(match.range.last + 1).trim())
+        }
+        clockStamp.find(trimmed)?.let { match ->
+            val timePart = match.groupValues[1].ifEmpty { match.groupValues[2] }
+            val time = try {
+                LocalTime.parse(timePart)
+            } catch (e: Exception) {
+                return@let
+            }
+            val anchor = source.fileModifiedAt.takeIf { it > 0 }
+                ?: source.startedAt
+            var at = Instant.ofEpochMilli(anchor).atZone(zone)
+                .toLocalDate().atTime(time).atZone(zone)
+                .toInstant().toEpochMilli()
+            // The line was written before the file last changed,
+            // so a clock time later than that change belongs to
+            // the day before. A minute of slack covers clock skew.
+            if (anchor > 0 && at > anchor + 60_000L) {
+                at -= 86_400_000L
+            }
+            return Stamp(
+                at,
+                time.format(clockFormat),
+                trimmed.substring(match.range.last + 1).trim()
+            )
+        }
+        return null
+    }
+
+    /**
+     * The owner word a person reads. A blank stored owner is not
+     * missing data: it is the record for a deployment the phone
+     * owner created on the phone itself, so it reads as phone
+     * owner. A recorded agent owner reads as itself.
+     */
+    fun ownerLabel(owner: String?): String =
+        owner?.trim()?.takeIf { it.isNotEmpty() } ?: "phone owner"
+
+    /** Plain wording beside an exit reason code. */
+    fun plainExitReason(
+        reasonName: String?,
+        reason: Int,
+        signal: Int?,
+        description: String?
+    ): String {
+        val name = reasonName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ExitReasons.name(reason)
+        return when (name) {
+            "EXIT_SELF" -> "exited on its own"
+            "SIGNALED" -> signal?.let { "killed by signal $it" }
+                ?: "killed by signal"
+            "LOW_MEMORY" -> "system pressure"
+            "CRASH" -> "native"
+            "CRASH_NATIVE" -> "native"
+            "ANR" -> "not responding"
+            "INITIALIZATION_FAILURE" -> "failed to start"
+            "PERMISSION_CHANGE" -> "permission changed"
+            "EXCESSIVE_RESOURCE_USAGE" -> "used too many resources"
+            "USER_REQUESTED" -> "swiped away"
+            "USER_STOPPED" -> "stopped by user"
+            "DEPENDENCY_DIED" -> "a dependency died"
+            "OTHER" -> "other"
+            "FREEZER" -> "frozen by system"
+            "PACKAGE_STATE_CHANGE" -> "package state changed"
+            "PACKAGE_UPDATED" -> "app updated"
+            else -> description?.trim()?.takeIf { it.isNotEmpty() }
+                ?.take(80) ?: "reason unknown"
+        }
+    }
+
+    /** The timeline title: reason code, middle dot, plain words. */
+    fun exitTitle(
+        reasonName: String?,
+        reason: Int,
+        signal: Int?,
+        description: String?
+    ): String {
+        val name = reasonName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ExitReasons.name(reason)
+        val plain = plainExitReason(name, reason, signal, description)
+        return "$name \u00B7 $plain"
+    }
+
+    /** The folder name alone for a relative path, empty at root. */
+    fun parentName(path: String): String {
+        val parent = parentPath(path)
+        return if (parent.isEmpty()) "" else parent.substringAfterLast('/')
+    }
+
+    /** The relative parent path, empty at root. */
+    fun parentPath(path: String): String =
+        path.trim('/').substringBeforeLast('/', "")
+
+    /**
+     * Every ancestor folder path of a relative path, nearest
+     * first. A folder count can match this list by exact
+     * membership, which counts true descendants only and never
+     * a sibling whose path merely contains the folder path.
+     */
+    fun ancestorPaths(path: String): List<String> {
+        val out = mutableListOf<String>()
+        var parent = parentPath(path)
+        while (parent.isNotEmpty()) {
+            out.add(parent)
+            parent = parentPath(parent)
+        }
+        return out
+    }
+
+    /** Path depth below the root. Root entries are depth one. */
+    fun depth(path: String): Int =
+        path.trim('/').takeIf { it.isNotEmpty() }
+            ?.count { it == '/' }?.plus(1) ?: 0
 }

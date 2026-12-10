@@ -65,7 +65,11 @@ fun SpecIconCanvas(icon: SpecIcon, color: Color, modifier: Modifier = Modifier) 
     Canvas(modifier) {
         val scaleX = size.width / icon.viewBox.toFloat()
         val scaleY = size.height / icon.viewBox.toFloat()
-        val stroke = Stroke(width = size.width * 0.07f)
+        val stroke = Stroke(
+            width = size.width * 0.075f,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            join = androidx.compose.ui.graphics.StrokeJoin.Round
+        )
         for (data in icon.paths) {
             drawPath(parseSpecIconPath(data, scaleX, scaleY), color, style = stroke)
         }

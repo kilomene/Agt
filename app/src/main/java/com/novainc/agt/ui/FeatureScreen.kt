@@ -82,7 +82,7 @@ fun FeatureScreen(
     onBack: () -> Unit,
     onOpenConsole: () -> Unit,
     onOpenDeployment: (String) -> Unit,
-    onOpenScreen: (String) -> Unit = {},
+    onOpenScreen: (String, Map<String, String>) -> Unit = { _, _ -> },
     onOpenTab: (com.novainc.agt.features.TabDest) -> Unit = {},
     onOpenLink: (String) -> Unit = {}
 ) {
@@ -175,7 +175,7 @@ fun FeatureScreen(
             is ActionExecutor.Outcome.Navigate -> when (val t = outcome.target) {
                 is NavTarget.Console -> onOpenConsole()
                 is NavTarget.DeploymentDetail -> onOpenDeployment(t.deploymentId)
-                is NavTarget.Screen -> onOpenScreen(t.screenId)
+                is NavTarget.Screen -> onOpenScreen(t.screenId, t.params)
                 is NavTarget.Tab -> onOpenTab(t.dest)
                 is NavTarget.Link -> onOpenLink(t.linkId)
                 is NavTarget.Back -> onBack()
@@ -630,8 +630,19 @@ internal fun KeyValueRow(
         // without one renders empty rather than wrong.
         is ValueSource.Gen2 -> (gen2Text ?: "") to AgtColors.TextPrimary
     }
+    if (node.label.isEmpty()) {
+        // The approved meta caption form: a port or owner value
+        // with no label draws as one dim caption at natural
+        // width, so a space between row can pin it to the end.
+        Text(value.first, color = AgtColors.TextDim, fontSize = 12.sp)
+        return
+    }
+    // The approved keyValue pitch: 4dp of padding inside the
+    // row and no spacer after it.
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(node.label, color = AgtColors.TextDim, fontSize = 13.sp)

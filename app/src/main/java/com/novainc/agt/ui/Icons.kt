@@ -8,6 +8,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 
 /**
@@ -20,7 +22,8 @@ enum class IconKind {
     Cpu, Thermometer, Signal,
     Send, Chat, Robot, Globe, Gamepad, Coin, Gauge, Search, Key, Gear,
     ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Check, Upload, Branch,
-    Play, Server, Square, Close, Menu
+    Play, Server, Square, Close, Menu,
+    Folder, File, FileText, FilePdf, Image, Code, Archive, Monitor, Phone
 }
 
 @Composable
@@ -28,7 +31,11 @@ fun LineIcon(kind: IconKind, color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val stroke = Stroke(width = w * 0.07f)
+        // The approved preview stroke: 1.8 units on a 24 unit grid,
+        // with round caps and joins.
+        val stroke = Stroke(
+            width = w * 0.075f, cap = StrokeCap.Round, join = StrokeJoin.Round
+        )
         when (kind) {
             IconKind.Bolt -> {
                 val p = Path().apply {
@@ -576,6 +583,122 @@ fun LineIcon(kind: IconKind, color: Color, modifier: Modifier = Modifier) {
                 )
                 drawCircle(color = color, center = Offset(w * 0.27f, h * 0.28f), radius = w * 0.04f)
                 drawCircle(color = color, center = Offset(w * 0.27f, h * 0.72f), radius = w * 0.04f)
+            }
+            IconKind.Folder -> {
+                val p = Path().apply {
+                    moveTo(w * 0.146f, h * 0.292f)
+                    cubicTo(w * 0.146f, h * 0.242f, w * 0.187f, h * 0.217f, w * 0.237f, h * 0.217f)
+                    lineTo(w * 0.383f, h * 0.217f)
+                    lineTo(w * 0.467f, h * 0.321f)
+                    lineTo(w * 0.779f, h * 0.321f)
+                    cubicTo(w * 0.829f, h * 0.321f, w * 0.854f, h * 0.354f, w * 0.854f, h * 0.396f)
+                    lineTo(w * 0.854f, h * 0.721f)
+                    cubicTo(w * 0.854f, h * 0.771f, w * 0.821f, h * 0.796f, w * 0.779f, h * 0.796f)
+                    lineTo(w * 0.221f, h * 0.796f)
+                    cubicTo(w * 0.171f, h * 0.796f, w * 0.146f, h * 0.771f, w * 0.146f, h * 0.721f)
+                    close()
+                }
+                drawPath(p, color, style = stroke)
+            }
+            IconKind.File, IconKind.FileText, IconKind.FilePdf -> {
+                val p = Path().apply {
+                    moveTo(w * 0.271f, h * 0.158f)
+                    lineTo(w * 0.575f, h * 0.158f)
+                    lineTo(w * 0.783f, h * 0.367f)
+                    lineTo(w * 0.783f, h * 0.779f)
+                    cubicTo(w * 0.783f, h * 0.821f, w * 0.758f, h * 0.842f, w * 0.721f, h * 0.842f)
+                    lineTo(w * 0.271f, h * 0.842f)
+                    cubicTo(w * 0.229f, h * 0.842f, w * 0.208f, h * 0.821f, w * 0.208f, h * 0.779f)
+                    lineTo(w * 0.208f, h * 0.221f)
+                    cubicTo(w * 0.208f, h * 0.179f, w * 0.229f, h * 0.158f, w * 0.271f, h * 0.158f)
+                    close()
+                }
+                drawPath(p, color, style = stroke)
+                val fold = Path().apply {
+                    moveTo(w * 0.575f, h * 0.158f)
+                    lineTo(w * 0.575f, h * 0.367f)
+                    lineTo(w * 0.783f, h * 0.367f)
+                }
+                drawPath(fold, color, style = stroke)
+                if (kind == IconKind.FileText) {
+                    drawLine(color, Offset(w * 0.346f, h * 0.542f), Offset(w * 0.654f, h * 0.542f), strokeWidth = w * 0.075f, cap = StrokeCap.Round)
+                    drawLine(color, Offset(w * 0.346f, h * 0.675f), Offset(w * 0.563f, h * 0.675f), strokeWidth = w * 0.075f, cap = StrokeCap.Round)
+                }
+                if (kind == IconKind.FilePdf) {
+                    drawCircle(color = color, center = Offset(w * 0.492f, h * 0.617f), radius = w * 0.113f, style = stroke)
+                }
+            }
+            IconKind.Image -> {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.146f, h * 0.208f),
+                    size = Size(w * 0.708f, h * 0.583f),
+                    cornerRadius = CornerRadius(w * 0.083f),
+                    style = stroke
+                )
+                drawCircle(color = color, center = Offset(w * 0.375f, h * 0.417f), radius = w * 0.067f, style = stroke)
+                val hills = Path().apply {
+                    moveTo(w * 0.167f, h * 0.729f)
+                    lineTo(w * 0.417f, h * 0.521f)
+                    lineTo(w * 0.563f, h * 0.646f)
+                    lineTo(w * 0.688f, h * 0.542f)
+                    lineTo(w * 0.833f, h * 0.667f)
+                }
+                drawPath(hills, color, style = stroke)
+            }
+            IconKind.Code -> {
+                val left = Path().apply {
+                    moveTo(w * 0.354f, h * 0.313f)
+                    lineTo(w * 0.167f, h * 0.5f)
+                    lineTo(w * 0.354f, h * 0.688f)
+                }
+                drawPath(left, color, style = stroke)
+                val right = Path().apply {
+                    moveTo(w * 0.646f, h * 0.313f)
+                    lineTo(w * 0.833f, h * 0.5f)
+                    lineTo(w * 0.646f, h * 0.688f)
+                }
+                drawPath(right, color, style = stroke)
+            }
+            IconKind.Archive -> {
+                val box = Path().apply {
+                    moveTo(w * 0.5f, h * 0.133f)
+                    lineTo(w * 0.825f, h * 0.308f)
+                    lineTo(w * 0.825f, h * 0.692f)
+                    lineTo(w * 0.5f, h * 0.867f)
+                    lineTo(w * 0.175f, h * 0.692f)
+                    lineTo(w * 0.175f, h * 0.308f)
+                    close()
+                }
+                drawPath(box, color, style = stroke)
+                val lid = Path().apply {
+                    moveTo(w * 0.175f, h * 0.308f)
+                    lineTo(w * 0.5f, h * 0.483f)
+                    lineTo(w * 0.825f, h * 0.308f)
+                }
+                drawPath(lid, color, style = stroke)
+                drawLine(color, Offset(w * 0.5f, h * 0.483f), Offset(w * 0.5f, h * 0.867f), strokeWidth = w * 0.075f, cap = StrokeCap.Round)
+            }
+            IconKind.Monitor -> {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.146f, h * 0.188f),
+                    size = Size(w * 0.708f, h * 0.479f),
+                    cornerRadius = CornerRadius(w * 0.083f),
+                    style = stroke
+                )
+                drawLine(color, Offset(w * 0.396f, h * 0.833f), Offset(w * 0.604f, h * 0.833f), strokeWidth = w * 0.075f, cap = StrokeCap.Round)
+                drawLine(color, Offset(w * 0.5f, h * 0.667f), Offset(w * 0.5f, h * 0.833f), strokeWidth = w * 0.075f, cap = StrokeCap.Round)
+            }
+            IconKind.Phone -> {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.292f, h * 0.125f),
+                    size = Size(w * 0.417f, h * 0.75f),
+                    cornerRadius = CornerRadius(w * 0.1f),
+                    style = stroke
+                )
+                drawLine(color, Offset(w * 0.45f, h * 0.758f), Offset(w * 0.55f, h * 0.758f), strokeWidth = w * 0.075f, cap = StrokeCap.Round)
             }
         }
     }

@@ -4,6 +4,9 @@ import com.google.gson.JsonObject
 import com.novainc.agt.agent.JobEngine
 import java.io.File
 import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 /**
  * The append-only FeatureHost action log.
@@ -132,6 +135,45 @@ class ActionLog(
     }
 
     companion object {
+        private val clockFormat: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("HH:mm:ss")
+
+        /**
+         * One stored entry as the short readable line the Live
+         * Logs picture shows: clock time, action, then the
+         * feature the action belonged to. Parameter values are
+         * hashed in the file by design, so no target name can
+         * be recovered from a stored entry and none is invented
+         * here. A plain completion reads as the bare line. A
+         * start, a failure and an interruption say so, and a
+         * recorded detail rides at the end. A missing time
+         * shows a placeholder clock rather than an invented one.
+         */
+        fun readableLine(
+            ts: Long?,
+            feature: String?,
+            action: String?,
+            phase: String?,
+            detail: String?,
+            zone: ZoneId = ZoneId.systemDefault()
+        ): String {
+            val clock = ts?.takeIf { it > 0 }?.let {
+                Instant.ofEpochMilli(it).atZone(zone).format(clockFormat)
+            } ?: "--:--:--"
+            val words = mutableListOf(clock)
+            words.add(action?.trim()?.takeIf { it.isNotEmpty() } ?: "action")
+            feature?.trim()?.takeIf { it.isNotEmpty() }?.let { words.add(it) }
+            when (phase?.trim()) {
+                "started" -> words.add("started")
+                "failed" -> words.add("failed")
+                "interrupted" -> words.add("interrupted")
+            }
+            detail?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                words.add(it.take(120))
+            }
+            return words.joinToString(" ")
+        }
+
         fun sha256Hex(value: String): String {
             val digest = MessageDigest.getInstance("SHA-256")
                 .digest(value.toByteArray(Charsets.UTF_8))

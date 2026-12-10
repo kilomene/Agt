@@ -57,9 +57,9 @@ class MacrosTest {
     }
 
     @Test fun iconVocabularyMatchesTheSpecIconSetSize() {
-        // IconKind carries 45 names; the closed vocabulary
+        // IconKind carries 54 names; the closed vocabulary
         // here is its mirror and must not drift silently.
-        assertEquals(45, Macros.KNOWN_ICONS.size)
+        assertEquals(54, Macros.KNOWN_ICONS.size)
     }
 
     // ---- validation, in order --------------------------------

@@ -40,7 +40,10 @@ data class QueryResult(
      * first-appearance order. */
     val groups: List<Pair<String, List<Map<String, Any?>>>>? = null,
     /** Non-null when the query carries a scalar aggregate. */
-    val scalar: Any? = null
+    val scalar: Any? = null,
+    /** Non-null when the query failed to run. A failure is its
+     * own state and never masquerades as an empty result. */
+    val error: String? = null
 )
 
 object QueryEngine {
@@ -119,6 +122,15 @@ object QueryEngine {
                     is List<*> -> fieldValue.any { ExprEval.looseEquals(it, needle) }
                     else -> false
                 }
+            }
+            // Exact prefix, for path shapes: the rows under a
+            // folder are the rows whose path starts with the
+            // folder path plus a slash, which a substring test
+            // cannot say without also matching sibling names.
+            "startsWith" -> {
+                val needle = cond.value?.let { ValueResolve.resolve(it, scope, data) }
+                fieldValue is String && needle != null &&
+                    fieldValue.startsWith(ExprEval.asText(needle))
             }
             "eq", "ne", "gt", "gte", "lt", "lte" -> {
                 val target = cond.value?.let { ValueResolve.resolve(it, scope, data) }
@@ -211,12 +223,16 @@ object ValueResolve {
         is Gen2Value.Bool -> v.value
         is Gen2Value.FieldRef -> scope.fields[v.fieldId]
         is Gen2Value.ItemRef -> scope.item?.let { ExprEval.rowValue(it, v.path) }
+        is Gen2Value.ParamRef -> scope.params[v.name]
         is Gen2Value.BindingRef -> data.row(v.source, v.id)?.let {
             ExprEval.rowValue(it, v.field)
         }
         is Gen2Value.QueryScalar ->
             QueryEngine.scalar(data.rows(v.query), v.query, scope, data)
-        is Gen2Value.ExprVal -> ExprEval.eval(v.expr, scope)
+        is Gen2Value.ExprVal -> ExprEval.eval(
+            v.expr,
+            if (scope.data == null) scope.copy(data = data) else scope
+        )
         is Gen2Value.Template -> TemplateText.resolve(v.raw, scope)
     }
 

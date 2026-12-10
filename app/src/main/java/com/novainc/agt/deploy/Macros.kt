@@ -89,7 +89,9 @@ object Macros {
         "Chat", "Robot", "Globe", "Gamepad", "Coin", "Gauge",
         "Search", "Key", "Gear", "ChevronLeft", "ChevronRight",
         "ChevronUp", "ChevronDown", "Check", "Upload", "Branch",
-        "Play", "Server", "Square", "Close", "Menu"
+        "Play", "Server", "Square", "Close", "Menu",
+        "Folder", "File", "FileText", "FilePdf", "Image", "Code",
+        "Archive", "Monitor", "Phone"
     )
 
     fun isKnownIcon(icon: String): Boolean = icon in KNOWN_ICONS

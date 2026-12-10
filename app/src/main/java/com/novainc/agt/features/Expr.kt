@@ -18,17 +18,36 @@ import java.util.TimeZone
  *   {"lit": <string|number|boolean|null>}
  *   {"field": "<fieldId>"}
  *   {"item": "<field path>"}
+ *   {"param": "<nav param name>"}
+ *   {"query": <query>}  (a scalar aggregate, see below)
  *   {"op": "gt", "args": [<expr>, <expr>]}
  *   {"fn": "len", "args": [<expr>]}
  *
  * Operators: eq, ne, gt, gte, lt, lte, and, or, not, add, sub,
  * mul, div, contains. Functions: len, upper, lower, round, abs,
- * coalesce, format.duration, format.bytes, format.time.
+ * coalesce, concat, join, plural, format.duration, format.bytes,
+ * format.time.
+ *
+ * Additive forms for the Extension design, all optional and all
+ * absent from older specs:
+ *   concat joins the text of every argument, null reading as
+ *   empty. join takes a separator literal first and joins the
+ *   remaining arguments that are present and non empty, which
+ *   is how a metadata line carries a folder segment only when
+ *   the file has one. plural takes a count and the singular and
+ *   plural words and reads as the count plus the fitting word.
+ *   A query atom reads a scalar aggregate inside an expression,
+ *   so a sum can be formatted where it stands:
+ *   {"fn":"format.bytes","args":[{"query":{...sum query...}}]}
+ *   A param atom reads a navigation parameter the screen was
+ *   opened with, the value a folder tap carried across.
  */
 sealed class Expr {
     data class Lit(val value: Any?) : Expr()
     data class Field(val id: String) : Expr()
     data class Item(val path: String) : Expr()
+    data class Param(val name: String) : Expr()
+    data class QueryScalar(val query: Query) : Expr()
     data class Op(val op: String, val args: List<Expr>) : Expr()
     data class Fn(val fn: String, val args: List<Expr>) : Expr()
 }
@@ -37,7 +56,16 @@ sealed class Expr {
  * an item template, the current row. Nothing else exists. */
 data class EvalScope(
     val fields: Map<String, String> = emptyMap(),
-    val item: Map<String, Any?>? = null
+    val item: Map<String, Any?>? = null,
+    /** Navigation parameters the screen was opened with. */
+    val params: Map<String, String> = emptyMap(),
+    /** The data layer a query atom reads through, when the
+     * caller has one. A query atom without it reads as null. */
+    val data: DataEnv? = null,
+    /** Query atoms nested inside query filters count up here;
+     * past the cap a query atom reads as null, so a hostile
+     * document cannot recurse without bound. */
+    val queryDepth: Int = 0
 ) {
     fun withItem(row: Map<String, Any?>): EvalScope = copy(item = row)
 }
@@ -53,6 +81,7 @@ object ExprParser {
     val FNS: Map<String, IntRange> = mapOf(
         "len" to 1..1, "upper" to 1..1, "lower" to 1..1,
         "round" to 1..1, "abs" to 1..1, "coalesce" to 1..8,
+        "concat" to 1..8, "join" to 2..8, "plural" to 3..3,
         "format.duration" to 1..1, "format.bytes" to 1..1,
         "format.time" to 1..1
     )
@@ -60,7 +89,14 @@ object ExprParser {
     /** Parse one expression element, or null when it is malformed,
      * names an unknown operator or function, has the wrong arity,
      * or nests deeper than [FeatureGrammar.MAX_EXPR_DEPTH]. */
-    fun parse(el: JsonElement?, depth: Int = 0): Expr? {
+    /** [queryParser] turns a query atom's object into a [Query]
+     * in the caller's context; without one a query atom is
+     * malformed, exactly as it was before the form existed. */
+    fun parse(
+        el: JsonElement?,
+        depth: Int = 0,
+        queryParser: ((JsonObject) -> Query?)? = null
+    ): Expr? {
         if (depth > FeatureGrammar.MAX_EXPR_DEPTH) return null
         val obj = el?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
         return when {
@@ -75,17 +111,28 @@ object ExprParser {
                 if (!isPath(path)) return null
                 Expr.Item(path)
             }
+            obj.has("param") -> {
+                val name = obj.str("param") ?: return null
+                if (!FeatureGrammar.SLUG.matches(name)) return null
+                Expr.Param(name)
+            }
+            obj.has("query") -> {
+                val qo = obj.get("query")
+                    ?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+                val q = queryParser?.invoke(qo) ?: return null
+                Expr.QueryScalar(q)
+            }
             obj.has("op") -> {
                 val op = obj.str("op") ?: return null
                 val arity = OPS[op] ?: return null
-                val args = parseArgs(obj, depth) ?: return null
+                val args = parseArgs(obj, depth, queryParser) ?: return null
                 if (args.size !in arity) return null
                 Expr.Op(op, args)
             }
             obj.has("fn") -> {
                 val fn = obj.str("fn") ?: return null
                 val arity = FNS[fn] ?: return null
-                val args = parseArgs(obj, depth) ?: return null
+                val args = parseArgs(obj, depth, queryParser) ?: return null
                 if (args.size !in arity) return null
                 Expr.Fn(fn, args)
             }
@@ -102,11 +149,15 @@ object ExprParser {
         return segments.all { it.matches(Regex("[A-Za-z0-9_-]+")) }
     }
 
-    private fun parseArgs(obj: JsonObject, depth: Int): List<Expr>? {
+    private fun parseArgs(
+        obj: JsonObject,
+        depth: Int,
+        queryParser: ((JsonObject) -> Query?)?
+    ): List<Expr>? {
         val arr = obj.get("args")?.takeIf { it.isJsonArray }?.asJsonArray
             ?: return null
         val out = mutableListOf<Expr>()
-        for (a in arr) out.add(parse(a, depth + 1) ?: return null)
+        for (a in arr) out.add(parse(a, depth + 1, queryParser) ?: return null)
         return out
     }
 
@@ -129,11 +180,24 @@ object ExprParser {
 }
 
 object ExprEval {
+    /** Query atoms may nest through query filters this deep. */
+    const val MAX_QUERY_DEPTH = 4
+
     /** Evaluate to a String, Double, Boolean or null. */
     fun eval(expr: Expr, scope: EvalScope): Any? = when (expr) {
         is Expr.Lit -> expr.value
         is Expr.Field -> scope.fields[expr.id]
         is Expr.Item -> scope.item?.let { rowValue(it, expr.path) }
+        is Expr.Param -> scope.params[expr.name]
+        is Expr.QueryScalar -> {
+            val data = scope.data
+            if (data == null || scope.queryDepth >= MAX_QUERY_DEPTH) {
+                null
+            } else {
+                val inner = scope.copy(queryDepth = scope.queryDepth + 1)
+                QueryEngine.scalar(data.rows(expr.query), expr.query, inner, data)
+            }
+        }
         is Expr.Op -> evalOp(expr, scope)
         is Expr.Fn -> evalFn(expr, scope)
     }
@@ -234,6 +298,27 @@ object ExprEval {
             "round" -> asDouble(eval(args[0], scope))?.let { Math.round(it).toDouble() }
             "abs" -> asDouble(eval(args[0], scope))?.let { Math.abs(it) }
             "coalesce" -> args.firstNotNullOfOrNull { eval(it, scope) }
+            "concat" -> args.joinToString("") { asText(eval(it, scope)) }
+            "join" -> {
+                val separator = asText(eval(args[0], scope))
+                args.drop(1)
+                    .map { asText(eval(it, scope)) }
+                    .filter { it.isNotEmpty() }
+                    .joinToString(separator)
+            }
+            "plural" -> {
+                val count = asDouble(eval(args[0], scope))
+                if (count == null) {
+                    null
+                } else {
+                    val word = if (count == 1.0) {
+                        asText(eval(args[1], scope))
+                    } else {
+                        asText(eval(args[2], scope))
+                    }
+                    asText(count) + " " + word
+                }
+            }
             "format.duration" -> asDouble(eval(args[0], scope))?.let { formatDuration(it.toLong()) }
             "format.bytes" -> asDouble(eval(args[0], scope))?.let { formatBytes(it.toLong()) }
             "format.time" -> asDouble(eval(args[0], scope))?.let { formatTime(it.toLong()) }
@@ -301,7 +386,9 @@ object ExprEval {
 
 /** {placeholder} resolution for generation 2 display text:
  * {fieldId} resolves from fields, {item.path} from the current
- * row. Unknown placeholders are left exactly as written. */
+ * row and {param.name} from the navigation parameters the
+ * screen was opened with. Unknown placeholders are left exactly
+ * as written. */
 object TemplateText {
     private val PLACEHOLDER = Regex("""\{([A-Za-z0-9_.-]+)\}""")
 
@@ -313,6 +400,8 @@ object TemplateText {
                     scope.item?.let {
                         ExprEval.asText(ExprEval.rowValue(it, key.removePrefix("item.")))
                     } ?: m.value
+                key.startsWith("param.") ->
+                    scope.params[key.removePrefix("param.")] ?: m.value
                 scope.fields.containsKey(key) -> scope.fields.getValue(key)
                 else -> m.value
             }

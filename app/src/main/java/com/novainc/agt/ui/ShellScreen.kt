@@ -83,6 +83,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ShellScreen(
     screenId: String,
+    params: Map<String, String> = emptyMap(),
     onOpenConsole: () -> Unit,
     onOpenDeployment: (String) -> Unit,
     onOpenFeature: (String) -> Unit,
@@ -90,7 +91,7 @@ fun ShellScreen(
     onSettings: () -> Unit,
     onNewDeployment: () -> Unit,
     onDeployed: (String) -> Unit,
-    onOpenScreen: (String) -> Unit = {},
+    onOpenScreen: (String, Map<String, String>) -> Unit = { _, _ -> },
     onOpenTab: (com.novainc.agt.features.TabDest) -> Unit = {},
     onOpenLink: (String) -> Unit = {},
     onBack: () -> Unit = {}
@@ -112,7 +113,7 @@ fun ShellScreen(
     var running by remember { mutableStateOf(false) }
     var activeSpec by remember { mutableStateOf<ValidatedSpec?>(null) }
     // Generation 2 screen state, shared with the renderer.
-    val uiState = remember { Gen2UiState() }
+    val uiState = remember(screenId, params) { Gen2UiState() }
     var tick by remember { mutableStateOf(0) }
     val monitorBanner by runtime.featureMonitors.banner.collectAsState()
 
@@ -123,7 +124,7 @@ fun ShellScreen(
     // a vanished or disabled screen clears sensitive and pending
     // at once. Field initialization is per screen identity, never
     // an isEmpty shortcut.
-    val holder = remember { ScreenStateHolder() }
+    val holder = remember(screenId, params) { ScreenStateHolder() }
 
     LaunchedEffect(screenId, activeSpec?.specVersion) {
         sensitive = null
@@ -136,7 +137,7 @@ fun ShellScreen(
     // dispatcher on a 5 second cadence, never synchronously on
     // the main thread every second. Reads only: nothing here can
     // execute an action.
-    LaunchedEffect(screenId) {
+    LaunchedEffect(screenId, params) {
         while (true) {
             val spec = runtime.featureHost.current
             val s = spec?.activeShell?.screens?.get(screenId)
@@ -202,7 +203,7 @@ fun ShellScreen(
             is ActionExecutor.Outcome.Navigate -> when (val t = outcome.target) {
                 is NavTarget.Console -> onOpenConsole()
                 is NavTarget.DeploymentDetail -> onOpenDeployment(t.deploymentId)
-                is NavTarget.Screen -> onOpenScreen(t.screenId)
+                is NavTarget.Screen -> onOpenScreen(t.screenId, t.params)
                 is NavTarget.Tab -> onOpenTab(t.dest)
                 is NavTarget.Link -> onOpenLink(t.linkId)
                 is NavTarget.Back -> onBack()
@@ -328,7 +329,8 @@ fun ShellScreen(
         if (whenExpr != null) {
             val scope = com.novainc.agt.features.EvalScope(
                 fieldValues,
-                itemValues.mapValues { it.value as Any? }
+                itemValues.mapValues { it.value as Any? },
+                params = params
             )
             if (!com.novainc.agt.features.ExprEval.evalBool(whenExpr, scope)) {
                 message = "That is not available right now."
@@ -537,6 +539,7 @@ fun ShellScreen(
                     addons = addons,
                     ui = uiState,
                     tick = tick,
+                    params = params,
                     runAction = { action, modifiers, itemValues ->
                         runAction(s, action, modifiers, itemValues)
                     },
@@ -562,7 +565,7 @@ fun ShellScreen(
             val activeShell = activeSpec?.activeShell
             val fab = s.fab ?: activeShell?.fab
             if (fab != null && activeSpec != null) {
-                val fabScope = EvalScope(fieldValues, null)
+                val fabScope = EvalScope(fieldValues, null, params = params)
                 val fabHidden = fab.hiddenWhen?.let {
                     !ExprEval.evalBool(it, fabScope)
                 } ?: false

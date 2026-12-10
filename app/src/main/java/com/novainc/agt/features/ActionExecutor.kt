@@ -67,7 +67,12 @@ interface DeploymentOps {
 sealed class NavTarget {
     object Console : NavTarget()
     data class DeploymentDetail(val deploymentId: String) : NavTarget()
-    data class Screen(val screenId: String) : NavTarget()
+    /** A spec screen, with the navigation parameters the action
+     * carried into it, already resolved to text. */
+    data class Screen(
+        val screenId: String,
+        val params: Map<String, String> = emptyMap()
+    ) : NavTarget()
     data class Tab(val dest: TabDest) : NavTarget()
     data class Link(val linkId: String) : NavTarget()
     object Back : NavTarget()
@@ -666,7 +671,14 @@ class ActionExecutor(
             }
             is FeatureAction.NavConsole, is NavBack, is ScreenRefresh,
             is DialogClose -> base()
-            is NavScreen, is NavTabAction, is NavLink,
+            is NavScreen -> {
+                val params = resolveParams(
+                    action.params, fieldValues, itemValues,
+                    usedFields, usedItems
+                ) ?: return null
+                base(params = params)
+            }
+            is NavTabAction, is NavLink,
             is DialogOpen, is MenuOpen, is MonitorToggle -> base()
         }
     }
@@ -708,7 +720,12 @@ class ActionExecutor(
                 canonical.append("nav.deployment|")
                     .append(resolved.deploymentId ?: "")
             is NavBack -> canonical.append("nav.back")
-            is NavScreen -> canonical.append("nav.screen|").append(action.screenId)
+            is NavScreen -> {
+                canonical.append("nav.screen|").append(action.screenId)
+                for ((name, value) in resolved.params.toSortedMap()) {
+                    canonical.append('|').append(name).append('=').append(value)
+                }
+            }
             is NavTabAction ->
                 canonical.append("nav.tab|").append(destString(action.dest))
             is NavLink -> canonical.append("nav.link|").append(action.linkId)
@@ -920,7 +937,9 @@ class ActionExecutor(
                 Outcome.Navigate(NavTarget.DeploymentDetail(id))
             }
         }
-        is NavScreen -> Outcome.Navigate(NavTarget.Screen(action.screenId))
+        is NavScreen -> Outcome.Navigate(
+            NavTarget.Screen(action.screenId, resolved.params)
+        )
         is NavTabAction -> Outcome.Navigate(NavTarget.Tab(action.dest))
         is NavLink -> Outcome.Navigate(NavTarget.Link(action.linkId))
         is NavBack -> Outcome.Navigate(NavTarget.Back)

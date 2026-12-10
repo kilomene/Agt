@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,7 +57,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -108,7 +112,12 @@ import com.novainc.agt.features.FormNode
 import com.novainc.agt.features.Gen2Value
 import com.novainc.agt.features.GridNode
 import com.novainc.agt.features.Heading
+import com.novainc.agt.features.ActionWalk
 import com.novainc.agt.features.IconLabel
+import com.novainc.agt.features.IconTile
+import com.novainc.agt.features.ListMove
+import com.novainc.agt.features.RenderLogic
+import com.novainc.agt.features.SearchFieldNode
 import com.novainc.agt.features.ImageNode
 import com.novainc.agt.features.LabeledDivider
 import com.novainc.agt.features.LinkText
@@ -185,6 +194,10 @@ class Gen2UiState {
      * the persisted fragment of it. */
     val listDisplayIds = mutableMapOf<String, List<String>>()
 
+    /** Search text by searchField node id, shared by every list
+     * naming that id, so one box filters grouped lists. */
+    val searchTexts = mutableStateMapOf<String, String>()
+
     class ItemMenuState(
         val title: String?,
         val items: List<com.novainc.agt.features.MenuItemDef>,
@@ -204,22 +217,25 @@ class RenderEnv(
     val addons: List<AddonManifest.Installed>,
     val ui: Gen2UiState,
     val tick: Int,
+    /** Navigation parameters this screen was opened with. */
+    val params: Map<String, String> = emptyMap(),
     val item: Map<String, Any?>? = null,
     val activeForm: String? = null,
     val formAttempted: Set<String> = emptySet(),
     val runAction: (FeatureAction, ActionModifiers, Map<String, String>) -> Unit,
     val embed: @Composable (String) -> Unit
 ) {
-    val scope: EvalScope get() = EvalScope(fields, item)
+    val scope: EvalScope
+        get() = EvalScope(fields, item, params = params, data = data)
 
     fun withItem(newItem: Map<String, Any?>?): RenderEnv = RenderEnv(
         runtime, owner, spec, fields, onField, data, deployments, addons,
-        ui, tick, newItem, activeForm, formAttempted, runAction, embed
+        ui, tick, params, newItem, activeForm, formAttempted, runAction, embed
     )
 
     fun withForm(formId: String?, attempted: Set<String>): RenderEnv = RenderEnv(
         runtime, owner, spec, fields, onField, data, deployments, addons,
-        ui, tick, item, formId, attempted, runAction, embed
+        ui, tick, params, item, formId, attempted, runAction, embed
     )
 
     /** The item context as the flat string map actions consume. */
@@ -374,20 +390,72 @@ private fun MenuRow(label: String, danger: Boolean, onTap: () -> Unit) {
     }
 }
 
-/** The node dispatcher: every node type in the grammar. */
+/** The rhythm kind of a node, for [RenderLogic.gapAfterDp].
+ * Wrappers report the kind of their last visible child, so a
+ * conditional caption gaps like a caption. */
+private fun nodeKind(node: FeatureNode, env: RenderEnv): String = when (node) {
+    is FeatureNode.Section -> "section"
+    is FeatureNode.Text -> "text"
+    is FeatureNode.Divider -> "divider"
+    is FeatureNode.Status -> "status"
+    is FeatureNode.KeyValue -> "keyValue"
+    is FeatureNode.Field -> "field"
+    is FeatureNode.Button -> "button"
+    is FeatureNode.Embed -> "embed"
+    is Heading -> "heading${node.level}"
+    is Caption -> "caption"
+    is RowNode -> "row"
+    is CardNode -> "card"
+    is GridNode -> "grid"
+    is ListNode -> "list"
+    is ChartNode -> "chart"
+    is LogView -> "logView"
+    is TimelineNode -> "timeline"
+    is TableNode -> "table"
+    is FileBrowser -> "fileBrowser"
+    is SearchFieldNode -> "searchField"
+    is IconTile -> "iconTile"
+    is SpacerNode -> "spacer"
+    is StatusDot -> "statusDot"
+    is IconLabel -> "iconLabel"
+    is Conditional -> node.children.lastOrNull()
+        ?.let { nodeKind(it, env) } ?: "other"
+    is ColumnNode -> node.children.lastOrNull()
+        ?.let { nodeKind(it, env) } ?: "other"
+    else -> "other"
+}
+
+/**
+ * The node dispatcher: every node type in the grammar.
+ *
+ * Vertical rhythm lives here and nowhere else. Siblings are
+ * separated by the approved gap for their kinds, with no gap
+ * before the first sibling and none after the last, so a first
+ * section inside a card sits at the card padding and a list
+ * template card leaves its gap to the list. Blank captions and
+ * false conditionals draw nothing and take no gap.
+ */
 @Composable
 fun SpecNodes(nodes: List<FeatureNode>, env: RenderEnv) {
-    for (node in nodes) {
+    val visible = nodes.filter { node ->
+        when (node) {
+            is Caption -> env.textOf(node.text).isNotBlank()
+            is Conditional -> ExprEval.evalBool(node.whenExpr, env.scope)
+            else -> true
+        }
+    }
+    visible.forEachIndexed { index, node ->
+        if (index > 0) {
+            val gap = RenderLogic.gapAfterDp(
+                nodeKind(visible[index - 1], env), nodeKind(node, env)
+            )
+            if (gap > 0) Spacer(Modifier.height(gap.dp))
+        }
         when (node) {
             // Generation 1 nodes.
-            is FeatureNode.Section -> {
-                Spacer(Modifier.height(10.dp))
-                SectionTitle(node.title.uppercase())
-                Spacer(Modifier.height(8.dp))
-            }
+            is FeatureNode.Section -> SectionTitle(node.title.uppercase())
             is FeatureNode.Text -> {
                 Text(node.text, color = AgtColors.TextPrimary, fontSize = 14.sp)
-                Spacer(Modifier.height(10.dp))
             }
             is FeatureNode.Divider -> {
                 Box(
@@ -400,16 +468,9 @@ fun SpecNodes(nodes: List<FeatureNode>, env: RenderEnv) {
             }
             is FeatureNode.Status -> {
                 StatusRow(node.binding, env.deployments, env.addons)
-                Spacer(Modifier.height(10.dp))
             }
-            is FeatureNode.KeyValue -> {
-                Gen2KeyValueRow(node, env)
-                Spacer(Modifier.height(10.dp))
-            }
-            is FeatureNode.Field -> {
-                Gen2Field(node, env)
-                Spacer(Modifier.height(12.dp))
-            }
+            is FeatureNode.KeyValue -> Gen2KeyValueRow(node, env)
+            is FeatureNode.Field -> Gen2Field(node, env)
             is FeatureNode.Button -> {
                 ButtonRow(
                     node = node,
@@ -419,11 +480,9 @@ fun SpecNodes(nodes: List<FeatureNode>, env: RenderEnv) {
                     specIcons = env.spec?.icons ?: emptyMap(),
                     onTap = { env.runAction(node.action, node.modifiers, env.itemValues()) }
                 )
-                Spacer(Modifier.height(10.dp))
             }
             is FeatureNode.Embed -> {
                 Box(Modifier.fillMaxWidth().height(480.dp)) { env.embed(node.target) }
-                Spacer(Modifier.height(10.dp))
             }
             // Generation 2 nodes: everything else in the sealed
             // grammar is a gen2 node class.
@@ -449,15 +508,12 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
         is Heading -> {
             val size = when (node.level) { 1 -> 20.sp; 2 -> 17.sp; else -> 15.sp }
             Text(env.textOf(node.text), color = AgtColors.TextPrimary, fontSize = size, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
         }
         is Caption -> {
             Text(env.textOf(node.text), color = AgtColors.TextDim, fontSize = 12.sp)
-            Spacer(Modifier.height(8.dp))
         }
         is MonoText -> {
             Text(env.textOf(node.text), color = AgtColors.TextPrimary, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-            Spacer(Modifier.height(10.dp))
         }
         is Quote -> {
             Row {
@@ -465,7 +521,6 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                 Spacer(Modifier.width(10.dp))
                 Text(env.textOf(node.text), color = AgtColors.TextDim, fontSize = 14.sp)
             }
-            Spacer(Modifier.height(10.dp))
         }
         is LinkText -> {
             Text(
@@ -475,7 +530,6 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier.clickable { env.runAction(node.action, node.modifiers, env.itemValues()) }
             )
-            Spacer(Modifier.height(10.dp))
         }
         is CopyText -> {
             val context = LocalContext.current
@@ -496,7 +550,6 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                 Spacer(Modifier.width(8.dp))
                 Text(if (copied) "Copied" else "Copy", color = AgtColors.Gold, fontSize = 12.sp)
             }
-            Spacer(Modifier.height(10.dp))
         }
         is SimpleList -> {
             Column {
@@ -513,17 +566,18 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                     Spacer(Modifier.height(6.dp))
                 }
             }
-            Spacer(Modifier.height(6.dp))
         }
         is StatusDot -> {
+            // The approved status word: dot and word share the
+            // status color at 13sp, green running, red stopped,
+            // amber while starting, danger while crash looping.
             val value = env.textOf(node.value)
             val color = statusColorOf(value)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(9.dp).clip(CircleShape).background(color))
-                Spacer(Modifier.width(8.dp))
-                Text(node.label ?: value, color = AgtColors.TextPrimary, fontSize = 14.sp)
+                Spacer(Modifier.width(7.dp))
+                Text(node.label ?: value, color = color, fontSize = 13.sp)
             }
-            Spacer(Modifier.height(10.dp))
         }
         is LabeledDivider -> {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -533,7 +587,6 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                 Spacer(Modifier.width(10.dp))
                 Box(Modifier.weight(1f).height(1.dp).background(AgtColors.Stroke))
             }
-            Spacer(Modifier.height(10.dp))
         }
         is SpacerNode -> {
             Spacer(Modifier.height(when (node.size) { "small" -> 6.dp; "large" -> 28.dp; else -> 14.dp }))
@@ -547,7 +600,56 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                 Spacer(Modifier.width(8.dp))
                 Text(env.textOf(node.text), color = AgtColors.TextPrimary, fontSize = 14.sp)
             }
-            Spacer(Modifier.height(10.dp))
+        }
+        is IconTile -> {
+            // The approved file row: 40dp rounded tile, bold
+            // name, one dim metadata line under it. The glyph
+            // follows the item extension when the spec maps it.
+            val ext = env.item?.let { row ->
+                ExprEval.asText(row["ext"]).lowercase().trimStart('.')
+                    .ifEmpty {
+                        ExprEval.asText(row["name"])
+                            .substringAfterLast('.', "").lowercase()
+                    }
+            } ?: ""
+            val icon = node.iconByExt[ext] ?: node.icon
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AgtColors.SurfaceHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AgtIcon(
+                        icon, AgtColors.Gold, Modifier.size(21.dp),
+                        env.spec?.icons ?: emptyMap()
+                    )
+                }
+                Spacer(Modifier.width(13.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        env.textOf(node.title),
+                        color = AgtColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val subtitle = node.subtitle?.let { env.textOf(it) } ?: ""
+                    if (subtitle.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(subtitle, color = AgtColors.TextDim, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        is SearchFieldNode -> {
+            // One quiet box whose text every list naming this
+            // id filters on.
+            AgtSearchBox(
+                value = env.ui.searchTexts[node.id] ?: "",
+                onChange = { env.ui.searchTexts[node.id] = it },
+                placeholder = node.placeholder
+            )
         }
         is AvatarGroup -> {
             Row {
@@ -568,15 +670,12 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
         }
         is ImageNode -> {
             Gen2Image(node, env)
-            Spacer(Modifier.height(10.dp))
         }
         is Badge -> {
             TintedPill(env.textOf(node.text), toneColor(node.tone))
-            Spacer(Modifier.height(10.dp))
         }
         is ChipRow -> {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -596,11 +695,9 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
         }
         is Progress -> {
             Gen2Progress(node, env)
-            Spacer(Modifier.height(10.dp))
         }
         is Banner -> {
             val color = when (node.kind) {
@@ -625,7 +722,6 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
         }
         is Skeleton -> {
             Column {
@@ -640,11 +736,9 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                     Spacer(Modifier.height(8.dp))
                 }
             }
-            Spacer(Modifier.height(6.dp))
         }
         is EmptyStateNode -> {
             EmptyState(env.textOf(node.text))
-            Spacer(Modifier.height(10.dp))
         }
         is ErrorStateNode -> {
             Column {
@@ -655,22 +749,49 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                     GhostButton("Retry", onClick = { env.runAction(action, node.modifiers, env.itemValues()) })
                 }
             }
-            Spacer(Modifier.height(10.dp))
         }
         // Layout
         is RowNode -> {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                for (child in node.children) {
-                    Box(Modifier.weight(1f)) { SpecNodes(listOf(child), env) }
+            // Legacy rows split width equally. The additive
+            // alignments draw natural widths, spaceBetween
+            // pinning the ends apart as the approved service
+            // card meta row does, and weights share the
+            // leftover width where the spec asks.
+            val arrangement = when (node.align) {
+                "spaceBetween" -> Arrangement.SpaceBetween
+                "center" -> Arrangement.spacedBy(
+                    10.dp, Alignment.CenterHorizontally
+                )
+                "end" -> Arrangement.spacedBy(10.dp, Alignment.End)
+                else -> Arrangement.spacedBy(10.dp)
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = arrangement,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                node.children.forEachIndexed { index, child ->
+                    val weight = when {
+                        node.weights.isNotEmpty() ->
+                            node.weights.getOrElse(index) { 0.0 }.toFloat()
+                        node.align == "equal" -> 1f
+                        else -> 0f
+                    }
+                    if (weight > 0f) {
+                        Box(Modifier.weight(weight)) {
+                            SpecNodes(listOf(child), env)
+                        }
+                    } else {
+                        Box { SpecNodes(listOf(child), env) }
+                    }
                 }
             }
-            Spacer(Modifier.height(6.dp))
         }
         is ColumnNode -> {
             Column { SpecNodes(node.children, env) }
         }
         is GridNode -> {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 for (chunk in node.children.chunked(node.columns.coerceAtLeast(1))) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         for (child in chunk) {
@@ -680,11 +801,11 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                     }
                 }
             }
-            Spacer(Modifier.height(6.dp))
         }
         is CardNode -> {
-            AgtCard { SpecNodes(node.children, env) }
-            Spacer(Modifier.height(10.dp))
+            AgtCard(padX = node.padX, padY = node.padY) {
+                SpecNodes(node.children, env)
+            }
         }
         is Collapsible -> {
             var open by remember(node.title) { mutableStateOf(node.startsOpen) }
@@ -702,7 +823,6 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                 }
                 if (open) SpecNodes(node.children, env)
             }
-            Spacer(Modifier.height(6.dp))
         }
         is ScreenTabs -> {
             var selected by remember { mutableStateOf(0) }
@@ -738,7 +858,6 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
                     Box(Modifier.width(280.dp)) { SpecNodes(page, env) }
                 }
             }
-            Spacer(Modifier.height(6.dp))
         }
         is StickyFooter -> {
             // A footer nested below the top level renders inline
@@ -753,7 +872,6 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
             ) {
                 Column { SpecNodes(node.children, env) }
             }
-            Spacer(Modifier.height(10.dp))
         }
         is Conditional -> {
             if (ExprEval.evalBool(node.whenExpr, env.scope)) {
@@ -780,20 +898,12 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
     }
 }
 
-private fun statusColorOf(value: String): Color {
-    val v = value.lowercase()
-    return when {
-        v.contains("run") || v.contains("online") || v.contains("ok") ||
-            v.contains("connected") || v.contains("live") -> AgtColors.Emerald
-        v.contains("error") || v.contains("fail") || v.contains("stop") ||
-            v.contains("down") || v.contains("dead") -> AgtColors.Danger
-        v.contains("warn") || v.contains("pending") || v.contains("wait") -> AgtColors.Amber
-        else -> AgtColors.TextDim
-    }
-}
+private fun statusColorOf(value: String): Color =
+    toneColor(RenderLogic.statusToneOf(value))
 
 private fun toneColor(tone: String): Color = when (tone) {
     "gold" -> AgtColors.Gold
+    "goldSoft" -> AgtColors.GoldSoft
     "emerald" -> AgtColors.Emerald
     "amber" -> AgtColors.Amber
     "danger" -> AgtColors.Danger
@@ -979,8 +1089,10 @@ private fun AgtTextInput(
     numeric: Boolean = false
 ) {
     Column {
-        Text(label, color = AgtColors.TextDim, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.size(6.dp))
+        if (label.isNotEmpty()) {
+            Text(label, color = AgtColors.TextDim, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.size(6.dp))
+        }
         BasicTextField(
             value = value,
             onValueChange = onChange,
@@ -1240,6 +1352,11 @@ private fun Gen2Field(node: FeatureNode.Field, env: RenderEnv) {
                     }
                 }
             }
+            "search" -> AgtSearchBox(
+                value, set,
+                placeholder = node.initial?.takeIf { it.isNotEmpty() }
+                    ?: node.label.ifEmpty { "Search" }
+            )
             "autocomplete" -> {
                 AgtField(value, set, node.label, placeholder = node.initial ?: "")
                 val source = extras?.source
@@ -1384,7 +1501,6 @@ private fun Gen2Flow(node: FlowNode, env: RenderEnv) {
             }
         }
     }
-    Spacer(Modifier.height(10.dp))
 }
 
 
@@ -1403,7 +1519,12 @@ fun rememberQueryRows(query: Query, env: RenderEnv): QueryResult? {
             try {
                 QueryEngine.apply(env.data.rows(query), query, scope, env.data)
             } catch (e: Exception) {
-                QueryResult(emptyList())
+                // A failed query is its own state. It never
+                // masquerades as an empty result.
+                QueryResult(
+                    emptyList(),
+                    error = "This data could not be loaded."
+                )
             }
         }
         result = r
@@ -1418,7 +1539,9 @@ private fun rowDouble(row: Map<String, Any?>, field: String): Double? =
     ExprEval.asDouble(ExprEval.rowValue(row, field))
 
 private fun fmtTime(v: Any?): String = when (v) {
-    is Number -> SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date(v.toLong()))
+    // The approved timeline date carries its meridiem, so
+    // morning and evening entries never read alike.
+    is Number -> SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date(v.toLong()))
     is String -> v
     else -> ""
 }
@@ -1427,34 +1550,51 @@ private fun fmtTime(v: Any?): String = when (v) {
 private fun Gen2List(node: ListNode, env: RenderEnv) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val result = rememberQueryRows(node.query, env)
-    var search by remember(node.listKey) { mutableStateOf("") }
+    var ownSearch by remember(node.listKey) { mutableStateOf("") }
+    // A list naming a searchField filters on that one shared
+    // box and draws no box of its own. A searchable list draws
+    // the approved quiet box above its rows.
+    val search = node.searchFieldId
+        ?.let { env.ui.searchTexts[it] ?: "" } ?: ownSearch
     var storedOrder by remember(node.listKey) {
         mutableStateOf(env.runtime.orderStore.order(node.listKey))
     }
     LaunchedEffect(env.ui.refreshTick) {
         storedOrder = withContext(Dispatchers.IO) { env.runtime.orderStore.order(node.listKey) }
     }
+    // A stored order only speaks when this list offers
+    // reordering, by drag or by move actions in its template.
+    // Otherwise the spec sort stands, whatever an older spec
+    // left stored under this list key.
+    val reorderEnabled = node.dragReorder ||
+        ActionWalk.actionsIn(node.itemTemplate)
+            .any { it.first is ListMove }
     Column {
-        if (node.searchable) {
-            AgtTextInput(search, { search = it }, "Search")
-            Spacer(Modifier.height(10.dp))
+        if (node.searchable && node.searchFieldId == null) {
+            AgtSearchBox(ownSearch, { ownSearch = it })
+            Spacer(Modifier.height(12.dp))
         }
         val res = result
         if (res == null) {
-            Text("Loading", color = AgtColors.TextDim, fontSize = 13.sp)
-            Spacer(Modifier.height(10.dp))
+            LoadingState()
+            return@Column
+        }
+        val listError = res.error
+        if (listError != null) {
+            ErrorState(listError)
             return@Column
         }
         fun display(rows: List<Map<String, Any?>>): List<Map<String, Any?>> {
             val searched = if (search.isBlank()) rows else rows.filter { row ->
-                row.values.any { ExprEval.asText(it).contains(search, ignoreCase = true) }
+                RenderLogic.searchMatches(row, search)
             }
+            if (!reorderEnabled) return searched
             val ids = searched.map { ExprEval.asText(it["id"]) }
             val ordered = OrderLogic.applied(storedOrder, ids)
             val byId = searched.associateBy { ExprEval.asText(it["id"]) }
             return ordered.mapNotNull { byId[it] }
         }
-        LaunchedEffect(res) {
+        LaunchedEffect(res, search) {
             env.ui.listDisplayIds[node.listKey] =
                 display(res.rows).map { ExprEval.asText(it["id"]) }
         }
@@ -1471,35 +1611,44 @@ private fun Gen2List(node: ListNode, env: RenderEnv) {
                 }
             }
         }
+        fun emptyWording(): String =
+            if (search.isNotBlank()) {
+                "Nothing matches your search."
+            } else {
+                node.emptyText ?: "Nothing here yet."
+            }
         val groups = res.groups
         if (groups != null) {
-            if (groups.all { it.second.isEmpty() }) {
-                EmptyState(node.emptyText ?: "Nothing here yet.")
+            val visibleGroups = groups
+                .map { (key, rows) -> key to display(rows) }
+                .filter { it.second.isNotEmpty() }
+            if (visibleGroups.isEmpty()) {
+                EmptyState(emptyWording())
             }
-            for ((key, rows) in groups) {
+            visibleGroups.forEachIndexed { groupIndex, (key, groupRows) ->
+                if (groupIndex > 0) Spacer(Modifier.height(12.dp))
                 SectionTitle(key.uppercase())
                 Spacer(Modifier.height(8.dp))
-                val groupRows = display(rows)
                 groupRows.forEachIndexed { index, row ->
+                    if (index > 0) Spacer(Modifier.height(10.dp))
                     Gen2ListRow(node, env, row, index, groupRows.size) { from, to ->
                         applyDrag(groupRows, from, to)
                     }
                 }
-                Spacer(Modifier.height(8.dp))
             }
         } else {
             val rows = display(res.rows)
             if (rows.isEmpty()) {
-                EmptyState(node.emptyText ?: "Nothing here yet.")
+                EmptyState(emptyWording())
             }
             rows.forEachIndexed { index, row ->
+                if (index > 0) Spacer(Modifier.height(10.dp))
                 Gen2ListRow(node, env, row, index, rows.size) { from, to ->
                     applyDrag(rows, from, to)
                 }
             }
         }
     }
-    Spacer(Modifier.height(10.dp))
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -1593,7 +1742,6 @@ private fun Gen2ListRow(
                         )
                     } else Modifier
                 )
-                .padding(vertical = 2.dp)
         ) {
             Column { SpecNodes(node.itemTemplate, itemEnv) }
         }
@@ -1603,6 +1751,15 @@ private fun Gen2ListRow(
 @Composable
 private fun Gen2Table(node: TableNode, env: RenderEnv) {
     val result = rememberQueryRows(node.query, env)
+    if (result == null) {
+        LoadingState()
+        return
+    }
+    val queryError = result.error
+    if (queryError != null) {
+        ErrorState(queryError)
+        return
+    }
     Column {
         Row(Modifier.fillMaxWidth()) {
             for (col in node.columns) {
@@ -1614,8 +1771,8 @@ private fun Gen2Table(node: TableNode, env: RenderEnv) {
             }
         }
         Spacer(Modifier.height(8.dp))
-        val rows = result?.rows ?: emptyList()
-        if (result != null && rows.isEmpty()) {
+        val rows = result.rows
+        if (rows.isEmpty()) {
             EmptyState("Nothing here yet.")
         }
         for (row in rows) {
@@ -1631,7 +1788,6 @@ private fun Gen2Table(node: TableNode, env: RenderEnv) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(AgtColors.Stroke))
         }
     }
-    Spacer(Modifier.height(10.dp))
 }
 
 @Composable
@@ -1639,17 +1795,42 @@ private fun Gen2Chart(node: ChartNode, env: RenderEnv) {
     val result = rememberQueryRows(node.query, env)
     val rows = result?.rows ?: emptyList()
     val scalar = result?.scalar
-    val pairs = rows.map { row ->
+    val rawPairs = rows.map { row ->
         (node.labelField?.let { rowText(row, it) } ?: "") to (rowDouble(row, node.valueField) ?: 0.0)
     }
-    val palette = listOf(AgtColors.Gold, AgtColors.Emerald, AgtColors.Amber, AgtColors.GoldSoft, AgtColors.TextDim, AgtColors.Danger)
+    // Bar and pie groups draw largest first with label based
+    // colors, done gold and failed emerald, whatever order the
+    // rows arrived in. A spec may keep query order instead.
+    val pairs = if (
+        (node.kind == "bar" || node.kind == "pie") && node.order == "valueDesc"
+    ) {
+        RenderLogic.chartOrder(rawPairs)
+    } else {
+        rawPairs
+    }
+    val tones = RenderLogic.chartTones(pairs).map { toneColor(it) }
+    if (result == null) {
+        LoadingState()
+        return
+    }
+    val queryError = result.error
+    if (queryError != null) {
+        ErrorState(queryError)
+        return
+    }
     Column {
         when (node.kind) {
             "bar" -> {
                 val max = pairs.maxOfOrNull { it.second } ?: 0.0
-                for ((label, v) in pairs) {
+                pairs.forEachIndexed { index, (label, v) ->
+                    if (index > 0) Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, color = AgtColors.TextDim, fontSize = 12.sp, modifier = Modifier.width(90.dp))
+                        Text(
+                            label, color = AgtColors.TextDim, fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.width(90.dp)
+                        )
                         Box(
                             Modifier.weight(1f).height(12.dp).clip(RoundedCornerShape(6.dp)).background(AgtColors.SurfaceHigh)
                         ) {
@@ -1659,7 +1840,6 @@ private fun Gen2Chart(node: ChartNode, env: RenderEnv) {
                         Spacer(Modifier.width(8.dp))
                         Text(formatNumber(v), color = AgtColors.TextPrimary, fontSize = 12.sp)
                     }
-                    Spacer(Modifier.height(6.dp))
                 }
             }
             "line", "sparkline" -> {
@@ -1691,7 +1871,7 @@ private fun Gen2Chart(node: ChartNode, env: RenderEnv) {
                             var start = -90f
                             pairs.forEachIndexed { i, (_, v) ->
                                 val sweep = (v / total).toFloat() * 360f
-                                drawArc(palette[i % palette.size], start, sweep, true)
+                                drawArc(tones[i % tones.size], start, sweep, true)
                                 start += sweep
                             }
                         }
@@ -1700,7 +1880,7 @@ private fun Gen2Chart(node: ChartNode, env: RenderEnv) {
                     Column {
                         pairs.forEachIndexed { i, (label, v) ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(9.dp).clip(CircleShape).background(palette[i % palette.size]))
+                                Box(Modifier.size(9.dp).clip(CircleShape).background(tones[i % tones.size]))
                                 Spacer(Modifier.width(6.dp))
                                 Text("$label ${formatNumber(v)}", color = AgtColors.TextPrimary, fontSize = 12.sp)
                             }
@@ -1745,11 +1925,10 @@ private fun Gen2Chart(node: ChartNode, env: RenderEnv) {
             }
             else -> Text("Unknown chart", color = AgtColors.TextDim, fontSize = 13.sp)
         }
-        if (result != null && pairs.isEmpty() && node.kind != "gauge") {
+        if (pairs.isEmpty() && node.kind != "gauge") {
             EmptyState("No data yet.")
         }
     }
-    Spacer(Modifier.height(10.dp))
 }
 
 @Composable
@@ -1757,7 +1936,21 @@ private fun Gen2LogView(node: LogView, env: RenderEnv) {
     val result = rememberQueryRows(node.query, env)
     val lines = result?.rows?.map { rowText(it, "text") } ?: emptyList()
     val scroll = rememberScrollState()
-    LaunchedEffect(lines.size, env.tick) { scroll.scrollTo(scroll.maxValue) }
+    // The view tails only while the reader sits at the bottom.
+    // Scrolling up to read older lines holds position across
+    // refresh ticks; returning to the bottom resumes the tail.
+    var stickToBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(scroll) {
+        snapshotFlow {
+            scroll.isScrollInProgress to
+                (scroll.value >= scroll.maxValue - 48)
+        }.collect { (inProgress, atBottom) ->
+            if (inProgress) stickToBottom = atBottom
+        }
+    }
+    LaunchedEffect(lines.size, lines.lastOrNull()) {
+        if (stickToBottom) scroll.scrollTo(scroll.maxValue)
+    }
     Box(
         Modifier
             .fillMaxWidth()
@@ -1768,40 +1961,75 @@ private fun Gen2LogView(node: LogView, env: RenderEnv) {
             .verticalScroll(scroll)
             .padding(12.dp)
     ) {
+        val wording = when {
+            result == null -> "Loading log lines"
+            result.error != null -> result.error
+            lines.isEmpty() -> "No log lines yet."
+            else -> null
+        }
         Text(
-            if (lines.isEmpty()) "No log lines yet." else lines.joinToString("\n"),
-            color = AgtColors.TextPrimary, fontSize = 12.sp, fontFamily = FontFamily.Monospace
+            wording ?: lines.joinToString("\n"),
+            color = if (result?.error != null) {
+                AgtColors.Danger
+            } else if (wording != null) {
+                AgtColors.TextDim
+            } else {
+                AgtColors.TextPrimary
+            },
+            fontSize = 12.sp, fontFamily = FontFamily.Monospace
         )
     }
-    Spacer(Modifier.height(10.dp))
 }
 
 @Composable
 private fun Gen2Timeline(node: TimelineNode, env: RenderEnv) {
     val result = rememberQueryRows(node.query, env)
-    val rows = result?.rows ?: emptyList()
+    if (result == null) {
+        LoadingState()
+        return
+    }
+    val queryError = result.error
+    if (queryError != null) {
+        ErrorState(queryError)
+        return
+    }
+    val rows = result.rows
     Column {
-        if (result != null && rows.isEmpty()) EmptyState("Nothing here yet.")
+        if (rows.isEmpty()) EmptyState("Nothing here yet.")
         rows.forEachIndexed { i, row ->
-            Row {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // The rail stretches with the row, so a wrapped
+            // title never breaks the line.
+            Row(Modifier.height(IntrinsicSize.Min)) {
+                Column(
+                    Modifier.fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Spacer(Modifier.height(4.dp))
                     Box(Modifier.size(9.dp).clip(CircleShape).background(AgtColors.Gold))
-                    if (i < rows.size - 1) Box(Modifier.width(1.dp).height(30.dp).background(AgtColors.Stroke))
+                    if (i < rows.size - 1) {
+                        Box(
+                            Modifier
+                                .width(1.dp)
+                                .weight(1f)
+                                .background(AgtColors.Stroke)
+                        )
+                    }
                 }
                 Spacer(Modifier.width(10.dp))
-                Column {
+                Column(Modifier.padding(bottom = 14.dp)) {
                     Text(
                         rowText(row, "title").ifEmpty { rowText(row, "text") }.ifEmpty { rowText(row, "name") },
                         color = AgtColors.TextPrimary, fontSize = 14.sp
                     )
                     val at = fmtTime(row["at"] ?: row["time"] ?: row["createdAt"])
-                    if (at.isNotEmpty()) Text(at, color = AgtColors.TextDim, fontSize = 12.sp)
-                    Spacer(Modifier.height(8.dp))
+                    if (at.isNotEmpty()) {
+                        Spacer(Modifier.height(1.dp))
+                        Text(at, color = AgtColors.TextDim, fontSize = 12.sp)
+                    }
                 }
             }
         }
     }
-    Spacer(Modifier.height(6.dp))
 }
 
 @Composable
@@ -1864,16 +2092,24 @@ private fun Gen2Calendar(node: CalendarNode, env: RenderEnv) {
             }
         }
     }
-    Spacer(Modifier.height(10.dp))
 }
 
 @Composable
 private fun Gen2FileBrowser(node: FileBrowser, env: RenderEnv) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val result = rememberQueryRows(node.query, env)
-    val rows = result?.rows ?: emptyList()
+    if (result == null) {
+        LoadingState()
+        return
+    }
+    val queryError = result.error
+    if (queryError != null) {
+        ErrorState(queryError)
+        return
+    }
+    val rows = result.rows
     Column {
-        if (result != null && rows.isEmpty()) EmptyState("No files here.")
+        if (rows.isEmpty()) EmptyState("No files here.")
         for (row in rows) {
             val name = rowText(row, "name").ifEmpty { rowText(row, "path").substringAfterLast("/") }
             val path = rowText(row, "path")
@@ -1898,7 +2134,7 @@ private fun Gen2FileBrowser(node: FileBrowser, env: RenderEnv) {
                     .padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                LineIcon(if (isDir) IconKind.Layers else IconKind.Grid, if (isDir) AgtColors.Gold else AgtColors.TextDim, Modifier.size(18.dp))
+                LineIcon(if (isDir) IconKind.Folder else IconKind.File, if (isDir) AgtColors.Gold else AgtColors.TextDim, Modifier.size(18.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(name, color = AgtColors.TextPrimary, fontSize = 14.sp)
@@ -1912,7 +2148,6 @@ private fun Gen2FileBrowser(node: FileBrowser, env: RenderEnv) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(AgtColors.Stroke))
         }
     }
-    Spacer(Modifier.height(10.dp))
 }
 
 private fun formatBytes(b: Long): String = when {
@@ -1944,7 +2179,6 @@ private fun Gen2ExportButton(node: ExportButton, env: RenderEnv) {
             context.startActivity(Intent.createChooser(intent, node.label).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: Exception) { }
     })
-    Spacer(Modifier.height(10.dp))
 }
 
 private fun csvCell(s: String): String =
@@ -1964,7 +2198,6 @@ private fun Gen2SensitiveValue(node: SensitiveValue, env: RenderEnv) {
         Spacer(Modifier.height(10.dp))
         GhostButton(if (revealed) "Hide" else "Show", onClick = { revealed = !revealed })
     }
-    Spacer(Modifier.height(10.dp))
 }
 
 @Composable
@@ -1991,7 +2224,6 @@ private fun Gen2QrCode(node: QrCode, env: RenderEnv) {
             Text("QR unavailable", color = AgtColors.TextDim, fontSize = 12.sp)
         }
     }
-    Spacer(Modifier.height(10.dp))
 }
 
 @Composable
@@ -2049,7 +2281,6 @@ private fun Gen2MediaPlayer(node: MediaPlayerNode, env: RenderEnv) {
             }
         }
     }
-    Spacer(Modifier.height(10.dp))
 }
 
 @Composable
@@ -2079,5 +2310,4 @@ private fun Gen2Screenshot(node: ScreenshotView, env: RenderEnv) {
             Text("No screenshot yet", color = AgtColors.TextDim, fontSize = 12.sp)
         }
     }
-    Spacer(Modifier.height(10.dp))
 }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,15 +39,50 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-fun AgtCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun AgtCard(
+    modifier: Modifier = Modifier,
+    padX: Int = 16,
+    padY: Int = 16,
+    content: @Composable () -> Unit
+) {
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(AgtColors.Surface)
             .border(1.dp, AgtColors.Stroke, RoundedCornerShape(18.dp))
-            .padding(16.dp)
+            .padding(horizontal = padX.dp, vertical = padY.dp)
     ) { content() }
+}
+
+/** The approved search box: one quiet raised box with dim
+ * placeholder text inside it and no label above. */
+@Composable
+fun AgtSearchBox(
+    value: String,
+    onChange: (String) -> Unit,
+    placeholder: String = "Search",
+    modifier: Modifier = Modifier
+) {
+    BasicTextField(
+        value = value,
+        onValueChange = onChange,
+        singleLine = true,
+        textStyle = TextStyle(color = AgtColors.TextPrimary, fontSize = 14.sp),
+        cursorBrush = SolidColor(AgtColors.Gold),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(AgtColors.SurfaceHigh)
+            .border(1.dp, AgtColors.Stroke, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        decorationBox = { inner ->
+            if (value.isEmpty()) {
+                Text(placeholder, color = AgtColors.TextDim, fontSize = 14.sp)
+            }
+            inner()
+        }
+    )
 }
 
 @Composable
@@ -206,6 +242,49 @@ fun GoldIconButton(
         LineIcon(icon, Color.Black, Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Text(text, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+    }
+}
+
+/** First load, drawn deliberately: quiet bars in the empty
+ * state card shape, never the empty wording and never a bare
+ * word on the background. */
+@Composable
+fun LoadingState() {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(AgtColors.Surface)
+            .border(1.dp, AgtColors.Stroke, RoundedCornerShape(16.dp))
+            .padding(20.dp)
+    ) {
+        repeat(3) { i ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(if (i == 1) 0.7f else 1f)
+                    .height(12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(AgtColors.SurfaceHigh)
+            )
+            if (i < 2) Spacer(Modifier.size(10.dp))
+        }
+    }
+}
+
+/** A failed load, drawn as failure. It never wears the empty
+ * state wording, so no data and broken data stay distinct. */
+@Composable
+fun ErrorState(text: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(AgtColors.Surface)
+            .border(1.dp, AgtColors.Danger.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .padding(20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = AgtColors.Danger, fontSize = 13.sp)
     }
 }
 

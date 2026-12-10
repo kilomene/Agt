@@ -138,16 +138,19 @@ class ClosedGrammarTest {
         // a shell drawer, tab badges, a floating action button
         // and spec icons. It adds no node types, no action types,
         // no field kinds and no data sources: the generation 2
-        // sets below are pinned exactly as the gen2 contract
-        // froze them, so a future edit cannot quietly widen the
-        // grammar under cover of a gen3 change.
+        // sets below are pinned exactly, so a future edit cannot
+        // quietly widen the grammar under cover of a gen3 change.
+        // The one deliberate widening since is the Extension
+        // design fidelity advancement, owner ordered: iconTile
+        // and searchField join the node set, and nothing else.
         assertEquals(4, FeatureGrammar.SPEC_FORMAT_GEN3)
         assertEquals(
             setOf(
                 "heading", "caption", "linkText", "monoText", "quote",
                 "bulletList", "numberList", "checkList",
                 "statusDot", "labeledDivider", "spacer",
-                "iconLabel", "avatarGroup", "copyText",
+                "iconLabel", "iconTile", "searchField",
+                "avatarGroup", "copyText",
                 "image", "badge", "chipRow",
                 "progressBar", "progressRing", "meter",
                 "banner", "skeleton", "emptyState", "errorState",
