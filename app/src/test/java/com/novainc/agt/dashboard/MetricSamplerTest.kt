@@ -127,4 +127,89 @@ class MetricSamplerTest {
         // kept only the newest three honest ones.
         assertEquals(listOf(60.0, 70.0, 80.0), snap.memorySeries)
     }
+
+    @Test
+    fun cpuOnlySamplesProduceARateWithoutNetwork() {
+        val sampler = MetricSampler()
+        sampler.addCpu(atMs = 10_000L, cpuBusy = 500L, cpuTotal = 1000L)
+        val snap = sampler.addCpu(
+            atMs = 12_000L, cpuBusy = 600L, cpuTotal = 1200L
+        )
+        assertEquals(50.0, snap.cpuPercent!!, 0.001)
+        assertEquals(listOf(50.0), snap.cpuSeries)
+        assertNull(snap.downBps)
+        assertTrue(snap.downSeries.isEmpty())
+    }
+
+    @Test
+    fun networkOnlySamplesProduceRatesWithoutCpu() {
+        val sampler = MetricSampler()
+        sampler.addNetwork(atMs = 10_000L, rxBytes = 10_000L, txBytes = 5_000L)
+        val snap = sampler.addNetwork(
+            atMs = 12_000L, rxBytes = 24_000L, txBytes = 9_000L
+        )
+        assertEquals(7_000L, snap.downBps)
+        assertEquals(2_000L, snap.upBps)
+        assertEquals(listOf(7_000.0), snap.downSeries)
+        assertNull(snap.cpuPercent)
+        assertTrue(snap.cpuSeries.isEmpty())
+    }
+
+    @Test
+    fun separateBaselinesDoNotStarveEachOther() {
+        val sampler = MetricSampler()
+        // CPU primes first, network arrives a cycle later,
+        // the shape a refused aggregate CPU read produced
+        // in reverse on the phone.
+        sampler.addCpu(atMs = 10_000L, cpuBusy = 500L, cpuTotal = 1000L)
+        sampler.addNetwork(atMs = 20_000L, rxBytes = 10_000L, txBytes = 5_000L)
+        val cpuSnap = sampler.addCpu(
+            atMs = 22_000L, cpuBusy = 700L, cpuTotal = 1400L
+        )
+        assertEquals(50.0, cpuSnap.cpuPercent!!, 0.001)
+        val netSnap = sampler.addNetwork(
+            atMs = 22_000L, rxBytes = 14_000L, txBytes = 7_000L
+        )
+        assertEquals(2_000L, netSnap.downBps)
+        assertEquals(1_000L, netSnap.upBps)
+        assertEquals(1, netSnap.cpuSeries.size)
+        assertEquals(1, netSnap.downSeries.size)
+    }
+
+    @Test
+    fun processShareMathReadsAsPercentOfAllCores() {
+        // The fallback source: process CPU milliseconds
+        // against elapsed time across every core.
+        val sampler = MetricSampler()
+        sampler.addCpu(atMs = 10_000L, cpuBusy = 8_000L, cpuTotal = 80_000L)
+        val snap = sampler.addCpu(
+            atMs = 12_000L, cpuBusy = 8_800L, cpuTotal = 96_000L
+        )
+        assertEquals(5.0, snap.cpuPercent!!, 0.001)
+    }
+
+    @Test
+    fun interfaceCountersParseAndSkipLoopback() {
+        val text = """
+            Inter-|   Receive                                                |  Transmit
+             face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+                lo: 1000 10 0 0 0 0 0 0 1000 10 0 0 0 0 0 0
+             wlan0: 24000 20 0 0 0 0 0 0 9000 20 0 0 0 0 0 0
+              rmnet0: 6000 5 0 0 0 0 0 0 1000 5 0 0 0 0 0 0
+        """.trimIndent()
+        val parsed = AndroidDeviceMetrics.parseNetDev(text)
+        assertEquals(30_000L, parsed!!.first)
+        assertEquals(10_000L, parsed.second)
+        assertNull(AndroidDeviceMetrics.parseNetDev("nothing here"))
+    }
+
+    @Test
+    fun aggregateCpuLineParses() {
+        val parsed = AndroidDeviceMetrics.parseProcStat(
+            "cpu  100 0 100 700 100 0 0 0 0 0"
+        )
+        assertEquals(200L, parsed!!.first)
+        assertEquals(1000L, parsed.second)
+        assertNull(AndroidDeviceMetrics.parseProcStat("cpu 1 2"))
+    }
 }

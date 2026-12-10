@@ -123,4 +123,32 @@ class DashboardJsonTest {
         assertTrue(json.contains("\"transcript\":\"tail\""))
         assertTrue(json.contains("\"next\":7"))
     }
+
+    @Test
+    fun samplerSeriesReachTheOverviewPayload() {
+        // Two decoupled samples, the shape the phone now
+        // feeds when one counter source is refused, must
+        // land in the payload the page paints.
+        val sampler = MetricSampler()
+        sampler.addCpu(atMs = 10_000L, cpuBusy = 500L, cpuTotal = 1000L)
+        sampler.addNetwork(atMs = 10_000L, rxBytes = 10_000L, txBytes = 5_000L)
+        sampler.addCpu(atMs = 12_000L, cpuBusy = 600L, cpuTotal = 1200L)
+        val snap = sampler.addNetwork(
+            atMs = 12_000L, rxBytes = 24_000L, txBytes = 9_000L
+        )
+        val fed = metrics.copy(
+            cpuLoadPercent = snap.cpuPercent,
+            networkDownBps = snap.downBps,
+            networkUpBps = snap.upBps,
+            cpuSeries = snap.cpuSeries,
+            networkDownSeries = snap.downSeries,
+            networkUpSeries = snap.upSeries
+        )
+        val json = DashboardJson.overview(status, fed, emptyList())
+        assertTrue(json.contains("\"cpuPercent\":50.0"))
+        assertTrue(json.contains("\"cpuSeries\":[50.0]"))
+        assertTrue(json.contains("\"downBps\":7000"))
+        assertTrue(json.contains("\"downSeries\":[7000.0]"))
+        assertTrue(json.contains("\"upSeries\":[2000.0]"))
+    }
 }

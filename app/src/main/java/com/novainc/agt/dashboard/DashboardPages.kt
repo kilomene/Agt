@@ -422,7 +422,7 @@ function setBar(key,pct){var el=document.getElementById('mb-'+key);if(el&&pct!==
 function ensureSvg(id,key){var svg=document.getElementById(id);if(svg){return svg;}var card=qs('[data-metric="'+key+'"]');if(!card){return null;}svg=document.createElement('svg');svg.setAttribute('class','spark');svg.setAttribute('id',id);svg.setAttribute('viewBox','0 0 100 56');svg.setAttribute('preserveAspectRatio','none');var cap=document.getElementById('mc-'+key);if(cap){card.insertBefore(svg,cap);}else{card.appendChild(svg);}return svg;}
 function setCap(key,text){var el=document.getElementById('mc-'+key);if(el){el.textContent=text;}}
 function paintOverview(d){var hero=document.getElementById('ov-hero-sub');if(!hero){return;}hero.textContent=d.running+' of '+d.total+' services running'+(d.uptimeMs!==null?' · up '+uptime(d.uptimeMs):'');var line=document.getElementById('ov-line');if(line){var parts=[];parts.push(d.model||d.deviceId);if(d.android){parts.push('Android '+d.android);}if(d.uptimeMs!==null){parts.push('up '+uptime(d.uptimeMs));}line.textContent=parts.join(' · ');}
-if(d.cpuPercent!==null||(d.cpuSeries&&d.cpuSeries.length>1)){if(d.cpuPercent!==null){setVal('cpu',fmt1(d.cpuPercent),'%');}var svg=ensureSvg('ms-cpu','cpu');if(svg){var pts=sparkPoints(d.cpuSeries);svg.innerHTML=pts?sparkGrid()+'<polygon points="'+sparkArea(pts)+'" fill="var(--gold)" fill-opacity="0.16"/><polyline points="'+pts+'" fill="none" stroke="var(--gold)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>':sparkGrid();}if(d.cpuCores!==null){setCap('cpu','AGT servers, '+d.cpuCores+' cores');}}
+if(d.cpuPercent!==null||(d.cpuSeries&&d.cpuSeries.length>1)){if(d.cpuPercent!==null){setVal('cpu',fmt1(d.cpuPercent),'%');}var svg=ensureSvg('ms-cpu','cpu');if(svg){var pts=sparkPoints(d.cpuSeries);svg.innerHTML=pts?sparkGrid()+'<polygon points="'+sparkArea(pts)+'" fill="var(--gold)" fill-opacity="0.16"/><polyline points="'+pts+'" fill="none" stroke="var(--gold)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>':sparkGrid();}if(d.cpuCores!==null){setCap('cpu','AGT app, '+d.cpuCores+' cores');}}
 var temp=d.cpuTempC!==null?d.cpuTempC:d.batteryTempC;if(temp!==null){setVal('temperature',fmt1(temp),'°C');setBar('temperature',temp);if(d.cpuTempC!==null&&d.batteryTempC!==null){setCap('temperature','CPU, battery '+fmt1(d.batteryTempC)+' °C');}}
 if(d.downBps!==null||(d.downSeries&&d.downSeries.length>1)){if(d.downBps!==null){var p=rateParts(d.downBps);setVal('network',p[0],p[1]);}var nsvg=ensureSvg('ms-network','network');if(nsvg){var s=sparkGrid();var dp=sparkPoints(d.downSeries);var up=sparkPoints(d.upSeries);if(dp){s+='<polygon points="'+sparkArea(dp)+'" fill="var(--emerald)" fill-opacity="0.14"/><polyline points="'+dp+'" fill="none" stroke="var(--emerald)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>';}if(up){s+='<polyline points="'+up+'" fill="none" stroke="var(--gold)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>';}nsvg.innerHTML=s;}if(d.upBps!==null){setCap('network','Upload '+rate(d.upBps)+' · whole phone');}}
 if(d.batteryPercent!==null){setVal('battery',String(d.batteryPercent),'%');setBar('battery',d.batteryPercent);if(d.batteryCharging!==null){setCap('battery',d.batteryCharging?'Charging':'On battery');}}
@@ -698,8 +698,8 @@ $appScript
 
         if (on("cpu")) {
             val cap = metrics.cpuCores?.let {
-                captionLive("AGT servers, $it cores", "cpu")
-            } ?: captionLive("AGT servers", "cpu")
+                captionLive("AGT app, $it cores", "cpu")
+            } ?: captionLive("AGT app", "cpu")
             cards.append(
                 metricCard(
                     ICON_CPU, "CPU load",

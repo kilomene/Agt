@@ -38,7 +38,8 @@ class MetricSampler(private val capacity: Int = DEFAULT_CAPACITY) {
         val memorySeries: List<Double> = emptyList()
     )
 
-    private var lastAtMs: Long? = null
+    private var lastCpuAtMs: Long? = null
+    private var lastNetAtMs: Long? = null
     private var lastCpuBusy: Long = 0L
     private var lastCpuTotal: Long = 0L
     private var lastRxBytes: Long = 0L
@@ -78,17 +79,47 @@ class MetricSampler(private val capacity: Int = DEFAULT_CAPACITY) {
         rxBytes: Long,
         txBytes: Long
     ): Snapshot {
-        val prevAt = lastAtMs
+        addCpu(atMs, cpuBusy, cpuTotal)
+        return addNetwork(atMs, rxBytes, txBytes)
+    }
+
+    /** Feed one CPU counter reading on its own baseline.
+     * CPU and network keep separate baselines and separate
+     * doors, so one unreadable source on the phone can
+     * never starve the other series. That coupling was
+     * the live fault: the reader returned nothing when
+     * the aggregate CPU counters were refused, and the
+     * network counters were never even read. */
+    @Synchronized
+    fun addCpu(atMs: Long, cpuBusy: Long, cpuTotal: Long): Snapshot {
+        val prevAt = lastCpuAtMs
         if (prevAt != null) {
             val dtMs = atMs - prevAt
             if (dtMs > 0) {
                 val busyDelta = cpuBusy - lastCpuBusy
                 val totalDelta = cpuTotal - lastCpuTotal
                 if (busyDelta >= 0 && totalDelta > 0) {
-                    val percent = 100.0 * busyDelta / totalDelta
+                    val percent = (100.0 * busyDelta / totalDelta)
+                        .coerceIn(0.0, 100.0)
                     cpuPercent = percent
                     append(cpuPoints, percent)
                 }
+            }
+        }
+        lastCpuAtMs = atMs
+        lastCpuBusy = cpuBusy
+        lastCpuTotal = cpuTotal
+        return snapshotLocked()
+    }
+
+    /** Feed one network counter reading on its own
+     * baseline, independent of the CPU door above. */
+    @Synchronized
+    fun addNetwork(atMs: Long, rxBytes: Long, txBytes: Long): Snapshot {
+        val prevAt = lastNetAtMs
+        if (prevAt != null) {
+            val dtMs = atMs - prevAt
+            if (dtMs > 0) {
                 val rxDelta = rxBytes - lastRxBytes
                 if (rxDelta >= 0) {
                     val rate = rxDelta * 1000 / dtMs
@@ -103,9 +134,7 @@ class MetricSampler(private val capacity: Int = DEFAULT_CAPACITY) {
                 }
             }
         }
-        lastAtMs = atMs
-        lastCpuBusy = cpuBusy
-        lastCpuTotal = cpuTotal
+        lastNetAtMs = atMs
         lastRxBytes = rxBytes
         lastTxBytes = txBytes
         return snapshotLocked()
