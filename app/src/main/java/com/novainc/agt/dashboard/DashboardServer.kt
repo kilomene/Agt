@@ -244,6 +244,9 @@ class DashboardServer(
         val status: Int,
         val body: String,
         val headers: Map<String, String> = emptyMap(),
+        /** The body's content type: pages are HTML, the web
+         * app's live endpoints answer JSON. */
+        val contentType: String = "text/html; charset=utf-8",
         /** Set-Cookie values, each emitted as its own header
          * line: a response can set several cookies at once
          * (sign in sets the session and CSRF cookies and
@@ -257,12 +260,13 @@ class DashboardServer(
         try {
             client.soTimeout = SOCKET_TIMEOUT_MS
             val request = readRequest(client.getInputStream()) ?: return
-            val response = try {
+            val routed = try {
                 route(request, client.inetAddress?.hostAddress ?: "unknown")
             } catch (e: Exception) {
                 log("dashboard request failed: ${e.message}")
                 Response(500, DashboardPages.error(store.theme(), pageLayout()))
             }
+            val response = fragmentIfAsked(request, routed)
             writeResponse(client, response)
         } catch (e: Exception) {
             // A dead or malformed connection ends quietly:
@@ -373,7 +377,7 @@ class DashboardServer(
         val head = StringBuilder()
         head.append("HTTP/1.1 ").append(response.status).append(' ')
             .append(reasonFor(response.status)).append("\r\n")
-        head.append("Content-Type: text/html; charset=utf-8\r\n")
+        head.append("Content-Type: ").append(response.contentType).append("\r\n")
         head.append("Content-Length: ").append(body.size).append("\r\n")
         head.append("Connection: close\r\n")
         head.append("X-Content-Type-Options: nosniff\r\n")
@@ -389,6 +393,54 @@ class DashboardServer(
         out.write(head.toString().toByteArray(Charsets.UTF_8))
         out.write(body)
         out.flush()
+    }
+
+    /** The web app fragment answer (dashboard web app
+     * build): when the shell page's script asks for a
+     * section as a fragment (the X-Agt-Frag header), a page
+     * answer is cut down to its main region, with the page
+     * title riding a response header, so the script can
+     * swap the section in place without loading the whole
+     * page. Anything else (a plain browser request, a JSON
+     * answer, a redirect, an error page) passes through
+     * untouched, so the no script path stays exactly the
+     * page by page dashboard it always was. */
+    private fun fragmentIfAsked(request: Request, response: Response): Response {
+        if (request.headers["x-agt-frag"] != "1") return response
+        if (response.status != 200) return response
+        if (!response.contentType.startsWith("text/html")) return response
+        val fragment = mainFragment(response.body) ?: return response
+        val headers = LinkedHashMap(response.headers)
+        pageTitle(response.body)?.let { headers["X-Agt-Title"] = it }
+        return Response(
+            200, fragment, headers, response.contentType, response.cookies
+        )
+    }
+
+    /** The inner HTML of a rendered page's main region, or
+     * null when the page carries none (the plain layout's
+     * main counts too). */
+    private fun mainFragment(html: String): String? {
+        val open = html.indexOf("<main")
+        if (open < 0) return null
+        val start = html.indexOf('>', open)
+        if (start < 0) return null
+        val end = html.lastIndexOf("</main>")
+        if (end <= start) return null
+        return html.substring(start + 1, end)
+    }
+
+    /** A rendered page's title, without the dashboard
+     * suffix, for the fragment header. */
+    private fun pageTitle(html: String): String? {
+        val start = html.indexOf("<title>")
+        if (start < 0) return null
+        val end = html.indexOf("</title>", start)
+        if (end < 0) return null
+        return html.substring(start + "<title>".length, end)
+            .removeSuffix(" · AGT Dashboard")
+            .trim()
+            .ifEmpty { null }
     }
 
     private fun reasonFor(status: Int): String = when (status) {
@@ -586,9 +638,62 @@ class DashboardServer(
         return candidate.takeIf { it in KNOWN_PATHS }
     }
 
+    /** One JSON answer for the web app's live endpoints. */
+    private fun json(status: Int, body: String): Response =
+        Response(status, body, contentType = "application/json; charset=utf-8")
+
+    /** The terminal long poll (dashboard web app build):
+     * the console page asks for the transcript past the
+     * offset it already holds, and the server holds the
+     * answer open until output lands or the wait runs out,
+     * so the console streams without the page hammering the
+     * phone. The wait is capped well under the socket
+     * timeout, and a resync answer returns at once, since
+     * waiting cannot repair an offset. */
+    private fun terminalPoll(
+        request: Request, session: DashboardSessionRecord
+    ): Response {
+        val since = request.query["since"]?.toIntOrNull() ?: 0
+        val waitMs = (request.query["wait"]?.toLongOrNull() ?: 0L)
+            .coerceIn(0L, MAX_POLL_WAIT_MS)
+        val deadline = System.currentTimeMillis() + waitMs
+        var chunk = terminal.transcriptSince(session.tokenHash, since)
+        while (chunk.text.isEmpty() && !chunk.resync && chunk.running &&
+            System.currentTimeMillis() < deadline
+        ) {
+            try {
+                Thread.sleep(POLL_STEP_MS)
+            } catch (e: InterruptedException) {
+                break
+            }
+            chunk = terminal.transcriptSince(session.tokenHash, since)
+        }
+        return json(200, DashboardJson.terminalChunk(chunk))
+    }
+
     private fun routeGet(request: Request, theme: String): Response {
         val session = currentSession(request)
         val authed = session != null
+        // The live endpoints ride the same session gate as
+        // the pages: signed out, they answer a JSON refusal
+        // and no reading leaves the phone.
+        if (request.path == "/api/overview") {
+            if (session == null) {
+                return json(401, "{\"error\":\"signed out\"}")
+            }
+            return json(
+                200,
+                DashboardJson.overview(
+                    data.hostStatus(), data.deviceMetrics(), data.connections()
+                )
+            )
+        }
+        if (request.path == "/api/terminal/poll") {
+            if (session == null) {
+                return json(401, "{\"error\":\"signed out\"}")
+            }
+            return terminalPoll(request, session)
+        }
         // The token the pages embed in their forms: the
         // request's CSRF cookie value, and only when its hash
         // matches the session record (see csrfTokenFor).
@@ -600,8 +705,19 @@ class DashboardServer(
                 // Serving the sign in page mints the anonymous
                 // double submit token: cookie and hidden field
                 // carry the same value, and the post must
-                // present both.
+                // present both. The token's hash is recorded in
+                // the store at the same moment (dashboard web
+                // app build), so the proof is judged against a
+                // durable record: an app restart between the
+                // serve and the post no longer wipes the proof
+                // the browser is holding, which is what kept
+                // refusing real sign ins whenever the app died
+                // between the two.
                 val anon = PasswordChain.newSessionToken(random)
+                val now = nowMs()
+                store.addAnonProof(
+                    PasswordChain.hashToken(anon), now + ANON_PROOF_TTL_MS, now
+                )
                 Response(
                     200,
                     DashboardPages.signIn(
@@ -656,11 +772,12 @@ class DashboardServer(
                 redirect("/signin")
             }
             "/terminal" -> if (session != null) {
+                val view = terminal.view(session.tokenHash)
+                val offset = terminal.transcriptSince(session.tokenHash, 0).nextOffset
                 Response(
                     200,
-                    DashboardPages.terminal(
-                        terminal.view(session.tokenHash), theme,
-                        pageLayout(), csrf = csrf
+                    DashboardPages.terminalLive(
+                        view, theme, pageLayout(), csrf = csrf, offset = offset
                     )
                 )
             } else {
@@ -1022,6 +1139,45 @@ class DashboardServer(
         }
         val csrf = csrfTokenFor(request, session)
         return when (request.path) {
+            "/api/terminal/input" -> {
+                val view = terminal.sendInput(
+                    session.tokenHash, request.form["keys"] ?: ""
+                )
+                json(
+                    200,
+                    DashboardJson.terminalState(
+                        view,
+                        terminal.transcriptSince(session.tokenHash, 0).nextOffset
+                    )
+                )
+            }
+            "/api/terminal/connect" -> {
+                val view = terminal.view(session.tokenHash)
+                json(
+                    200,
+                    DashboardJson.terminalState(
+                        view,
+                        terminal.transcriptSince(session.tokenHash, 0).nextOffset
+                    )
+                )
+            }
+            "/api/terminal/disconnect" -> {
+                try { terminal.closeSession(session.tokenHash) }
+                catch (e: Exception) { }
+                json(
+                    200,
+                    DashboardJson.terminalState(
+                        TerminalView(
+                            transcript = "",
+                            running = false,
+                            notice = "Disconnected. The shell is closed; " +
+                                "connect to open a new one.",
+                            failed = false
+                        ),
+                        0
+                    )
+                )
+            }
             "/terminal" -> {
                 val command = request.form["command"] ?: ""
                 Response(
@@ -1225,13 +1381,19 @@ class DashboardServer(
         // The double submit check stands in front of the
         // password: the anonymous token cookie set when the
         // sign in page was served and the form's hidden field
-        // must both be present and equal. A post that fails
-        // it is not a password guess, so it never touches
-        // the failure counter above; it is simply refused.
+        // must both be present and equal, and the token's
+        // hash must match a proof the store recorded when
+        // the page was served (dashboard web app build: the
+        // record is what carries the proof across an app
+        // restart; a token nobody recorded, however well
+        // formed, is refused). A post that fails it is not
+        // a password guess, so it never touches the failure
+        // counter above; it is simply refused.
         val anonCookie = request.cookie(ANON_COOKIE_NAME)
         val anonField = request.form[CSRF_FIELD]
         if (anonCookie.isNullOrEmpty() || anonField.isNullOrEmpty() ||
-            !tokensEqual(anonCookie, anonField)
+            !tokensEqual(anonCookie, anonField) ||
+            !store.hasAnonProof(PasswordChain.hashToken(anonCookie), now)
         ) {
             return Response(403, DashboardPages.forbidden(theme, pageLayout()))
         }
@@ -1260,6 +1422,9 @@ class DashboardServer(
             limiter.failures = 0
             limiter.cooldownUntil = 0
         }
+        // The proof is spent: a successful sign in consumes
+        // it, so the same pair can never sign in twice.
+        store.removeAnonProof(PasswordChain.hashToken(anonCookie))
         val token = PasswordChain.newSessionToken(random)
         val csrfToken = PasswordChain.newSessionToken(random)
         store.addSession(
@@ -1414,6 +1579,16 @@ class DashboardServer(
          * its token in, the sign in form included. */
         const val CSRF_FIELD = "csrf"
         const val SESSION_TTL_MS = 12L * 60 * 60 * 1000
+        /** How long a minted sign in proof stays acceptable:
+         * long enough for a slow owner and an app restart in
+         * between, short enough that a stale page is no use
+         * to anyone else. */
+        const val ANON_PROOF_TTL_MS = 60L * 60 * 1000
+        /** The terminal long poll's longest hold, kept well
+         * under the socket timeout so the answer always
+         * lands before the connection is cut. */
+        const val MAX_POLL_WAIT_MS = 5_000L
+        private const val POLL_STEP_MS = 150L
         const val MAX_SIGN_IN_FAILURES = 5
         const val SIGN_IN_COOLDOWN_MS = 60_000L
         private const val SOCKET_TIMEOUT_MS = 10_000

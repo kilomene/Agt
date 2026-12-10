@@ -23,6 +23,23 @@ data class TerminalView(
 )
 
 /**
+ * One streaming read of a session's transcript (dashboard
+ * web app build): the cleaned transcript text past
+ * [TerminalChunk] 's requested offset, the offset to ask
+ * from next, whether a shell is live for the session, and
+ * whether the requested offset no longer lines up (the
+ * transcript was tailed or the shell restarted), in which
+ * case [text] carries the whole current tail and the page
+ * replaces its console instead of appending.
+ */
+data class TerminalChunk(
+    val text: String,
+    val nextOffset: Int,
+    val running: Boolean,
+    val resync: Boolean
+)
+
+/**
  * The dashboard terminal's seam, in the DashboardData
  * style: the server depends only on this interface, so its
  * tests drive a fake and every assertion about the terminal
@@ -42,6 +59,32 @@ interface DashboardTerminal {
      * return the view as it stands when the command finishes
      * (or when the wait gives up and says so). */
     fun runCommand(sessionKey: String, command: String): TerminalView
+
+    /** Send raw input text to the session's shell, exactly
+     * as typed at a console: the live console page sends
+     * keystrokes and pasted lines this way, so the shell
+     * itself handles echo, editing keys and control
+     * characters, and no command framing is added here.
+     * Starts the shell on first use, like [view]. The
+     * answer is the view as it stands right after the send;
+     * output that lands later arrives through
+     * [transcriptSince]. A default no op keeps older seam
+     * fakes compiling; the production seam overrides it. */
+    fun sendInput(sessionKey: String, text: String): TerminalView =
+        view(sessionKey)
+
+    /** The transcript past [offset] (an offset a previous
+     * chunk handed back), without starting a shell: a
+     * session with no live shell answers an empty chunk
+     * with running false. The live console page long polls
+     * this so output streams into the page as the shell
+     * produces it. */
+    fun transcriptSince(sessionKey: String, offset: Int): TerminalChunk =
+        TerminalChunk("", 0, running = false, resync = offset != 0)
+
+    /** Whether a shell is live for the session right now,
+     * without starting one. */
+    fun isRunning(sessionKey: String): Boolean = false
 
     /** Close one session's shell, if it has one. */
     fun closeSession(sessionKey: String)
@@ -200,6 +243,51 @@ class SessionTerminals(
         }
     }
 
+    override fun sendInput(sessionKey: String, text: String): TerminalView {
+        if (text.length > MAX_INPUT_CHARS) {
+            return view(sessionKey).copy(
+                notice = "That input is ${text.length} characters, " +
+                    "over the $MAX_INPUT_CHARS character limit. It was not sent."
+            )
+        }
+        if (text.isEmpty()) return view(sessionKey)
+        val entry = try {
+            liveEntry(sessionKey)
+        } catch (e: Exception) {
+            return startFailure(e)
+        }
+        return try {
+            entry.session.sendRaw(text)
+            entry.lastUsedAt = nowMs()
+            render(entry, notice = null)
+        } catch (e: Exception) {
+            render(
+                entry,
+                notice = "The input could not be sent to the shell " +
+                    "(${e.message}).",
+                failed = true
+            )
+        }
+    }
+
+    override fun transcriptSince(sessionKey: String, offset: Int): TerminalChunk {
+        val entry = entries[sessionKey]
+            ?: return TerminalChunk("", 0, running = false, resync = offset != 0)
+        entry.lastUsedAt = nowMs()
+        val cleaned = clean(entry.session.snapshot())
+        return when {
+            offset < 0 || offset > cleaned.length ->
+                TerminalChunk(cleaned, cleaned.length, running = true, resync = true)
+            else -> TerminalChunk(
+                cleaned.substring(offset), cleaned.length,
+                running = true, resync = false
+            )
+        }
+    }
+
+    override fun isRunning(sessionKey: String): Boolean =
+        entries.containsKey(sessionKey)
+
     override fun closeSession(sessionKey: String) {
         val entry = entries.remove(sessionKey) ?: return
         try { entry.session.close() } catch (e: Exception) { }
@@ -325,6 +413,10 @@ class SessionTerminals(
 
     companion object {
         const val MAX_COMMAND_CHARS = 4096
+        /** The raw input cap for one console send: a pasted
+         * block rides one send, so the cap sits well above
+         * the command cap while still bounding one write. */
+        const val MAX_INPUT_CHARS = 16_384
         const val TRANSCRIPT_TAIL_CHARS = 48_000
         const val IDLE_TIMEOUT_MS = 15L * 60 * 1000
         const val COMMAND_WAIT_MS = 8_000L

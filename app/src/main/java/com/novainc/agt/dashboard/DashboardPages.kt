@@ -246,6 +246,15 @@ h3{margin:20px 0 8px;font-size:16px}
 .panel form{margin-top:18px;text-align:left}
 label{display:block;font-size:13px;color:var(--dim);margin-bottom:6px}
 input[type=password]{width:100%;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:16px}
+.console{position:relative;background:#050506;border:1px solid var(--border);border-radius:14px;overflow:hidden}
+.console-out{margin:0;border:none;border-radius:0;background:#050506;color:#E8E4D8;height:46vh;min-height:260px;overflow-y:auto;padding:14px 16px;font-size:13.5px;cursor:text}
+.console-bar{display:flex;align-items:center;gap:10px;padding:10px 14px;border-top:1px solid var(--border);background:var(--surface)}
+.console-state{font-size:13.5px;color:var(--dim);display:flex;align-items:center;gap:8px}
+.console-state .cdot{width:9px;height:9px;border-radius:50%;background:var(--danger);flex:0 0 9px}
+.console-state.on .cdot{background:var(--emerald)}
+.console-keys{position:absolute;left:10px;bottom:10px;width:16px;height:16px;opacity:0;border:none;padding:0;margin:0;background:transparent;color:transparent;font-size:16px;pointer-events:none}
+.console-cursor{background:var(--gold-soft);color:#050506;animation:consoleblink 1.1s steps(1) infinite}
+@keyframes consoleblink{0%,55%{opacity:1}56%,100%{opacity:0}}
 .term-form{display:flex;gap:8px;margin-top:4px}
 .term-form input[type=text]{flex:1;min-width:0;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:15px;font-family:ui-monospace,Menlo,Consolas,monospace}
 .term-form button.primary{width:auto;margin-top:0;padding:12px 22px}
@@ -371,6 +380,79 @@ h1{font-size:21px}
 }
 """
 
+    /** The web app script (dashboard web app build): the
+     * one script every signed in page carries. It turns the
+     * server rendered pages into one live shell: nav clicks
+     * and page form posts are fetched as fragments and the
+     * main region swaps in place, with history kept, so a
+     * section switch never loads a whole page. Without the
+     * script every link and form still works the plain way,
+     * page by page, exactly as the dashboard always did.
+     * On the Overview it polls the metrics endpoint and
+     * repaints the cards; on the Terminal it wires the
+     * console: the console surface itself is the input, the
+     * line being typed renders inside it at the prompt with
+     * a block cursor, finished lines ride the input
+     * endpoint, and output streams back through the long
+     * poll endpoint. Written
+     * without any library and without template literals, so
+     * it can ride inside this raw string untouched. */
+    private const val APP_JS = """
+(function(){
+function qs(s,r){return (r||document).querySelector(s);}
+function qsa(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s));}
+function csrf(){var m=qs('meta[name="agt-csrf"]');return m?m.getAttribute('content'):'';}
+function fragFetch(url,opts){opts=opts||{};var h={};if(opts.headers){for(var k in opts.headers){h[k]=opts.headers[k];}}h['X-Agt-Frag']='1';opts.headers=h;opts.credentials='same-origin';return fetch(url,opts);}
+var navSeq=0;
+function setActive(path){qsa('.side nav a').forEach(function(a){if(a.getAttribute('href')===path){a.classList.add('active');}else{a.classList.remove('active');}});}
+function swapMain(html,title,path){var main=qs('main');if(!main){window.location.href=path;return;}main.innerHTML=html;if(title){document.title=title+' · AGT Dashboard';var t=qs('.page-title');if(t){t.textContent=title;}}if(path){setActive(path);}var c=qs('#nav-toggle');if(c){c.checked=false;}window.scrollTo(0,0);initPage();}
+function handleFrag(x,path,push){if(x.text.indexOf('<!DOCTYPE')===0){window.location.href=x.res.url||path;return;}swapMain(x.text,x.res.headers.get('X-Agt-Title'),path);if(push){history.pushState({p:path},'',path);}}
+function loadPage(path,push){var seq=++navSeq;fragFetch(path).then(function(res){return res.text().then(function(text){return {res:res,text:text};});}).then(function(x){if(seq!==navSeq){return;}handleFrag(x,path,push);}).catch(function(){window.location.href=path;});}
+document.addEventListener('click',function(e){var t=e.target;var a=t&&t.closest?t.closest('a'):null;if(!a){return;}var href=a.getAttribute('href');if(!href||href.charAt(0)!=='/'||href.indexOf('//')===0||a.target){return;}e.preventDefault();if(href!==window.location.pathname){loadPage(href,true);}});
+document.addEventListener('submit',function(e){var f=e.target;var main=qs('main');if(!main||!main.contains(f)){return;}e.preventDefault();var data=new URLSearchParams();new FormData(f).forEach(function(v,k){data.append(k,v);});var action=f.getAttribute('action')||window.location.pathname;var seq=++navSeq;fragFetch(action,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:data.toString()}).then(function(res){return res.text().then(function(text){return {res:res,text:text};});}).then(function(x){if(seq!==navSeq){return;}handleFrag(x,window.location.pathname,false);}).catch(function(){f.submit();});});
+window.addEventListener('popstate',function(){loadPage(window.location.pathname,false);});
+function fmt1(v){return (Math.round(v*10)/10).toFixed(1);}
+function gb(b){return fmt1(b/1073741824);}
+function rateParts(bps){if(bps>=1048576){return [fmt1(bps/1048576),'MB/s'];}if(bps>=1024){return [fmt1(bps/1024),'KB/s'];}return [String(bps),'B/s'];}
+function rate(bps){var p=rateParts(bps);return p[0]+' '+p[1];}
+function uptime(ms){var m=Math.floor(ms/60000);var d=Math.floor(m/1440);var h=Math.floor((m%1440)/60);var mm=m%60;if(d>0){return d+' d '+h+' h';}if(h>0){return h+' h '+mm+' m';}return mm+' m';}
+function sparkPoints(vals){if(!vals||vals.length<2){return '';}var min=Math.min.apply(null,vals);var max=Math.max.apply(null,vals);var span=max-min;var out=[];for(var i=0;i<vals.length;i++){var x=2+(96/(vals.length-1))*i;var f=span>0?(vals[i]-min)/span:0.5;var y=2+24*(1-f);out.push(x.toFixed(1)+','+y.toFixed(1));}return out.join(' ');}
+function setVal(key,val,unit){var el=document.getElementById('mv-'+key);if(!el){return;}el.innerHTML='';el.appendChild(document.createTextNode(val));var u=document.createElement('span');u.className='unit';u.textContent=unit;el.appendChild(u);}
+function setBar(key,pct){var el=document.getElementById('mb-'+key);if(el&&pct!==null&&pct!==undefined){el.style.setProperty('--w',Math.max(0,Math.min(100,Math.round(pct)))+'%');}}
+function setCap(key,text){var el=document.getElementById('mc-'+key);if(el){el.textContent=text;}}
+function paintOverview(d){var hero=document.getElementById('ov-hero-sub');if(!hero){return;}hero.textContent=d.running+' of '+d.total+' services running'+(d.uptimeMs!==null?' · up '+uptime(d.uptimeMs):'');var line=document.getElementById('ov-line');if(line){var parts=[];parts.push(d.model||d.deviceId);if(d.android){parts.push('Android '+d.android);}if(d.uptimeMs!==null){parts.push('up '+uptime(d.uptimeMs));}line.textContent=parts.join(' · ');}
+if(d.cpuPercent!==null){setVal('cpu',fmt1(d.cpuPercent),'%');var svg=document.getElementById('ms-cpu');if(svg){var pts=sparkPoints(d.cpuSeries);svg.innerHTML=pts?'<polyline points="'+pts+'" fill="none" stroke="var(--gold)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>':'';}if(d.cpuCores!==null){setCap('cpu','AGT servers, '+d.cpuCores+' cores');}}
+var temp=d.cpuTempC!==null?d.cpuTempC:d.batteryTempC;if(temp!==null){setVal('temperature',fmt1(temp),'°C');setBar('temperature',temp);if(d.cpuTempC!==null&&d.batteryTempC!==null){setCap('temperature','CPU, battery '+fmt1(d.batteryTempC)+' °C');}}
+if(d.downBps!==null){var p=rateParts(d.downBps);setVal('network',p[0],p[1]);var nsvg=document.getElementById('ms-network');if(nsvg){var s='';var dp=sparkPoints(d.downSeries);var up=sparkPoints(d.upSeries);if(dp){s+='<polyline points="'+dp+'" fill="none" stroke="var(--emerald)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>';}if(up){s+='<polyline points="'+up+'" fill="none" stroke="var(--gold)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>';}nsvg.innerHTML=s;}if(d.upBps!==null){setCap('network','Upload '+rate(d.upBps)+' · whole phone');}}
+if(d.batteryPercent!==null){setVal('battery',String(d.batteryPercent),'%');setBar('battery',d.batteryPercent);if(d.batteryCharging!==null){setCap('battery',d.batteryCharging?'Charging':'On battery');}}
+if(d.memoryUsed!==null&&d.memoryTotal!==null){setVal('memory',gb(d.memoryUsed),'/ '+gb(d.memoryTotal)+' GB');setBar('memory',d.memoryPercent);if(d.memoryFree!==null){setCap('memory',gb(d.memoryFree)+' GB free');}}
+if(d.storageUsed!==null&&d.storageTotal!==null){setVal('storage',gb(d.storageUsed),'/ '+gb(d.storageTotal)+' GB');setBar('storage',d.storagePercent);if(d.storageFree!==null){setCap('storage',gb(d.storageFree)+' GB free');}}
+if(d.connections){d.connections.forEach(function(c){var card=qs('[data-conn="'+c.name+'"]');if(!card){return;}var badge=card.querySelector('.badge');if(badge){badge.textContent=c.state||'unknown';}var cap=card.querySelector('.metric-cap');if(cap){cap.textContent=c.detail;}});}}
+var ovTimer=null;
+function pollOverview(){if(!document.getElementById('ov-hero-sub')){return;}fetch('/api/overview',{credentials:'same-origin'}).then(function(r){return r.json();}).then(paintOverview).catch(function(){});}
+var term=null;
+function termEls(){return {out:document.getElementById('term-out'),text:document.getElementById('term-text'),line:document.getElementById('term-line'),input:document.getElementById('term-input'),state:document.getElementById('term-state'),label:document.getElementById('term-state-label'),connect:document.getElementById('term-connect'),disconnect:document.getElementById('term-disconnect')};}
+function termSetState(running,label){var e=termEls();if(e.state){e.state.className='console-state'+(running?' on':'');}if(e.label){e.label.textContent=label||(running?'Connected to the phone shell':'Not connected');}if(e.connect){e.connect.style.display=running?'none':'';}if(e.disconnect){e.disconnect.style.display=running?'':'none';}if(e.input){e.input.disabled=!running;if(!running){e.input.value='';}}termRenderLine();}
+function termScroll(){var e=termEls();if(e.out){e.out.scrollTop=e.out.scrollHeight;}}
+function termRenderLine(){var e=termEls();if(!e.line){return;}e.line.textContent='';if(!e.input||e.input.disabled){return;}var v=e.input.value;var pos=e.input.selectionStart;if(pos===null||pos===undefined||pos>v.length){pos=v.length;}if(pos>0){e.line.appendChild(document.createTextNode(v.substring(0,pos)));}var cur=document.createElement('span');cur.className='console-cursor';cur.textContent=pos<v.length?v.charAt(pos):' ';e.line.appendChild(cur);if(pos+1<v.length){e.line.appendChild(document.createTextNode(v.substring(pos+1)));}termScroll();}
+function termPoll(){if(!term){return;}var my=term;fetch('/api/terminal/poll?since='+my.offset+'&wait=4000',{credentials:'same-origin'}).then(function(r){return r.json();}).then(function(d){if(term!==my){return;}var e=termEls();if(!e.text){term=null;return;}if(d.resync){e.text.textContent=d.text;}else if(d.text){e.text.textContent=e.text.textContent+d.text;}my.offset=d.next;termSetState(d.running);termScroll();if(d.running){termPoll();}}).catch(function(){if(term===my){setTimeout(termPoll,1500);}});}
+function termSend(text){var body=new URLSearchParams();body.append('csrf',csrf());body.append('keys',text);fetch('/api/terminal/input',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body.toString()}).then(function(r){return r.json();}).then(function(d){termSetState(d.running);}).catch(function(){});}
+function termConnect(on){var body=new URLSearchParams();body.append('csrf',csrf());fetch(on?'/api/terminal/connect':'/api/terminal/disconnect',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:body.toString()}).then(function(r){return r.json();}).then(function(d){var e=termEls();if(e.text&&typeof d.transcript==='string'){e.text.textContent=d.transcript;if(term){term.offset=d.next||0;}}termSetState(d.running,d.notice||null);termScroll();if(d.running&&e.input){e.input.focus();}if(d.running&&term){termPoll();}}).catch(function(){});}
+function termHandleInput(){var e=termEls();if(!e.input){return;}var v=e.input.value;var idx=v.lastIndexOf('\n');if(idx>=0){e.input.value=v.substring(idx+1);termSend(v.substring(0,idx+1));}termRenderLine();}
+function initTerminal(){var e=termEls();if(!e.out){term=null;return;}term={offset:parseInt(e.out.getAttribute('data-offset')||'0',10)};var running=e.out.getAttribute('data-running')==='1';termSetState(running);termScroll();if(e.input){e.input.addEventListener('keydown',function(ev){if(ev.key==='Enter'){ev.preventDefault();var v=e.input.value;e.input.value='';termRenderLine();termSend(v+'\n');}else if(ev.key==='Tab'){ev.preventDefault();termSend('\t');}else if(ev.ctrlKey&&(ev.key==='c'||ev.key==='C')){var sel=window.getSelection?window.getSelection().toString():'';if(!sel){ev.preventDefault();e.input.value='';termRenderLine();termSend(String.fromCharCode(3));}}});
+e.input.addEventListener('input',termHandleInput);
+e.input.addEventListener('keyup',termRenderLine);
+e.input.addEventListener('click',termRenderLine);}
+var wrap=e.out.parentElement;if(wrap){wrap.addEventListener('click',function(ev){var t=ev.target;if(t&&t.tagName==='BUTTON'){return;}if(e.input&&!e.input.disabled){e.input.focus();}});}
+if(e.connect){e.connect.addEventListener('click',function(){termConnect(true);});}
+if(e.disconnect){e.disconnect.addEventListener('click',function(){termConnect(false);});}
+termRenderLine();
+if(running){termPoll();}}
+function initPage(){initTerminal();if(document.getElementById('ov-hero-sub')){pollOverview();if(!ovTimer){ovTimer=setInterval(pollOverview,3000);}}}
+initPage();
+})();
+"""
+
     private fun themeForm(theme: String): String {
         val next = if (theme == DashboardSettingsAccess.THEME_LIGHT) {
             DashboardSettingsAccess.THEME_DARK
@@ -477,6 +559,16 @@ $aside
 </div></header>
 <main class="plain">$body</main>"""
         }
+        val csrfMeta = if (authed && csrf.isNotEmpty()) {
+            """<meta name="agt-csrf" content="${Html.esc(csrf)}">"""
+        } else {
+            ""
+        }
+        val appScript = if (authed) {
+            "<script>" + APP_JS + "</script>"
+        } else {
+            ""
+        }
         return """<!DOCTYPE html>
 <html lang="en" data-theme="${Html.esc(theme)}">
 <head>
@@ -484,9 +576,11 @@ $aside
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${Html.esc(title)} · AGT Dashboard</title>
 <style>$CSS</style>
+$csrfMeta
 $headExtra</head>
 <body>
 $frame
+$appScript
 </body>
 </html>"""
     }
@@ -497,10 +591,15 @@ $frame
      * when the series cannot draw one yet. The points are
      * generated numbers from MetricFormat, never page
      * data, so they need no escaping. */
-    private fun sparkline(values: List<Double>, stroke: String): String {
+    private fun sparkline(
+        values: List<Double>,
+        stroke: String,
+        id: String = ""
+    ): String {
         val points = MetricFormat.sparklinePoints(values)
         if (points.isEmpty()) return ""
-        return """<svg class="spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="$points" fill="none" stroke="$stroke" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
+        val idAttr = if (id.isEmpty()) "" else """ id="$id""""
+        return """<svg class="spark"$idAttr viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="$points" fill="none" stroke="$stroke" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
     }
 
     /** A pure CSS progress bar at a real percent: the
@@ -515,9 +614,49 @@ $frame
         label: String,
         value: String,
         unit: String,
-        extra: String
-    ): String =
-        """<div class="metric"><div class="metric-head">$iconSvg<span>${Html.esc(label)}</span></div><div class="metric-value">${Html.esc(value)}<span class="unit">${Html.esc(unit)}</span></div>$extra</div>"""
+        extra: String,
+        key: String = ""
+    ): String {
+        val idAttr = if (key.isEmpty()) "" else """ data-metric="$key""""
+        val valueId = if (key.isEmpty()) "" else """ id="mv-$key""""
+        return """<div class="metric"$idAttr><div class="metric-head">$iconSvg<span>${Html.esc(label)}</span></div><div class="metric-value"$valueId>${Html.esc(value)}<span class="unit">${Html.esc(unit)}</span></div>$extra</div>"""
+    }
+
+    /** A two line sparkline: the download series and the
+     * upload series drawn in one box, the way the reference
+     * Overview draws its network card. Either series may be
+     * too short to draw, in which case its line is simply
+     * absent and the other still draws. */
+    private fun sparklinePair(
+        first: List<Double>,
+        second: List<Double>
+    ): String {
+        val firstPoints = MetricFormat.sparklinePoints(first)
+        val secondPoints = MetricFormat.sparklinePoints(second)
+        if (firstPoints.isEmpty() && secondPoints.isEmpty()) return ""
+        val firstLine = if (firstPoints.isEmpty()) {
+            ""
+        } else {
+            """<polyline points="$firstPoints" fill="none" stroke="var(--emerald)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"""
+        }
+        val secondLine = if (secondPoints.isEmpty()) {
+            ""
+        } else {
+            """<polyline points="$secondPoints" fill="none" stroke="var(--gold)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"""
+        }
+        return """<svg class="spark" id="ms-network" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">$firstLine$secondLine</svg>"""
+    }
+
+    /** A progress bar the live script can repaint: the same
+     * bar as [bar], carrying the element id the Overview
+     * poll targets. */
+    private fun barLive(percent: Double, fillClass: String, key: String): String =
+        """<div class="track"><div class="fill $fillClass" id="mb-$key" style="--w:${MetricFormat.barWidth(percent)}%"></div></div>"""
+
+    /** A caption the live script can rewrite, carrying the
+     * element id the Overview poll targets. */
+    private fun captionLive(text: String, key: String): String =
+        """<div class="metric-cap" id="mc-$key">${Html.esc(text)}</div>"""
 
     private fun caption(text: String): String =
         """<div class="metric-cap">${Html.esc(text)}</div>"""
@@ -537,12 +676,15 @@ $frame
         val cards = StringBuilder()
 
         if (on("cpu")) metrics.cpuLoadPercent?.let { cpu ->
-            val cap = metrics.cpuCores?.let { caption("$it cores") } ?: ""
+            val cap = metrics.cpuCores?.let {
+                captionLive("AGT servers, $it cores", "cpu")
+            } ?: ""
             cards.append(
                 metricCard(
                     ICON_CPU, "CPU load",
                     MetricFormat.oneDecimal(cpu), "%",
-                    sparkline(metrics.cpuSeries, "var(--gold)") + cap
+                    sparkline(metrics.cpuSeries, "var(--gold)", "ms-cpu") + cap,
+                    key = "cpu"
                 )
             )
         }
@@ -551,15 +693,19 @@ $frame
         if (tempValue != null && on("temperature")) {
             val cap = when {
                 metrics.cpuTempC != null && metrics.batteryTempC != null ->
-                    caption("Battery ${MetricFormat.temp(metrics.batteryTempC)} °C")
-                metrics.cpuTempC != null -> caption("CPU temperature")
-                else -> caption("Battery temperature")
+                    captionLive(
+                        "CPU, battery ${MetricFormat.temp(metrics.batteryTempC)} °C",
+                        "temperature"
+                    )
+                metrics.cpuTempC != null -> captionLive("CPU temperature", "temperature")
+                else -> captionLive("Battery temperature", "temperature")
             }
             cards.append(
                 metricCard(
                     ICON_THERM, "Temperature",
                     MetricFormat.temp(tempValue), "°C",
-                    bar(tempValue, "amber") + cap
+                    barLive(tempValue, "amber", "temperature") + cap,
+                    key = "temperature"
                 )
             )
         }
@@ -567,28 +713,30 @@ $frame
         if (on("network")) metrics.networkDownBps?.let { down ->
             val (value, unit) = MetricFormat.rateParts(down)
             val cap = metrics.networkUpBps?.let {
-                caption("↑ ${MetricFormat.rate(it)} upload · whole phone")
-            } ?: caption("Whole phone")
+                captionLive("Upload ${MetricFormat.rate(it)} · whole phone", "network")
+            } ?: captionLive("Whole phone", "network")
             cards.append(
                 metricCard(
-                    ICON_NET, "Network",
+                    ICON_NET, "Network download",
                     value, unit,
-                    sparkline(metrics.networkDownSeries, "var(--emerald)") + cap
+                    sparklinePair(metrics.networkDownSeries, metrics.networkUpSeries) + cap,
+                    key = "network"
                 )
             )
         }
 
         if (on("battery")) metrics.batteryPercent?.let { percent ->
             val cap = when (metrics.batteryCharging) {
-                true -> caption("Charging")
-                false -> caption("On battery")
+                true -> captionLive("Charging", "battery")
+                false -> captionLive("On battery", "battery")
                 null -> ""
             }
             cards.append(
                 metricCard(
                     ICON_BATTERY, "Battery",
                     percent.toString(), "%",
-                    bar(percent.toDouble(), "green") + cap
+                    barLive(percent.toDouble(), "green", "battery") + cap,
+                    key = "battery"
                 )
             )
         }
@@ -597,13 +745,15 @@ $frame
         val memoryTotal = metrics.memoryTotalBytes
         if (memoryUsed != null && memoryTotal != null && on("memory")) {
             MetricFormat.percent(memoryUsed, memoryTotal)?.let { pct ->
+                val free = memoryTotal - memoryUsed
                 cards.append(
                     metricCard(
                         ICON_MEMORY, "Memory in use",
                         MetricFormat.gb(memoryUsed),
                         "/ ${MetricFormat.gb(memoryTotal)} GB",
-                        bar(pct, "") +
-                            caption("${MetricFormat.oneDecimal(pct)}% in use")
+                        barLive(pct, "green", "memory") +
+                            captionLive("${MetricFormat.gb(free)} GB free", "memory"),
+                        key = "memory"
                     )
                 )
             }
@@ -613,13 +763,15 @@ $frame
         val storageTotal = metrics.storageTotalBytes
         if (storageUsed != null && storageTotal != null && on("storage")) {
             MetricFormat.percent(storageUsed, storageTotal)?.let { pct ->
+                val free = storageTotal - storageUsed
                 cards.append(
                     metricCard(
                         ICON_STORAGE, "Storage in use",
                         MetricFormat.gb(storageUsed),
                         "/ ${MetricFormat.gb(storageTotal)} GB",
-                        bar(pct, "") +
-                            caption("${MetricFormat.oneDecimal(pct)}% in use")
+                        barLive(pct, "green", "storage") +
+                            captionLive("${MetricFormat.gb(free)} GB free", "storage"),
+                        key = "storage"
                     )
                 )
             }
@@ -709,7 +861,7 @@ $errorHtml
         if (connections.isEmpty()) return ""
         val cards = connections.joinToString("\n") { c ->
             val state = c.state.ifEmpty { "unknown" }
-            """<div class="card"><div class="label">${Html.esc(c.name)}</div><div class="val"><span class="badge ${statusClass(state)}">${Html.esc(state)}</span></div><div class="metric-cap">${Html.esc(c.detail)}</div></div>"""
+            """<div class="card" data-conn="${Html.esc(c.name)}"><div class="label">${Html.esc(c.name)}</div><div class="val"><span class="badge ${statusClass(state)}">${Html.esc(state)}</span></div><div class="metric-cap">${Html.esc(c.detail)}</div></div>"""
         }
         return """<h2 class="section">Connections</h2>
 <div class="cards">
@@ -745,10 +897,10 @@ $cards
         } ?: ""
 
         val body = """<h1>Overview</h1>
-<p class="sub">${lineParts.joinToString(" · ")}</p>
+<p class="sub" id="ov-line">${lineParts.joinToString(" · ")}</p>
 <section class="hero">
 <div class="hero-top"><span class="dot"></span><span class="hero-title">Your server is online</span></div>
-<p class="hero-sub">${status.deploymentsRunning} of ${status.deploymentsTotal} services running$upPart</p>
+<p class="hero-sub" id="ov-hero-sub">${status.deploymentsRunning} of ${status.deploymentsTotal} services running$upPart</p>
 <a class="hero-link" href="/deployments">Manage services $ICON_ARROW</a>
 </section>
 ${metricCards(metrics, widgets)}
@@ -1881,6 +2033,79 @@ $items
             ).append("\n")
         }
         return shell("Terminal", theme, "terminal", authed = true, body = sb.toString(), layout = layout, csrf = csrf)
+    }
+
+    /** The live console (dashboard web app build): one
+     * console surface in the page, the way the reference
+     * terminal reads. The transcript sits in one black
+     * surface that streams through the poll endpoint, and
+     * the console surface itself is the input: clicking or
+     * tapping it focuses typing, the line being typed
+     * renders inside the surface at the shell prompt with
+     * a block cursor, and finished lines go to the shell
+     * as keystrokes while output arrives on its own. There
+     * is no command form, no transcript box, and no visible
+     * typing box anywhere: a visually hidden input holds
+     * focus and captures keys (the road that raises the
+     * keyboard on a phone), and the typed text shows only
+     * inside the console. The bar above carries the
+     * connected state and the one action that state
+     * allows. [offset] is the transcript offset the page
+     * starts polling from, so the first poll continues
+     * exactly where this render ends. The older [terminal]
+     * page stays as the plain form fallback the terminal
+     * posts still answer. */
+    fun terminalLive(
+        view: TerminalView,
+        theme: String,
+        layout: String = "sidebar",
+        csrf: String = "",
+        offset: Int = 0
+    ): String {
+        val sb = StringBuilder()
+        sb.append("<h1>Terminal</h1>\n")
+        sb.append(
+            """<p class="sub">A live shell in this phone's Linux layer, open """ +
+                """for this sign in. Type into the console itself and """ +
+                """watch it answer. It closes after 15 minutes idle, """ +
+                """when you sign out, or when the dashboard stops.</p>"""
+        ).append("\n")
+        if (view.notice != null) {
+            if (view.failed) {
+                sb.append("""<div class="error">""")
+                    .append(Html.esc(view.notice)).append("</div>\n")
+            } else {
+                sb.append("""<p class="note">""")
+                    .append(Html.esc(view.notice)).append("</p>\n")
+            }
+        }
+        val stateLabel = if (view.running) {
+            "Connected to the phone shell"
+        } else {
+            "Not connected"
+        }
+        val stateClass = if (view.running) "console-state on" else "console-state"
+        val connectDisplay = if (view.running) " style=\"display:none\"" else ""
+        val disconnectDisplay = if (view.running) "" else " style=\"display:none\""
+        val inputDisabled = if (view.running) "" else " disabled"
+        sb.append("""<div class="console">""").append("\n")
+        sb.append("""<div class="console-bar">""")
+            .append("""<span class="$stateClass" id="term-state"><span class="cdot"></span>""")
+            .append("""<span id="term-state-label">""").append(Html.esc(stateLabel))
+            .append("</span></span>")
+            .append("""<span style="margin-left:auto">""")
+            .append("""<button type="button" class="mini-btn" id="term-connect"$connectDisplay>Connect</button>""")
+            .append("""<button type="button" class="mini-btn danger" id="term-disconnect"$disconnectDisplay>Disconnect</button>""")
+            .append("</span></div>\n")
+        sb.append("""<pre class="console-out" id="term-out" data-offset="$offset" data-running="${if (view.running) "1" else "0"}"><span id="term-text">""")
+            .append(Html.esc(view.transcript)).append("""</span><span id="term-line"></span></pre>""").append("\n")
+        sb.append("""<input type="text" id="term-input" class="console-keys" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Console input"$inputDisabled>""")
+            .append("\n")
+        sb.append("</div>\n")
+        return shell(
+            "Terminal", theme, "terminal", authed = true,
+            body = sb.toString(), layout = layout, csrf = csrf
+        )
     }
 
     /** The plain failure page: a rendering or store failure

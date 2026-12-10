@@ -48,7 +48,10 @@ class DashboardPagesTest {
         assertTrue(html.contains("""[data-theme="light"]"""))
         assertFalse(html.contains("http://"))
         assertFalse(html.contains("https://"))
-        assertFalse(html.contains("<script"))
+        // The web app build: the shell carries its one
+        // inline app script, and still no external asset.
+        assertTrue(html.contains("<script>"))
+        assertFalse(html.contains("<script src"))
     }
 
     /** A full metrics reading for the Overview tests: every
@@ -121,7 +124,8 @@ class DashboardPagesTest {
         assertTrue(html.contains("Network"))
         assertTrue(html.contains("6.9"))
         assertTrue(html.contains("KB/s"))
-        assertTrue(html.contains("7.6 KB/s upload"))
+        assertTrue(html.contains("Upload 7.6 KB/s"))
+        assertTrue(html.contains("whole phone"))
         // Battery: percent, a bar at the real width, state.
         // The width rides in the --w custom property the
         // fillgrow keyframes animate to.
@@ -243,7 +247,7 @@ class DashboardPagesTest {
     }
 
     @Test
-    fun shellCarriesTheCssOnlyMobileDrawerAndTheMotionLayer() {
+    fun shellCarriesTheMobileDrawerTheMotionLayerAndTheAppScript() {
         val html = DashboardPages.deployments(
             emptyList(), DashboardSettingsAccess.THEME_DARK
         )
@@ -267,7 +271,53 @@ class DashboardPagesTest {
         assertTrue(html.contains("@keyframes rise"))
         assertTrue(html.contains("@keyframes fillgrow"))
         assertTrue(html.contains("prefers-reduced-motion"))
-        assertFalse(html.contains("<script"))
+        // The web app build adds the in place navigation
+        // script to signed in shells; it stays inline.
+        assertTrue(html.contains("<script>"))
+        assertFalse(html.contains("<script src"))
+    }
+
+    @Test
+    fun liveTerminalTypesIntoTheConsoleItself() {
+        val view = TerminalView(
+            "agt@phone:~\$ uptime\n<output & noise>\nagt@phone:~\$ ",
+            running = true, notice = null, failed = false
+        )
+        val html = DashboardPages.terminalLive(
+            view, DashboardSettingsAccess.THEME_DARK, csrf = "tok-123",
+            offset = view.transcript.length
+        )
+        // One console surface: the transcript in its own
+        // span (escaped like everywhere else) and the line
+        // being typed rendered by the script into the line
+        // span right behind it, inside the same surface.
+        assertTrue(html.contains("""id="term-out""""))
+        assertTrue(html.contains("""<span id="term-text">"""))
+        assertTrue(html.contains("&lt;output &amp; noise&gt;"))
+        assertTrue(html.contains("""<span id="term-line"></span>"""))
+        // The only input is the visually hidden key
+        // capture: no visible typing box or typing row
+        // anywhere on the page.
+        assertTrue(html.contains("""id="term-input" class="console-keys""""))
+        assertFalse(html.contains("console-input-row"))
+        assertFalse(html.contains("console-prompt"))
+        assertFalse(html.contains("""class="term-form""""))
+        // The state bar keeps its connected wording and
+        // both actions; the script's cursor styling rides
+        // the one stylesheet.
+        assertTrue(html.contains("Connected to the phone shell"))
+        assertTrue(html.contains("""id="term-connect""""))
+        assertTrue(html.contains("""id="term-disconnect""""))
+        assertTrue(html.contains(".console-cursor"))
+
+        // Signed out of a shell, the capture input is
+        // disabled and the state bar says so.
+        val idle = DashboardPages.terminalLive(
+            TerminalView("", running = false, notice = null, failed = false),
+            DashboardSettingsAccess.THEME_DARK, csrf = "tok-123"
+        )
+        assertTrue(idle.contains("Not connected"))
+        assertTrue(idle.contains("""aria-label="Console input" disabled"""))
     }
 
     @Test

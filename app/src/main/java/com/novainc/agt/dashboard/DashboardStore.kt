@@ -68,6 +68,23 @@ data class DashboardSettings(
     // the card keys the owner left switched on. Null means
     // no choice was ever saved, which reads as every card.
     val overviewWidgets: List<String>? = null,
+    // The sign in page proofs (dashboard web app build):
+    // the hashes of the anonymous double submit tokens the
+    // sign in page has minted and not yet consumed, each
+    // with its expiry. Before this build the proof lived
+    // only in the comparison of a cookie against a form
+    // field, and the token itself was minted fresh on every
+    // serve with nothing recorded anywhere, so a proof pair
+    // split by an app death (the page served by one process,
+    // the post answered by its replacement) could never be
+    // judged against anything durable. Recording the hash
+    // here, in the same file as the sessions, makes a minted
+    // proof survive an app restart exactly the way a session
+    // does: the restarted server can still tell a proof it
+    // issued from one it did not. Only hashes are stored,
+    // never a token. Null on files written before the field
+    // existed, which reads as no proofs outstanding.
+    val anonProofs: List<DashboardAnonProof>? = null,
     // The first run setup code (dashboard setup build): the
     // one code the app holds while no password is set. The
     // phone's own Settings screen shows it and the owner
@@ -81,6 +98,14 @@ data class DashboardSettings(
     // returned by a job; the only place it is ever shown is
     // the phone's own screen.
     val setupCode: String? = null
+)
+
+/** One outstanding sign in page proof, as stored: the
+ * SHA-256 hex of the anonymous token (never the token) and
+ * the moment it stops being accepted. */
+data class DashboardAnonProof(
+    val tokenHash: String = "",
+    val expiresAt: Long = 0L
 )
 
 /** One item of a stored update run. Nullable fields for the
@@ -140,6 +165,11 @@ object DashboardSettingsAccess {
     /** The stored sessions, empty when the field is absent. */
     fun storedSessions(s: DashboardSettings): List<DashboardSessionRecord> =
         s.sessions ?: emptyList()
+
+    /** The stored sign in proofs, empty when the field is
+     * absent. */
+    fun storedAnonProofs(s: DashboardSettings): List<DashboardAnonProof> =
+        s.anonProofs ?: emptyList()
 
     /** The stored setup code, or null when none is held:
      * never generated yet, or already wiped by a password
@@ -468,6 +498,47 @@ class DashboardStore(
             if (kept.size != sessions.size) s.copy(sessions = kept) else s
         }
         return removed
+    }
+
+    // ---- the sign in page proofs ----
+
+    /** Record one minted sign in proof by its token hash,
+     * pruning expired proofs in the same write. The record
+     * lives in the settings file, so a proof minted before
+     * an app restart is still recognised after it. */
+    fun addAnonProof(tokenHash: String, expiresAt: Long, nowMs: Long) {
+        update { s ->
+            val live = DashboardSettingsAccess.storedAnonProofs(s)
+                .filter { it.expiresAt > nowMs }
+            s.copy(anonProofs = live + DashboardAnonProof(tokenHash, expiresAt))
+        }
+    }
+
+    /** Whether [tokenHash] names a live recorded proof at
+     * [nowMs]. Reading prunes the dead, like findSession. */
+    fun hasAnonProof(tokenHash: String, nowMs: Long): Boolean {
+        val settings = load()
+        val proofs = DashboardSettingsAccess.storedAnonProofs(settings)
+        val live = proofs.filter { it.expiresAt > nowMs }
+        if (live.size != proofs.size) {
+            update { s ->
+                s.copy(
+                    anonProofs = DashboardSettingsAccess.storedAnonProofs(s)
+                        .filter { it.expiresAt > nowMs }
+                )
+            }
+        }
+        return live.any { it.tokenHash == tokenHash }
+    }
+
+    /** Consume one proof (a successful sign in): it can
+     * never be presented again. */
+    fun removeAnonProof(tokenHash: String) {
+        update { s ->
+            val proofs = DashboardSettingsAccess.storedAnonProofs(s)
+            val kept = proofs.filter { it.tokenHash != tokenHash }
+            if (kept.size != proofs.size) s.copy(anonProofs = kept) else s
+        }
     }
 
     // ---- the update run record ----
