@@ -77,14 +77,29 @@ import java.util.Collections
  * CSRF field existed carry no hash and cannot match, so
  * their posts are refused until they sign in again (sign
  * out itself stays open to them, so a stale session can
- * always be closed). The sign in form is pre session, so
- * it runs the double submit pattern instead: serving the
- * sign in page mints an anonymous token, sets it as a
- * cookie and embeds it as the form's hidden field, and
- * the sign in post must present both halves matching.
+ * always be closed). The sign in form is pre session and
+ * carries no token at all: the dashboard exists for the
+ * owner and for Phoenix alike, and the browser road with
+ * the saved login must pass every time, so sign in is
+ * judged by the password chain and the rate limiter
+ * alone. The anonymous double submit proof this form
+ * once carried refused real sign ins whenever the proof
+ * cookie did not come back exactly as minted (a favicon
+ * request overwriting it through the sign in redirect, a
+ * browser that drops or partitions the cookie, an Origin
+ * of null from a sandboxed frame), while protecting
+ * against a login forgery that needs the password anyway
+ * on a one password dashboard. It was removed at the
+ * owner's direction on 2026 12 10; the session and CSRF
+ * protections above stand unchanged.
  *
- * Origin: every post, in every gate state, is checked
- * before routing. When an Origin header is present its
+ * Origin: every post except sign in, in every gate
+ * state, is checked before routing. Sign in is exempt
+ * for the same reason it carries no proof token: the
+ * saved login road must pass from any standards
+ * compliant browser, including one whose frame sends an
+ * Origin of null, and the password chain plus the rate
+ * limiter are its gate. When an Origin header is present its
  * host must equal the request's Host header; when Origin
  * is absent but a Referer is present, the same check
  * applies to the Referer. A mismatch (or a source that
@@ -445,6 +460,7 @@ class DashboardServer(
 
     private fun reasonFor(status: Int): String = when (status) {
         200 -> "OK"
+        204 -> "No Content"
         303 -> "See Other"
         400 -> "Bad Request"
         401 -> "Unauthorized"
@@ -465,8 +481,16 @@ class DashboardServer(
         // different host than the request's own Host header
         // is not this dashboard's browser talking, whatever
         // it asks for.
-        if (request.method == "POST" && !originAllowed(request)) {
+        if (request.method == "POST" && request.path != "/signin" &&
+            !originAllowed(request)
+        ) {
             return Response(403, DashboardPages.forbidden(theme, pageLayout()))
+        }
+        // The site icon: answered directly with no content,
+        // in every gate state, so a browser asking for it
+        // is never redirected through the sign in page.
+        if (request.method == "GET" && request.path == "/favicon.ico") {
+            return Response(204, "")
         }
         // The theme switch sits on every page, so its post is
         // answered in every gate state (see the class doc).
@@ -702,28 +726,14 @@ class DashboardServer(
             "/signin" -> if (authed) {
                 redirect("/")
             } else {
-                // Serving the sign in page mints the anonymous
-                // double submit token: cookie and hidden field
-                // carry the same value, and the post must
-                // present both. The token's hash is recorded in
-                // the store at the same moment (dashboard web
-                // app build), so the proof is judged against a
-                // durable record: an app restart between the
-                // serve and the post no longer wipes the proof
-                // the browser is holding, which is what kept
-                // refusing real sign ins whenever the app died
-                // between the two.
-                val anon = PasswordChain.newSessionToken(random)
-                val now = nowMs()
-                store.addAnonProof(
-                    PasswordChain.hashToken(anon), now + ANON_PROOF_TTL_MS, now
-                )
+                // The sign in page mints nothing and sets no
+                // cookie: the form posts the password alone
+                // and the password chain judges it, so the
+                // saved login road passes from the owner's
+                // phone browser and the Phoenix browser alike.
                 Response(
                     200,
-                    DashboardPages.signIn(
-                        theme, null, pageLayout(), csrfToken = anon
-                    ),
-                    cookies = listOf(cookieHeader(ANON_COOKIE_NAME, anon))
+                    DashboardPages.signIn(theme, null, pageLayout())
                 )
             }
             "/" -> if (authed) {
@@ -1378,25 +1388,11 @@ class DashboardServer(
         // not, and it sends the browser to the setup page.
         val record = store.passwordRecord()
             ?: return redirect("/")
-        // The double submit check stands in front of the
-        // password: the anonymous token cookie set when the
-        // sign in page was served and the form's hidden field
-        // must both be present and equal, and the token's
-        // hash must match a proof the store recorded when
-        // the page was served (dashboard web app build: the
-        // record is what carries the proof across an app
-        // restart; a token nobody recorded, however well
-        // formed, is refused). A post that fails it is not
-        // a password guess, so it never touches the failure
-        // counter above; it is simply refused.
-        val anonCookie = request.cookie(ANON_COOKIE_NAME)
-        val anonField = request.form[CSRF_FIELD]
-        if (anonCookie.isNullOrEmpty() || anonField.isNullOrEmpty() ||
-            !tokensEqual(anonCookie, anonField) ||
-            !store.hasAnonProof(PasswordChain.hashToken(anonCookie), now)
-        ) {
-            return Response(403, DashboardPages.forbidden(theme, pageLayout()))
-        }
+        // No proof token stands in front of the password:
+        // the password chain and the rate limiter are the
+        // whole gate, by the owner's direction, so the
+        // saved login passes from any browser that can post
+        // the form, cookie or no cookie.
         val presented = request.form["password"] ?: ""
         if (!PasswordChain.verify(presented, record)) {
             synchronized(limiter) {
@@ -1406,15 +1402,10 @@ class DashboardServer(
                     limiter.cooldownUntil = now + cooldownMs
                 }
             }
-            // The same anonymous token rides the re-rendered
-            // form: the double submit already proved this
-            // browser holds the cookie, so the retry posts
-            // the pair again without a fresh page load.
             return Response(
                 401,
                 DashboardPages.signIn(
-                    theme, "That password does not match.", pageLayout(),
-                    csrfToken = anonCookie
+                    theme, "That password does not match.", pageLayout()
                 )
             )
         }
@@ -1422,9 +1413,6 @@ class DashboardServer(
             limiter.failures = 0
             limiter.cooldownUntil = 0
         }
-        // The proof is spent: a successful sign in consumes
-        // it, so the same pair can never sign in twice.
-        store.removeAnonProof(PasswordChain.hashToken(anonCookie))
         val token = PasswordChain.newSessionToken(random)
         val csrfToken = PasswordChain.newSessionToken(random)
         store.addSession(
@@ -1572,17 +1560,19 @@ class DashboardServer(
          * raw token; only its hash is stored, on the session
          * record). */
         const val CSRF_COOKIE_NAME = "agt_dash_csrf"
-        /** The cookie carrying the anonymous double submit
-         * token for the sign in form. */
+        /** The cookie that once carried the anonymous
+         * double submit token for the sign in form. Sign in
+         * no longer mints or checks it; the name stays so a
+         * successful sign in and a sign out still clear any
+         * stale copy an older build left in a browser. */
         const val ANON_COOKIE_NAME = "agt_dash_anon"
         /** The form field every state changing form carries
          * its token in, the sign in form included. */
         const val CSRF_FIELD = "csrf"
         const val SESSION_TTL_MS = 12L * 60 * 60 * 1000
-        /** How long a minted sign in proof stays acceptable:
-         * long enough for a slow owner and an app restart in
-         * between, short enough that a stale page is no use
-         * to anyone else. */
+        /** The life a minted sign in proof once carried.
+         * No proof is minted any more; the value stays for
+         * the store records older builds wrote. */
         const val ANON_PROOF_TTL_MS = 60L * 60 * 1000
         /** The terminal long poll's longest hold, kept well
          * under the socket timeout so the answer always

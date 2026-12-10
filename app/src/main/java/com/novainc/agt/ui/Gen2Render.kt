@@ -507,10 +507,25 @@ private fun Gen2NodeContent(node: FeatureNode, env: RenderEnv) {
         // Display
         is Heading -> {
             val size = when (node.level) { 1 -> 20.sp; 2 -> 17.sp; else -> 15.sp }
-            Text(env.textOf(node.text), color = AgtColors.TextPrimary, fontSize = size, fontWeight = FontWeight.Bold)
+            Text(
+                env.textOf(node.text),
+                color = AgtColors.TextPrimary,
+                fontSize = size,
+                fontWeight = FontWeight.Bold,
+                maxLines = node.maxLines ?: Int.MAX_VALUE,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
         }
         is Caption -> {
-            Text(env.textOf(node.text), color = AgtColors.TextDim, fontSize = 12.sp)
+            // A capped caption draws the approved one line card
+            // form even when live data carries a long paragraph.
+            Text(
+                env.textOf(node.text),
+                color = AgtColors.TextDim,
+                fontSize = 12.sp,
+                maxLines = node.maxLines ?: Int.MAX_VALUE,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
         }
         is MonoText -> {
             Text(env.textOf(node.text), color = AgtColors.TextPrimary, fontSize = 13.sp, fontFamily = FontFamily.Monospace)

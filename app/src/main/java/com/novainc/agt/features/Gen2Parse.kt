@@ -570,10 +570,23 @@ class Gen2Parse(
             "heading" -> {
                 val level = obj.longOrNull("level") ?: 1L
                 if (level !in 1..3) return skip("heading level out of range")
+                val cap = obj.longOrNull("maxLines")
+                if (obj.has("maxLines") && (cap == null || cap !in 1..10)) {
+                    return skip("heading maxLines out of range")
+                }
                 val t = textOf() ?: return skip("heading has no text")
-                Heading(t, level.toInt())
+                Heading(t, level.toInt(), cap?.toInt())
             }
-            "caption" -> Caption(textOf() ?: return skip("caption has no text"))
+            "caption" -> {
+                val cap = obj.longOrNull("maxLines")
+                if (obj.has("maxLines") && (cap == null || cap !in 1..10)) {
+                    return skip("caption maxLines out of range")
+                }
+                Caption(
+                    textOf() ?: return skip("caption has no text"),
+                    cap?.toInt()
+                )
+            }
             "monoText" -> MonoText(textOf() ?: return skip("monoText has no text"))
             "quote" -> Quote(textOf() ?: return skip("quote has no text"))
             "copyText" -> CopyText(textOf() ?: return skip("copyText has no text"))

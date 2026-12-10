@@ -237,30 +237,16 @@ class DashboardServerTest {
         }
     }
 
-    /** One sign in attempt the way a browser makes it: load
-     * the sign in page, take the anonymous double submit
-     * token it sets, and post the password with the token as
-     * both the cookie and the form field. A dashboard in its
-     * first run state serves no sign in page (it redirects
-     * to the setup page), so it sets no token; the post then
-     * goes without the pair and is redirected like every
-     * other request in that state. */
-    private fun signIn(f: Fixture, presented: String): HttpResult {
-        val page = http(f.port, "GET", "/signin")
-        val anon = page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
-        return if (anon != null) {
-            http(
-                f.port, "POST", "/signin",
-                form = mapOf("password" to presented, "csrf" to anon),
-                rawCookie = "${DashboardServer.ANON_COOKIE_NAME}=$anon"
-            )
-        } else {
-            http(
-                f.port, "POST", "/signin",
-                form = mapOf("password" to presented)
-            )
-        }
-    }
+    /** One sign in attempt the way a browser makes it: post
+     * the password alone. No cookie and no token field ride
+     * along, by design, so the saved login passes from any
+     * browser. In the first run state the post is redirected
+     * to the setup page like every other request there. */
+    private fun signIn(f: Fixture, presented: String): HttpResult =
+        http(
+            f.port, "POST", "/signin",
+            form = mapOf("password" to presented)
+        )
 
     private fun sessionCookie(f: Fixture): String {
         val result = signIn(f, password)
@@ -920,58 +906,42 @@ class DashboardServerTest {
     }
 
     @Test
-    fun signInNeedsTheDoubleSubmitPair() {
+    fun signInNeedsOnlyThePassword() {
         val f = Fixture(setPassword = true)
         try {
-            // Serving the page sets the anonymous token as a
-            // cookie and embeds the same value in the form.
+            // Serving the page mints nothing: no proof cookie
+            // and no token field for a browser to lose.
             val page = http(f.port, "GET", "/signin")
             assertEquals(200, page.status)
-            val anon = page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
-            assertNotNull(anon)
-            assertTrue(page.body.contains("""name="csrf" value="$anon""""))
-            val anonSetCookie = page.headers["set-cookie"] ?: ""
-            assertTrue(anonSetCookie.contains("HttpOnly"))
-            assertTrue(anonSetCookie.contains("Secure"))
-
-            // No pair at all: refused before the password is
-            // even judged, and no failure is counted (the
-            // right pair still signs in below).
-            val bare = http(
-                f.port, "POST", "/signin",
-                form = mapOf("password" to password)
+            assertEquals(
+                null, page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
             )
-            assertEquals(403, bare.status)
-            // Cookie without the matching field: refused.
-            val half = http(
-                f.port, "POST", "/signin",
-                form = mapOf("password" to password, "csrf" to "different"),
-                rawCookie = "${DashboardServer.ANON_COOKIE_NAME}=$anon"
-            )
-            assertEquals(403, half.status)
-            // Field without the cookie: refused.
-            val otherHalf = http(
-                f.port, "POST", "/signin",
-                form = mapOf("password" to password, "csrf" to anon!!)
-            )
-            assertEquals(403, otherHalf.status)
-            assertTrue(
-                DashboardSettingsAccess.storedSessions(f.store.load()).isEmpty()
-            )
-            // The matching pair with the right password signs
-            // in, and the anonymous cookie is cleared as the
-            // session and CSRF cookies land.
+            assertFalse(page.body.contains("name=\"csrf\""))
+            // The site icon answers directly with no content.
+            val icon = http(f.port, "GET", "/favicon.ico")
+            assertEquals(204, icon.status)
+            // The password alone signs in, and the session and
+            // CSRF cookies land with their attributes standing.
             val ok = http(
                 f.port, "POST", "/signin",
-                form = mapOf("password" to password, "csrf" to anon),
-                rawCookie = "${DashboardServer.ANON_COOKIE_NAME}=$anon"
+                form = mapOf("password" to password)
             )
             assertEquals(303, ok.status)
             assertNotNull(ok.cookieValue(DashboardServer.COOKIE_NAME))
             assertNotNull(ok.cookieValue(DashboardServer.CSRF_COOKIE_NAME))
-            assertEquals(
-                "", ok.cookieValue(DashboardServer.ANON_COOKIE_NAME)
+            val setCookie = ok.headers["set-cookie"] ?: ""
+            assertTrue(setCookie.contains("HttpOnly"))
+            assertTrue(setCookie.contains("SameSite=Strict"))
+            assertTrue(setCookie.contains("Secure"))
+            // The wrong password is refused as a wrong
+            // password and mints no session.
+            val wrong = http(
+                f.port, "POST", "/signin",
+                form = mapOf("password" to "not the password")
             )
+            assertEquals(401, wrong.status)
+            assertTrue(wrong.body.contains("That password does not match."))
+            assertEquals(null, wrong.cookieValue(DashboardServer.COOKIE_NAME))
         } finally {
             f.close()
         }

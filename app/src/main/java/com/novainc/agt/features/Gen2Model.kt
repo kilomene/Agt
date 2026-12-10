@@ -190,8 +190,17 @@ data class ListMove(
 
 // ---- Generation 2 nodes: display ----
 
-data class Heading(val text: Gen2Value, val level: Int) : FeatureNode()
-data class Caption(val text: Gen2Value) : FeatureNode()
+data class Heading(
+    val text: Gen2Value,
+    val level: Int,
+    /** Optional line cap. Null keeps the older uncapped drawing. */
+    val maxLines: Int? = null
+) : FeatureNode()
+data class Caption(
+    val text: Gen2Value,
+    /** Optional line cap. Null keeps the older uncapped drawing. */
+    val maxLines: Int? = null
+) : FeatureNode()
 data class MonoText(val text: Gen2Value) : FeatureNode()
 data class Quote(val text: Gen2Value) : FeatureNode()
 data class LinkText(

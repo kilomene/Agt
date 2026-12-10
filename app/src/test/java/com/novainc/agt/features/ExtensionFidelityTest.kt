@@ -467,4 +467,18 @@ class ExtensionFidelityTest {
         assertEquals(1, screen.nodes.size)
         assertEquals(2, notes.size)
     }
+
+    @Test
+    fun cardTextLineCapsParseAndDefaultUncapped() {
+        val screen = parseScreen(
+            """[{"type":"heading","level":3,"maxLines":1,
+                "text":{"item":"name"}},
+               {"type":"caption","maxLines":1,
+                "text":{"item":"description"}},
+               {"type":"caption","text":"plain"}]"""
+        )
+        assertEquals(1, (screen.nodes[0] as Heading).maxLines)
+        assertEquals(1, (screen.nodes[1] as Caption).maxLines)
+        assertNull((screen.nodes[2] as Caption).maxLines)
+    }
 }

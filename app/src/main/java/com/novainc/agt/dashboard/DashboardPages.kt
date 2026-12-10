@@ -205,8 +205,8 @@ h1{font-size:25px;margin:0 0 4px}
 .metric-head svg{width:18px;height:18px;color:var(--gold);flex:0 0 18px}
 .metric-value{font-size:32px;font-weight:700;margin-top:8px;line-height:1.1}
 .metric-value .unit{font-size:15px;font-weight:600;color:var(--dim);margin-left:5px}
-.spark{width:100%;height:30px;display:block;margin-top:10px}
-.track{height:7px;border-radius:99px;background:var(--bg);border:1px solid var(--border);margin-top:12px;overflow:hidden}
+.spark{width:100%;height:64px;display:block;margin-top:12px}
+.track{height:10px;border-radius:99px;background:var(--bg);border:1px solid var(--border);margin-top:12px;overflow:hidden}
 .fill{height:100%;background:var(--gold);width:var(--w,0%)}
 .fill.green{background:var(--emerald)}
 .fill.amber{background:var(--amber)}
@@ -416,14 +416,14 @@ function gb(b){return fmt1(b/1073741824);}
 function rateParts(bps){if(bps>=1048576){return [fmt1(bps/1048576),'MB/s'];}if(bps>=1024){return [fmt1(bps/1024),'KB/s'];}return [String(bps),'B/s'];}
 function rate(bps){var p=rateParts(bps);return p[0]+' '+p[1];}
 function uptime(ms){var m=Math.floor(ms/60000);var d=Math.floor(m/1440);var h=Math.floor((m%1440)/60);var mm=m%60;if(d>0){return d+' d '+h+' h';}if(h>0){return h+' h '+mm+' m';}return mm+' m';}
-function sparkPoints(vals){if(!vals||vals.length<2){return '';}var min=Math.min.apply(null,vals);var max=Math.max.apply(null,vals);var span=max-min;var out=[];for(var i=0;i<vals.length;i++){var x=2+(96/(vals.length-1))*i;var f=span>0?(vals[i]-min)/span:0.5;var y=2+24*(1-f);out.push(x.toFixed(1)+','+y.toFixed(1));}return out.join(' ');}
-function setVal(key,val,unit){var el=document.getElementById('mv-'+key);if(!el){return;}el.innerHTML='';el.appendChild(document.createTextNode(val));var u=document.createElement('span');u.className='unit';u.textContent=unit;el.appendChild(u);}
+function sparkPoints(vals){if(!vals||vals.length<2){return '';}var min=Math.min.apply(null,vals);var max=Math.max.apply(null,vals);var span=max-min;var out=[];for(var i=0;i<vals.length;i++){var x=2+(96/(vals.length-1))*i;var f=span>0?(vals[i]-min)/span:0.5;var y=3+50*(1-f);out.push(x.toFixed(1)+','+y.toFixed(1));}return out.join(' ');}
+function sparkArea(pts){if(!pts){return '';}var a=pts.split(' ');return a[0].split(',')[0]+',56 '+pts+' '+a[a.length-1].split(',')[0]+',56';}function sparkGrid(){return '<line x1="0" y1="14" x2="100" y2="14" stroke="var(--border)" stroke-width="0.6"/><line x1="0" y1="28" x2="100" y2="28" stroke="var(--border)" stroke-width="0.6"/><line x1="0" y1="42" x2="100" y2="42" stroke="var(--border)" stroke-width="0.6"/><line x1="0" y1="55.4" x2="100" y2="55.4" stroke="var(--border)" stroke-width="0.8"/>';}function setVal(key,val,unit){var el=document.getElementById('mv-'+key);if(!el){return;}el.innerHTML='';el.appendChild(document.createTextNode(val));var u=document.createElement('span');u.className='unit';u.textContent=unit;el.appendChild(u);}
 function setBar(key,pct){var el=document.getElementById('mb-'+key);if(el&&pct!==null&&pct!==undefined){el.style.setProperty('--w',Math.max(0,Math.min(100,Math.round(pct)))+'%');}}
 function setCap(key,text){var el=document.getElementById('mc-'+key);if(el){el.textContent=text;}}
 function paintOverview(d){var hero=document.getElementById('ov-hero-sub');if(!hero){return;}hero.textContent=d.running+' of '+d.total+' services running'+(d.uptimeMs!==null?' · up '+uptime(d.uptimeMs):'');var line=document.getElementById('ov-line');if(line){var parts=[];parts.push(d.model||d.deviceId);if(d.android){parts.push('Android '+d.android);}if(d.uptimeMs!==null){parts.push('up '+uptime(d.uptimeMs));}line.textContent=parts.join(' · ');}
-if(d.cpuPercent!==null){setVal('cpu',fmt1(d.cpuPercent),'%');var svg=document.getElementById('ms-cpu');if(svg){var pts=sparkPoints(d.cpuSeries);svg.innerHTML=pts?'<polyline points="'+pts+'" fill="none" stroke="var(--gold)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>':'';}if(d.cpuCores!==null){setCap('cpu','AGT servers, '+d.cpuCores+' cores');}}
+if(d.cpuPercent!==null){setVal('cpu',fmt1(d.cpuPercent),'%');var svg=document.getElementById('ms-cpu');if(svg){var pts=sparkPoints(d.cpuSeries);svg.innerHTML=pts?sparkGrid()+'<polygon points="'+sparkArea(pts)+'" fill="var(--gold)" fill-opacity="0.16"/><polyline points="'+pts+'" fill="none" stroke="var(--gold)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>':'';}if(d.cpuCores!==null){setCap('cpu','AGT servers, '+d.cpuCores+' cores');}}
 var temp=d.cpuTempC!==null?d.cpuTempC:d.batteryTempC;if(temp!==null){setVal('temperature',fmt1(temp),'°C');setBar('temperature',temp);if(d.cpuTempC!==null&&d.batteryTempC!==null){setCap('temperature','CPU, battery '+fmt1(d.batteryTempC)+' °C');}}
-if(d.downBps!==null){var p=rateParts(d.downBps);setVal('network',p[0],p[1]);var nsvg=document.getElementById('ms-network');if(nsvg){var s='';var dp=sparkPoints(d.downSeries);var up=sparkPoints(d.upSeries);if(dp){s+='<polyline points="'+dp+'" fill="none" stroke="var(--emerald)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>';}if(up){s+='<polyline points="'+up+'" fill="none" stroke="var(--gold)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>';}nsvg.innerHTML=s;}if(d.upBps!==null){setCap('network','Upload '+rate(d.upBps)+' · whole phone');}}
+if(d.downBps!==null){var p=rateParts(d.downBps);setVal('network',p[0],p[1]);var nsvg=document.getElementById('ms-network');if(nsvg){var s=sparkGrid();var dp=sparkPoints(d.downSeries);var up=sparkPoints(d.upSeries);if(dp){s+='<polygon points="'+sparkArea(dp)+'" fill="var(--emerald)" fill-opacity="0.14"/><polyline points="'+dp+'" fill="none" stroke="var(--emerald)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>';}if(up){s+='<polyline points="'+up+'" fill="none" stroke="var(--gold)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>';}nsvg.innerHTML=s;}if(d.upBps!==null){setCap('network','Upload '+rate(d.upBps)+' · whole phone');}}
 if(d.batteryPercent!==null){setVal('battery',String(d.batteryPercent),'%');setBar('battery',d.batteryPercent);if(d.batteryCharging!==null){setCap('battery',d.batteryCharging?'Charging':'On battery');}}
 if(d.memoryUsed!==null&&d.memoryTotal!==null){setVal('memory',gb(d.memoryUsed),'/ '+gb(d.memoryTotal)+' GB');setBar('memory',d.memoryPercent);if(d.memoryFree!==null){setCap('memory',gb(d.memoryFree)+' GB free');}}
 if(d.storageUsed!==null&&d.storageTotal!==null){setVal('storage',gb(d.storageUsed),'/ '+gb(d.storageTotal)+' GB');setBar('storage',d.storagePercent);if(d.storageFree!==null){setCap('storage',gb(d.storageFree)+' GB free');}}
@@ -596,10 +596,24 @@ $appScript
         stroke: String,
         id: String = ""
     ): String {
-        val points = MetricFormat.sparklinePoints(values)
+        val points = MetricFormat.sparklinePoints(values, 100, 56)
         if (points.isEmpty()) return ""
         val idAttr = if (id.isEmpty()) "" else """ id="$id""""
-        return """<svg class="spark"$idAttr viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="$points" fill="none" stroke="$stroke" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
+        return """<svg class="spark"$idAttr viewBox="0 0 100 56" preserveAspectRatio="none" aria-hidden="true">${sparkGrid()}<polygon points="${sparkArea(points)}" fill="$stroke" fill-opacity="0.16"/><polyline points="$points" fill="none" stroke="$stroke" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
+    }
+
+    /** The chart grid behind a metric sparkline: three
+     * faint rules and the baseline, so the line reads as a
+     * chart at a glance instead of a scratch. */
+    private fun sparkGrid(): String =
+        """<line x1="0" y1="14" x2="100" y2="14" stroke="var(--border)" stroke-width="0.6"/><line x1="0" y1="28" x2="100" y2="28" stroke="var(--border)" stroke-width="0.6"/><line x1="0" y1="42" x2="100" y2="42" stroke="var(--border)" stroke-width="0.6"/><line x1="0" y1="55.4" x2="100" y2="55.4" stroke="var(--border)" stroke-width="0.8"/>"""
+
+    /** The filled area under a sparkline: the line points
+     * closed down to the baseline. */
+    private fun sparkArea(points: String): String {
+        val first = points.substringBefore(' ').substringBefore(',')
+        val last = points.substringAfterLast(' ').substringBefore(',')
+        return "$first,56 $points $last,56"
     }
 
     /** A pure CSS progress bar at a real percent: the
@@ -631,20 +645,20 @@ $appScript
         first: List<Double>,
         second: List<Double>
     ): String {
-        val firstPoints = MetricFormat.sparklinePoints(first)
-        val secondPoints = MetricFormat.sparklinePoints(second)
+        val firstPoints = MetricFormat.sparklinePoints(first, 100, 56)
+        val secondPoints = MetricFormat.sparklinePoints(second, 100, 56)
         if (firstPoints.isEmpty() && secondPoints.isEmpty()) return ""
         val firstLine = if (firstPoints.isEmpty()) {
             ""
         } else {
-            """<polyline points="$firstPoints" fill="none" stroke="var(--emerald)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"""
+            """<polygon points="${sparkArea(firstPoints)}" fill="var(--emerald)" fill-opacity="0.14"/><polyline points="$firstPoints" fill="none" stroke="var(--emerald)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>"""
         }
         val secondLine = if (secondPoints.isEmpty()) {
             ""
         } else {
-            """<polyline points="$secondPoints" fill="none" stroke="var(--gold)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"""
+            """<polyline points="$secondPoints" fill="none" stroke="var(--gold)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>"""
         }
-        return """<svg class="spark" id="ms-network" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">$firstLine$secondLine</svg>"""
+        return """<svg class="spark" id="ms-network" viewBox="0 0 100 56" preserveAspectRatio="none" aria-hidden="true">${sparkGrid()}$firstLine$secondLine</svg>"""
     }
 
     /** A progress bar the live script can repaint: the same
@@ -821,12 +835,12 @@ $errorHtml
         return shell("Set up", theme, "", authed = false, body = body, layout = layout)
     }
 
-    /** The sign in page. [csrfToken] is the anonymous double
-     * submit token the server minted when it served this
-     * page: it rides here as a hidden field and in a cookie,
-     * and the sign in post must present both halves matching
-     * (see DashboardServer). Empty renders no field, and such
-     * a form's post is refused. */
+    /** The sign in page. The form posts the password alone:
+     * no token field, no cookie to return, so the saved
+     * login passes from any browser (see DashboardServer).
+     * [csrfToken] stays only so an older caller passing one
+     * still renders the field it asked for; the server
+     * passes none. */
     fun signIn(
         theme: String,
         error: String?,

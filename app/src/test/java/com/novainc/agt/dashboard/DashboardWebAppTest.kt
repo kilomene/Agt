@@ -16,11 +16,11 @@ import java.util.concurrent.atomic.AtomicLong
  * The dashboard web app build over real loopback sockets:
  * the live Overview endpoint behind the session gate, the
  * fragment answers the shell page swaps in place, the
- * terminal's streaming endpoints, and the sign in proof
- * surviving an app restart (a new server over the same
- * store file), which is the failure that kept refusing
- * real sign ins whenever the app died between the sign in
- * page loading and its post arriving.
+ * terminal's streaming endpoints, and sign in passing
+ * with the password alone from any browser shape, across
+ * an app restart included: the anonymous proof cookie
+ * this form once required kept refusing real sign ins
+ * whenever a browser did not return it exactly as minted.
  */
 class DashboardWebAppTest {
 
@@ -216,13 +216,9 @@ class DashboardWebAppTest {
     /** Sign in and answer the session cookie pair a browser
      * would carry: the session token and the CSRF token. */
     private fun signIn(f: Fixture): Pair<String, String> {
-        val page = http(f.port, "GET", "/signin")
-        val anon = page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
-        assertNotNull(anon)
         val result = http(
             f.port, "POST", "/signin",
-            form = mapOf("password" to password, "csrf" to anon!!),
-            rawCookie = "${DashboardServer.ANON_COOKIE_NAME}=$anon"
+            form = mapOf("password" to password)
         )
         assertEquals(303, result.status)
         val session = result.cookieValue(DashboardServer.COOKIE_NAME)
@@ -355,10 +351,10 @@ class DashboardWebAppTest {
         }
     }
 
-    // ---- the proof across a restart ----
+    // ---- sign in passes from any browser ----
 
     @Test
-    fun signInProofSurvivesAnAppRestart() {
+    fun signInNeedsNoCookieAndSurvivesAnAppRestart() {
         val dir = Files.createTempDirectory("dashboard-webapp-restart").toFile()
         val f = Fixture(dir)
         try {
@@ -366,51 +362,52 @@ class DashboardWebAppTest {
                 PasswordChain.create(password, iterations = 5_000)
             )
             f.start()
+            // The page mints nothing: no proof cookie, no
+            // token field for a browser to lose or overwrite.
             val page = http(f.port, "GET", "/signin")
-            val anon = page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
-            assertNotNull(anon)
+            assertEquals(200, page.status)
+            assertEquals(
+                null, page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
+            )
+            assertFalse(page.body.contains("name=\"csrf\""))
+            // The site icon is answered directly, never
+            // redirected through the sign in page.
+            val icon = http(f.port, "GET", "/favicon.ico")
+            assertEquals(204, icon.status)
 
             // The app dies and a new server starts over the
-            // same store file: the browser still holds the
-            // proof pair the dead process served.
+            // same store file. The password alone still
+            // signs in, with no cookie carried across.
             f.stop()
             f.start()
-
             val result = http(
                 f.port, "POST", "/signin",
-                form = mapOf("password" to password, "csrf" to anon!!),
-                rawCookie = "${DashboardServer.ANON_COOKIE_NAME}=$anon"
+                form = mapOf("password" to password)
             )
             assertEquals(303, result.status)
             assertNotNull(result.cookieValue(DashboardServer.COOKIE_NAME))
 
-            // And the spent proof cannot sign in a second time.
-            val replay = http(
+            // A sandboxed frame sends an Origin of null; the
+            // saved login road passes that shape too.
+            val framed = http(
                 f.port, "POST", "/signin",
-                form = mapOf("password" to password, "csrf" to anon),
-                rawCookie = "${DashboardServer.ANON_COOKIE_NAME}=$anon"
+                form = mapOf("password" to password),
+                extraHeaders = mapOf("Origin" to "null")
             )
-            assertEquals(403, replay.status)
+            assertEquals(303, framed.status)
+
+            // The wrong password is still refused as a wrong
+            // password, and mints no session.
+            val wrong = http(
+                f.port, "POST", "/signin",
+                form = mapOf("password" to "not the password")
+            )
+            assertEquals(401, wrong.status)
+            assertTrue(wrong.body.contains("That password does not match."))
+            assertEquals(null, wrong.cookieValue(DashboardServer.COOKIE_NAME))
         } finally {
             f.stop()
             dir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun unrecordedProofPairIsRefused() {
-        val f = newFixture()
-        try {
-            val forged = "a-token-nobody-minted"
-            val result = http(
-                f.port, "POST", "/signin",
-                form = mapOf("password" to password, "csrf" to forged),
-                rawCookie = "${DashboardServer.ANON_COOKIE_NAME}=$forged"
-            )
-            assertEquals(403, result.status)
-        } finally {
-            f.stop()
-            f.dir.deleteRecursively()
         }
     }
 }

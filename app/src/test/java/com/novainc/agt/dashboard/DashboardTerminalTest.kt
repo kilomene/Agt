@@ -297,16 +297,10 @@ class DashboardTerminalTest {
     }
 
     private fun sessionCookie(f: Fixture): String {
-        // The browser flow: load the sign in page, take the
-        // anonymous double submit token it sets, and post the
-        // password with the token as cookie and field.
-        val page = http(f.port, "GET", "/signin")
-        val anon = page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
-        assertNotNull(anon)
+        // The browser flow: post the password alone.
         val result = http(
             f.port, "POST", "/signin",
-            form = mapOf("password" to password, "csrf" to anon!!),
-            rawCookie = "${DashboardServer.ANON_COOKIE_NAME}=$anon"
+            form = mapOf("password" to password)
         )
         assertEquals(303, result.status)
         val cookie = result.cookieValue(DashboardServer.COOKIE_NAME)

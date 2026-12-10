@@ -451,20 +451,13 @@ class DashboardSectionsTest {
         }
     }
 
-    /** One sign in attempt the way a browser makes it: load
-     * the sign in page, take the anonymous double submit
-     * token it sets, and post the password with the token as
-     * both the cookie and the form field. */
-    private fun signInAttempt(f: Fixture, presented: String): HttpResult {
-        val page = http(f.port, "GET", "/signin")
-        val anon = page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
-        assertNotNull(anon)
-        return http(
+    /** One sign in attempt the way a browser makes it: post
+     * the password alone, no cookie and no token field. */
+    private fun signInAttempt(f: Fixture, presented: String): HttpResult =
+        http(
             f.port, "POST", "/signin",
-            form = mapOf("password" to presented, "csrf" to anon!!),
-            rawCookie = "${DashboardServer.ANON_COOKIE_NAME}=$anon"
+            form = mapOf("password" to presented)
         )
-    }
 
     private fun sessionCookie(f: Fixture, presented: String = password): String {
         val result = signInAttempt(f, presented)
