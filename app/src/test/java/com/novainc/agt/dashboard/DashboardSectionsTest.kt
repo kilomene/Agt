@@ -778,6 +778,34 @@ class DashboardSectionsTest {
     }
 
     @Test
+    fun storageReaderRootsComeFromTheProvider() {
+        // Regression: the reader's provider property once
+        // shared the roots() name, so the call inside roots()
+        // resolved to the function itself and opening Storage
+        // recursed until the stack overflowed and killed the
+        // app. The provider name now stands apart, and this
+        // read answers the provider's list.
+        val reader = DashboardStorageReader(
+            rootsProvider = {
+                listOf(
+                    StorageRoot("downloads", "Downloads"),
+                    StorageRoot("deployment:d1", "Deployment plain app")
+                )
+            },
+            dirFor = { null }
+        )
+        assertEquals(
+            listOf("downloads", "deployment:d1"),
+            reader.roots().map { it.key }
+        )
+        val broken = DashboardStorageReader(
+            rootsProvider = { throw IllegalStateException("no store") },
+            dirFor = { null }
+        )
+        assertTrue(broken.roots().isEmpty())
+    }
+
+    @Test
     fun storagePagesRenderRootsAndEntries() {
         val f = Fixture()
         try {

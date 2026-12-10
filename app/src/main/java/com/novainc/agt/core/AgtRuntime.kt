@@ -155,7 +155,7 @@ class AgtRuntime private constructor(private val context: Context) {
      * on every read. */
     val dashboardStorageReader =
         com.novainc.agt.dashboard.DashboardStorageReader(
-            roots = {
+            rootsProvider = {
                 val roots = mutableListOf(
                     com.novainc.agt.dashboard.StorageRoot(
                         "downloads", "Downloads"

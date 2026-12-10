@@ -528,12 +528,17 @@ class RuntimeDashboardActions(
  * exactly as that source reports them.
  */
 class DashboardStorageReader(
-    private val roots: () -> List<StorageRoot>,
+    // Named apart from the roots() function on purpose: a
+    // constructor property called roots makes the call inside
+    // roots() resolve to the function itself, and the Storage
+    // section recursed until the stack overflowed and killed
+    // the app. The provider name keeps the two apart.
+    private val rootsProvider: () -> List<StorageRoot>,
     private val dirFor: (String) -> File?
 ) {
     fun roots(): List<StorageRoot> =
         try {
-            roots()
+            rootsProvider()
         } catch (e: Exception) {
             emptyList()
         }
