@@ -419,11 +419,12 @@ function uptime(ms){var m=Math.floor(ms/60000);var d=Math.floor(m/1440);var h=Ma
 function sparkPoints(vals){if(!vals||vals.length<2){return '';}var min=Math.min.apply(null,vals);var max=Math.max.apply(null,vals);var span=max-min;var out=[];for(var i=0;i<vals.length;i++){var x=2+(96/(vals.length-1))*i;var f=span>0?(vals[i]-min)/span:0.5;var y=3+50*(1-f);out.push(x.toFixed(1)+','+y.toFixed(1));}return out.join(' ');}
 function sparkArea(pts){if(!pts){return '';}var a=pts.split(' ');return a[0].split(',')[0]+',56 '+pts+' '+a[a.length-1].split(',')[0]+',56';}function sparkGrid(){return '<line x1="0" y1="14" x2="100" y2="14" stroke="var(--border)" stroke-width="0.6"/><line x1="0" y1="28" x2="100" y2="28" stroke="var(--border)" stroke-width="0.6"/><line x1="0" y1="42" x2="100" y2="42" stroke="var(--border)" stroke-width="0.6"/><line x1="0" y1="55.4" x2="100" y2="55.4" stroke="var(--border)" stroke-width="0.8"/>';}function setVal(key,val,unit){var el=document.getElementById('mv-'+key);if(!el){return;}el.innerHTML='';el.appendChild(document.createTextNode(val));var u=document.createElement('span');u.className='unit';u.textContent=unit;el.appendChild(u);}
 function setBar(key,pct){var el=document.getElementById('mb-'+key);if(el&&pct!==null&&pct!==undefined){el.style.setProperty('--w',Math.max(0,Math.min(100,Math.round(pct)))+'%');}}
+function ensureSvg(id,key){var svg=document.getElementById(id);if(svg){return svg;}var card=qs('[data-metric="'+key+'"]');if(!card){return null;}svg=document.createElement('svg');svg.setAttribute('class','spark');svg.setAttribute('id',id);svg.setAttribute('viewBox','0 0 100 56');svg.setAttribute('preserveAspectRatio','none');var cap=document.getElementById('mc-'+key);if(cap){card.insertBefore(svg,cap);}else{card.appendChild(svg);}return svg;}
 function setCap(key,text){var el=document.getElementById('mc-'+key);if(el){el.textContent=text;}}
 function paintOverview(d){var hero=document.getElementById('ov-hero-sub');if(!hero){return;}hero.textContent=d.running+' of '+d.total+' services running'+(d.uptimeMs!==null?' · up '+uptime(d.uptimeMs):'');var line=document.getElementById('ov-line');if(line){var parts=[];parts.push(d.model||d.deviceId);if(d.android){parts.push('Android '+d.android);}if(d.uptimeMs!==null){parts.push('up '+uptime(d.uptimeMs));}line.textContent=parts.join(' · ');}
-if(d.cpuPercent!==null){setVal('cpu',fmt1(d.cpuPercent),'%');var svg=document.getElementById('ms-cpu');if(svg){var pts=sparkPoints(d.cpuSeries);svg.innerHTML=pts?sparkGrid()+'<polygon points="'+sparkArea(pts)+'" fill="var(--gold)" fill-opacity="0.16"/><polyline points="'+pts+'" fill="none" stroke="var(--gold)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>':'';}if(d.cpuCores!==null){setCap('cpu','AGT servers, '+d.cpuCores+' cores');}}
+if(d.cpuPercent!==null||(d.cpuSeries&&d.cpuSeries.length>1)){if(d.cpuPercent!==null){setVal('cpu',fmt1(d.cpuPercent),'%');}var svg=ensureSvg('ms-cpu','cpu');if(svg){var pts=sparkPoints(d.cpuSeries);svg.innerHTML=pts?sparkGrid()+'<polygon points="'+sparkArea(pts)+'" fill="var(--gold)" fill-opacity="0.16"/><polyline points="'+pts+'" fill="none" stroke="var(--gold)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>':sparkGrid();}if(d.cpuCores!==null){setCap('cpu','AGT servers, '+d.cpuCores+' cores');}}
 var temp=d.cpuTempC!==null?d.cpuTempC:d.batteryTempC;if(temp!==null){setVal('temperature',fmt1(temp),'°C');setBar('temperature',temp);if(d.cpuTempC!==null&&d.batteryTempC!==null){setCap('temperature','CPU, battery '+fmt1(d.batteryTempC)+' °C');}}
-if(d.downBps!==null){var p=rateParts(d.downBps);setVal('network',p[0],p[1]);var nsvg=document.getElementById('ms-network');if(nsvg){var s=sparkGrid();var dp=sparkPoints(d.downSeries);var up=sparkPoints(d.upSeries);if(dp){s+='<polygon points="'+sparkArea(dp)+'" fill="var(--emerald)" fill-opacity="0.14"/><polyline points="'+dp+'" fill="none" stroke="var(--emerald)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>';}if(up){s+='<polyline points="'+up+'" fill="none" stroke="var(--gold)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>';}nsvg.innerHTML=s;}if(d.upBps!==null){setCap('network','Upload '+rate(d.upBps)+' · whole phone');}}
+if(d.downBps!==null||(d.downSeries&&d.downSeries.length>1)){if(d.downBps!==null){var p=rateParts(d.downBps);setVal('network',p[0],p[1]);}var nsvg=ensureSvg('ms-network','network');if(nsvg){var s=sparkGrid();var dp=sparkPoints(d.downSeries);var up=sparkPoints(d.upSeries);if(dp){s+='<polygon points="'+sparkArea(dp)+'" fill="var(--emerald)" fill-opacity="0.14"/><polyline points="'+dp+'" fill="none" stroke="var(--emerald)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>';}if(up){s+='<polyline points="'+up+'" fill="none" stroke="var(--gold)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>';}nsvg.innerHTML=s;}if(d.upBps!==null){setCap('network','Upload '+rate(d.upBps)+' · whole phone');}}
 if(d.batteryPercent!==null){setVal('battery',String(d.batteryPercent),'%');setBar('battery',d.batteryPercent);if(d.batteryCharging!==null){setCap('battery',d.batteryCharging?'Charging':'On battery');}}
 if(d.memoryUsed!==null&&d.memoryTotal!==null){setVal('memory',gb(d.memoryUsed),'/ '+gb(d.memoryTotal)+' GB');setBar('memory',d.memoryPercent);if(d.memoryFree!==null){setCap('memory',gb(d.memoryFree)+' GB free');}}
 if(d.storageUsed!==null&&d.storageTotal!==null){setVal('storage',gb(d.storageUsed),'/ '+gb(d.storageTotal)+' GB');setBar('storage',d.storagePercent);if(d.storageFree!==null){setCap('storage',gb(d.storageFree)+' GB free');}}
@@ -597,9 +598,14 @@ $appScript
         id: String = ""
     ): String {
         val points = MetricFormat.sparklinePoints(values, 100, 56)
-        if (points.isEmpty()) return ""
         val idAttr = if (id.isEmpty()) "" else """ id="$id""""
-        return """<svg class="spark"$idAttr viewBox="0 0 100 56" preserveAspectRatio="none" aria-hidden="true">${sparkGrid()}<polygon points="${sparkArea(points)}" fill="$stroke" fill-opacity="0.16"/><polyline points="$points" fill="none" stroke="$stroke" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
+        // The chart element always renders, empty grid
+        // included: a missing element was the trap that
+        // left Overview chartless on first paint and gave
+        // the live script nothing to fill.
+        val line = if (points.isEmpty()) "" else
+            """<polygon points="${sparkArea(points)}" fill="$stroke" fill-opacity="0.16"/><polyline points="$points" fill="none" stroke="$stroke" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>"""
+        return """<svg class="spark"$idAttr viewBox="0 0 100 56" preserveAspectRatio="none" aria-hidden="true">${sparkGrid()}$line</svg>"""
     }
 
     /** The chart grid behind a metric sparkline: three
@@ -647,7 +653,8 @@ $appScript
     ): String {
         val firstPoints = MetricFormat.sparklinePoints(first, 100, 56)
         val secondPoints = MetricFormat.sparklinePoints(second, 100, 56)
-        if (firstPoints.isEmpty() && secondPoints.isEmpty()) return ""
+        // Always render the chart box, grid included, even
+        // before either series can draw a line.
         val firstLine = if (firstPoints.isEmpty()) {
             ""
         } else {
@@ -689,14 +696,17 @@ $appScript
         fun on(key: String): Boolean = widgets == null || key in widgets
         val cards = StringBuilder()
 
-        if (on("cpu")) metrics.cpuLoadPercent?.let { cpu ->
+        if (on("cpu")) {
             val cap = metrics.cpuCores?.let {
                 captionLive("AGT servers, $it cores", "cpu")
-            } ?: ""
+            } ?: captionLive("AGT servers", "cpu")
             cards.append(
                 metricCard(
                     ICON_CPU, "CPU load",
-                    MetricFormat.oneDecimal(cpu), "%",
+                    metrics.cpuLoadPercent?.let {
+                        MetricFormat.oneDecimal(it)
+                    } ?: "waiting",
+                    if (metrics.cpuLoadPercent != null) "%" else "",
                     sparkline(metrics.cpuSeries, "var(--gold)", "ms-cpu") + cap,
                     key = "cpu"
                 )
@@ -724,8 +734,10 @@ $appScript
             )
         }
 
-        if (on("network")) metrics.networkDownBps?.let { down ->
-            val (value, unit) = MetricFormat.rateParts(down)
+        if (on("network")) {
+            val (value, unit) = metrics.networkDownBps?.let {
+                MetricFormat.rateParts(it)
+            } ?: ("waiting" to "")
             val cap = metrics.networkUpBps?.let {
                 captionLive("Upload ${MetricFormat.rate(it)} · whole phone", "network")
             } ?: captionLive("Whole phone", "network")
@@ -1413,7 +1425,7 @@ $rows
     private fun chart(values: List<Double>, stroke: String): String {
         val points = MetricFormat.sparklinePoints(values, 300, 80)
         if (points.isEmpty()) {
-            return """<div class="empty">No samples yet. The series builds as dashboard pages are viewed.</div>"""
+            return """<svg class="chart" viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="20" x2="300" y2="20" stroke="var(--border)" stroke-width="0.6"/><line x1="0" y1="40" x2="300" y2="40" stroke="var(--border)" stroke-width="0.6"/><line x1="0" y1="60" x2="300" y2="60" stroke="var(--border)" stroke-width="0.6"/><line x1="0" y1="79.4" x2="300" y2="79.4" stroke="var(--border)" stroke-width="0.8"/></svg><div class="metric-cap">No samples yet. The series builds in the background.</div>"""
         }
         return """<svg class="chart" viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true"><polyline points="$points" fill="none" stroke="$stroke" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
     }

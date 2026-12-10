@@ -62,12 +62,26 @@ object TunnelPlan {
      * system ones. PRoot 5.3.0 rejects a "--" separator before the
      * command, so there is none. The --dns-resolver-addrs flags
      * stay: they cover the SRV stage, the binds cover the rest. */
+    /** Edge protocol choice, explicit in the command so a
+     * future measured flip is one value, never a rewrite.
+     * QUIC stays the default in this build: the protocol
+     * has not been measured against HTTP2 on this phone
+     * and network yet, and an unmeasured flip could trade
+     * one drop class for another. */
+    enum class Protocol(val flagValue: String) {
+        QUIC("quic"),
+        HTTP2("http2")
+    }
+
+    val DEFAULT_PROTOCOL = Protocol.QUIC
+
     fun prootCommand(
         prootPath: String,
         hostsPath: String,
         resolvPath: String,
         cloudflaredPath: String,
-        dnsResolverAddrs: List<String>
+        dnsResolverAddrs: List<String>,
+        protocol: Protocol = DEFAULT_PROTOCOL
     ): List<String> {
         val cmd = mutableListOf(
             prootPath,
@@ -78,7 +92,8 @@ object TunnelPlan {
             "-b", "/proc",
             "-b", "/sys",
             cloudflaredPath,
-            "tunnel", "run"
+            "tunnel", "run",
+            "--protocol", protocol.flagValue
         )
         for (addr in dnsResolverAddrs) {
             cmd += "--dns-resolver-addrs"
@@ -86,4 +101,44 @@ object TunnelPlan {
         }
         return cmd
     }
+
+    /** What one cloudflared output line means for tunnel
+     * truth (tunnel foundation build, 2026-12-10). The old
+     * reader only ever moved state toward CONNECTED, so a
+     * dropped edge read connected forever. Now a
+     * disconnect or error line moves state out of
+     * CONNECTED the moment it lands. */
+    enum class LineMeaning { REGISTERED, DROPPED, TROUBLE, OTHER }
+
+    fun classifyLine(line: String): LineMeaning {
+        val lower = line.lowercase()
+        return when {
+            line.contains("Registered tunnel connection") ->
+                LineMeaning.REGISTERED
+            lower.contains("disconnected") ||
+                lower.contains("connection terminated") ||
+                lower.contains("lost connection") ||
+                lower.contains("no more connections") ||
+                lower.contains("failed to connect") ||
+                lower.contains("unable to reach") ->
+                LineMeaning.DROPPED
+            lower.contains("error") || lower.contains("failed") ->
+                LineMeaning.TROUBLE
+            else -> LineMeaning.OTHER
+        }
+    }
+
+    /** Restart delay after a cloudflared exit: one second
+     * first, doubling to a bounded thirty second cap, so
+     * a dropped tunnel is back fast and a hard failure
+     * still never thrashes. */
+    const val RESTART_FIRST_MS = 1_000L
+    const val RESTART_CAP_MS = 30_000L
+
+    fun nextBackoffMs(currentMs: Long): Long =
+        (currentMs * 2).coerceIn(RESTART_FIRST_MS, RESTART_CAP_MS)
+
+    /** Failed edge probes in a row that prove the edge is
+     * gone and earn a cloudflared restart. */
+    const val PROBE_FAILURE_LIMIT = 3
 }

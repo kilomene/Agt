@@ -54,6 +54,24 @@ class DashboardPagesTest {
         assertFalse(html.contains("<script src"))
     }
 
+    @Test
+    fun overviewAlwaysRendersChartElements() {
+        val status = HostStatus(
+            deviceId = "agt-test", deploymentsRunning = 1,
+            deploymentsTotal = 1, jobsTotal = 0,
+            addonsTotal = 0, specVersion = 26
+        )
+        val html = DashboardPages.home(
+            status, DeviceMetrics.EMPTY,
+            DashboardSettingsAccess.THEME_DARK
+        )
+        // First paint, no samples yet: both chart boxes
+        // exist with their grid, ready for the live script.
+        assertTrue(html.contains("id=\"ms-cpu\""))
+        assertTrue(html.contains("id=\"ms-network\""))
+        assertTrue(html.contains("ensureSvg"))
+    }
+
     /** A full metrics reading for the Overview tests: every
      * figure the reference design's cards carry. */
     private fun fullMetrics(): DeviceMetrics = DeviceMetrics(
@@ -147,9 +165,10 @@ class DashboardPagesTest {
             plainStatus(), DeviceMetrics.EMPTY,
             DashboardSettingsAccess.THEME_DARK
         )
-        // No metrics section at all, and no invented figure.
-        assertFalse(html.contains("class=\"metrics\""))
-        assertFalse(html.contains("CPU load"))
+        // CPU and network chart cards always render with
+        // their chart boxes; no invented figure anywhere.
+        assertTrue(html.contains("id=\"ms-cpu\""))
+        assertTrue(html.contains("id=\"ms-network\""))
         assertFalse(html.contains("Temperature"))
         assertFalse(html.contains("Battery"))
         assertFalse(html.contains("Memory in use"))

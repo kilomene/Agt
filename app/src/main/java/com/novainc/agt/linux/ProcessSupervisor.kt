@@ -478,19 +478,15 @@ class ProcessSupervisor(
      * service last ran: anything not deliberately stopped. Running,
      * starting and crash-looping all restore; each re-earns its
      * status under the watcher like any fresh start. */
-    fun restoreAll() {
-        if (!linux.isInstalled()) return
-        val deployments = store.loadDeployments()
+    /** Deployments eligible for restore, with the same
+     * owner revalidation restoreAll always applied. */
+    private fun restoreEligible(): List<Deployment> {
+        if (!linux.isInstalled()) return emptyList()
         val admitted = admittedAgentIds
-        for (d in deployments) {
-            // A soft-deleted deployment (grammar generation 2) is
-            // absent for every purpose until restored.
+        val out = mutableListOf<Deployment>()
+        for (d in store.loadDeployments()) {
             if (d.deletedAt != null) continue
             if (admitted != null) {
-                // A revoked agent's deployments are not restored
-                // (P0.7). The main agent and phone owner deployments
-                // always restore; the provider, when set, decides
-                // for admitted agents.
                 val owner = DeploymentEngine.storedOwner(d)
                 if (owner.isNotEmpty() &&
                     owner != com.novainc.agt.agent.AgentTrust.MAIN_AGENT_ID &&
@@ -500,7 +496,34 @@ class ProcessSupervisor(
                     continue
                 }
             }
-            if (d.status != "stopped") {
+            if (d.status != "stopped") out.add(d)
+        }
+        return out
+    }
+
+    fun restoreAll() {
+        for (d in restoreEligible()) {
+            try {
+                start(d)
+            } catch (e: Exception) {
+                appendLog(d.id, "[agt] restore failed: ${e.message}\n")
+            }
+        }
+    }
+
+    /** Staggered restore (tunnel foundation build): the
+     * same eligible set, started one at a time with a
+     * breath between, so a process restart does not spike
+     * CPU and memory launching every deployment at once
+     * while the tunnel and dashboard are still coming up.
+     * No deployment is dropped; each start is attempted
+     * and failures log exactly as restoreAll logs them. */
+    fun restoreAllStaggered(staggerMs: Long = 2_000L) {
+        val eligible = restoreEligible()
+        if (eligible.isEmpty()) return
+        scope.launch {
+            for ((index, d) in eligible.withIndex()) {
+                if (index > 0) delay(staggerMs)
                 try {
                     start(d)
                 } catch (e: Exception) {

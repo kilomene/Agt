@@ -395,7 +395,10 @@ class AgtRuntime private constructor(private val context: Context) {
      * across page renders; a render with no interval behind
      * it simply shows no rate yet. */
     val deviceMetricsReader = com.novainc.agt.dashboard.AndroidDeviceMetrics(
-        context.applicationContext
+        context.applicationContext,
+        seriesFile = java.io.File(
+            context.applicationContext.filesDir, "metric-series.txt"
+        )
     )
     /** The dashboard terminal's shells (deploy platform,
      * item 24): one keeper session per dashboard session,
@@ -834,6 +837,7 @@ class AgtRuntime private constructor(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var syncJob: Job? = null
+    private var featurePollJob: Job? = null
     private var hostId: String? = null
 
     /** Per deployment log upload offsets: how many characters of
@@ -1268,8 +1272,22 @@ class AgtRuntime private constructor(private val context: Context) {
         tunnel.start(scope, AgtConfig.TUNNEL_TOKEN)
     }
 
-    /** Start everything the host needs: supervisor restore, legs, jobs. */
+    private fun screenOn(): Boolean = try {
+        val pm = context.getSystemService(Context.POWER_SERVICE)
+            as android.os.PowerManager
+        pm.isInteractive
+    } catch (e: Exception) {
+        true
+    }
+
+    /** Start everything the host needs. Order is the
+     * foundation: tunnel, dashboard and intake first, so
+     * the roads back in stand before the heavy restore
+     * work begins; deployment restore staggers after. */
     fun startAll() {
+        try { dashboardServer.start() } catch (e: Exception) { }
+        try { intakeServer.start() } catch (e: Exception) { }
+        tunnel.start(scope, AgtConfig.TUNNEL_TOKEN)
         wireAlerts()
         // Vault migration (design rule 6): any plain interim
         // secret files left by the pre-vault secrets path are
@@ -1312,24 +1330,15 @@ class AgtRuntime private constructor(private val context: Context) {
                 .map { it.agentId }
                 .toSet()
         }
-        supervisor.restoreAll()
+        supervisor.restoreAllStaggered()
         // Instance group balancers (item 12): one listener per
         // stored group on its public port. Targets are read
         // live per connection, so starting the listeners after
         // the restore is ordering enough; a group whose port is
         // momentarily taken retries on the sync cadence below.
         try { groupBalancers.reconcile() } catch (e: Exception) { }
-        // The dashboard's web server: loopback only, behind
-        // its password gate. A bind failure is logged by the
-        // server itself and never gates the start.
-        try { dashboardServer.start() } catch (e: Exception) { }
-        // The desk intake door: loopback only, behind its
-        // Ed25519 signature gate. A bind failure is logged by
-        // the server itself and never gates the start.
-        try { intakeServer.start() } catch (e: Exception) { }
-        // The tunnel token is baked into the build from the CI secret.
-        // No Settings entry exists and none is needed.
-        tunnel.start(scope, AgtConfig.TUNNEL_TOKEN)
+        // Dashboard, intake and tunnel already started at
+        // the top of startAll, before the restore work.
         // Linux is part of the app, not an optional extra the owner
         // installs by hand: the bootstrap ships inside the APK, so
         // first start extracts it automatically in the background.
@@ -1372,9 +1381,10 @@ class AgtRuntime private constructor(private val context: Context) {
             }
         }
         firebase.start(scope, deviceId()) { telemetryJson() }
-        scope.launch {
+        featurePollJob?.cancel()
+        featurePollJob = scope.launch {
             while (isActive) {
-                delay(15_000)
+                delay(CadencePolicy.featurePollMs(screenOn()))
                 try { featureFetcher?.poll() } catch (e: Exception) { }
             }
         }
@@ -1405,7 +1415,12 @@ class AgtRuntime private constructor(private val context: Context) {
                 } catch (e: Exception) {
                     // Sync failure is not fatal: the next cycle retries.
                 }
-                delay(30_000)
+                // The metric series build in the background
+                // on the sync cadence, not only when a
+                // dashboard page happens to be viewed.
+                try { deviceMetricsReader.sampleBackground() }
+                catch (e: Exception) { }
+                delay(CadencePolicy.syncMs(screenOn()))
             }
         }
     }
@@ -1482,6 +1497,7 @@ class AgtRuntime private constructor(private val context: Context) {
     }
 
     fun stopAll() {
+        featurePollJob?.cancel()
         syncJob?.cancel()
         triggersJob?.cancel()
         jobEngine.stop()

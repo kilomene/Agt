@@ -45,9 +45,40 @@ import java.io.File
  */
 class AndroidDeviceMetrics(
     context: Context,
-    private val sampler: MetricSampler = MetricSampler()
+    private val sampler: MetricSampler = MetricSampler(),
+    private val seriesFile: File? = null
 ) {
     private val appContext: Context = context.applicationContext
+
+    init {
+        // First paint after process death draws the line
+        // from the persisted series, not an empty card.
+        seriesFile?.let { sampler.seed(MetricSeriesStore.load(it)) }
+    }
+
+    /** Background sample from the sync cycle: counters
+     * and memory only, no page render needed, so the
+     * series build while nobody watches and persist for
+     * the next process life. */
+    fun sampleBackground() {
+        try {
+            val am = appContext.getSystemService(Context.ACTIVITY_SERVICE)
+                as? ActivityManager
+            if (am != null) {
+                val info = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(info)
+                if (info.totalMem > 0) {
+                    MetricFormat.percent(
+                        (info.totalMem - info.availMem).coerceAtLeast(0L),
+                        info.totalMem
+                    )?.let { sampler.addMemoryPoint(it) }
+                }
+            }
+        } catch (e: Exception) {
+        }
+        sampleCounters()
+        seriesFile?.let { MetricSeriesStore.save(it, sampler.snapshot()) }
+    }
 
     fun read(): DeviceMetrics {
         val battery = batteryIntent()

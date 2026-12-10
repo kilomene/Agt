@@ -111,6 +111,23 @@ class MetricSampler(private val capacity: Int = DEFAULT_CAPACITY) {
         return snapshotLocked()
     }
 
+    /** Seed the series from a persisted snapshot (the
+     * previous process life), bounded to capacity, oldest
+     * dropped first. Rates stay null until a real interval
+     * is measured in this life; only the drawn history
+     * carries over. */
+    @Synchronized
+    fun seed(snapshot: Snapshot) {
+        fun fill(points: ArrayDeque<Double>, values: List<Double>) {
+            points.clear()
+            values.takeLast(capacity).forEach { points.addLast(it) }
+        }
+        fill(cpuPoints, snapshot.cpuSeries)
+        fill(downPoints, snapshot.downSeries)
+        fill(upPoints, snapshot.upSeries)
+        fill(memoryPoints, snapshot.memorySeries)
+    }
+
     /** The current state without feeding a sample. */
     @Synchronized
     fun snapshot(): Snapshot = snapshotLocked()

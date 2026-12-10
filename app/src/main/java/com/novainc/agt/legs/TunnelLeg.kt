@@ -2,6 +2,7 @@ package com.novainc.agt.legs
 
 import android.content.Context
 import com.novainc.agt.core.AgtConfig
+import com.novainc.agt.core.CadencePolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,11 +75,45 @@ class TunnelLeg(private val context: Context) {
      * resolver addresses it was handed, survives to telemetry. */
     private val recentLines = ArrayDeque<String>()
 
-    /** Restart delay after a cloudflared exit: starts at 5s, doubles
-     * to a 60s cap, resets the moment a connection registers. A dead
-     * tunnel must keep retrying forever without thrashing. */
+    /** Restart delay after a cloudflared exit: one second
+     * first, doubling to a bounded cap, resets the moment
+     * a connection registers. A dead tunnel must come back
+     * fast and keep retrying forever without thrashing. */
     @Volatile
-    private var restartBackoffMs = 5_000L
+    private var restartBackoffMs = TunnelPlan.RESTART_FIRST_MS
+
+    /** Consecutive failed edge probes while connected. */
+    @Volatile
+    private var probeFailures = 0
+
+    /** The tunnel log on the phone: every cloudflared line
+     * and every exit reason, rotated at a bounded size, so
+     * a drop is diagnosable after the fact in the tunnel's
+     * own words instead of vanishing with the process. */
+    private fun appendTunnelLog(line: String) {
+        try {
+            val file = File(tunnelDir, "tunnel.log")
+            if (file.isFile && file.length() > 256_000L) {
+                val old = File(tunnelDir, "tunnel.log.1")
+                old.delete()
+                file.renameTo(old)
+            }
+            file.appendText(
+                java.text.SimpleDateFormat(
+                    "yyyy-MM-dd HH:mm:ss", java.util.Locale.US
+                ).format(java.util.Date()) + " " + line + "\n"
+            )
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun screenOn(): Boolean = try {
+        val pm = context.getSystemService(Context.POWER_SERVICE)
+            as android.os.PowerManager
+        pm.isInteractive
+    } catch (e: Exception) {
+        true
+    }
 
     fun recentOutput(): List<String> = synchronized(recentLines) { recentLines.toList() }
 
@@ -213,20 +248,38 @@ class TunnelLeg(private val context: Context) {
                             recentLines.addLast(line)
                             while (recentLines.size > 40) recentLines.removeFirst()
                         }
-                        if (line.contains("Registered tunnel connection")) {
-                            restartBackoffMs = 5_000L
-                            _state.value = State.CONNECTED
-                            _detail.value = "Connected as ${AgtConfig.TUNNEL_HOSTNAME}"
-                        } else if (line.contains("error", ignoreCase = true) ||
-                            line.contains("failed", ignoreCase = true)
-                        ) {
-                            _detail.value = line.take(200)
+                        appendTunnelLog(line)
+                        when (TunnelPlan.classifyLine(line)) {
+                            TunnelPlan.LineMeaning.REGISTERED -> {
+                                restartBackoffMs = TunnelPlan.RESTART_FIRST_MS
+                                probeFailures = 0
+                                _state.value = State.CONNECTED
+                                _detail.value = "Connected as ${AgtConfig.TUNNEL_HOSTNAME}"
+                            }
+                            TunnelPlan.LineMeaning.DROPPED -> {
+                                // Tunnel truth: a dropped edge
+                                // leaves CONNECTED at once.
+                                // cloudflared retries inside
+                                // the process, so the honest
+                                // state is STARTING again.
+                                if (_state.value == State.CONNECTED) {
+                                    _state.value = State.STARTING
+                                }
+                                _detail.value = line.take(200)
+                            }
+                            TunnelPlan.LineMeaning.TROUBLE -> {
+                                if (_state.value == State.CONNECTED) {
+                                    _state.value = State.STARTING
+                                }
+                                _detail.value = line.take(200)
+                            }
+                            TunnelPlan.LineMeaning.OTHER -> { }
                         }
                     }
                 }.apply { isDaemon = true; start() }
                 watcher = scope.launch {
                     while (isActive) {
-                        delay(5000)
+                        delay(CadencePolicy.tunnelProbeMs(screenOn()))
                         if (proc.isAlive && _state.value != State.CONNECTED &&
                             procStartMs > 0L &&
                             System.currentTimeMillis() - procStartMs > 90_000L
@@ -250,8 +303,22 @@ class TunnelLeg(private val context: Context) {
                                     s.connect(java.net.InetSocketAddress("region1.v2.argotunnel.com", 7844), 3000)
                                 }
                                 _latencyMs.value = System.currentTimeMillis() - t0
+                                probeFailures = 0
                             } catch (e: Exception) {
-                                // No measurement this cycle: keep the last real one.
+                                // A failed probe counts toward
+                                // the restart decision; it is
+                                // never ignored while the state
+                                // claims CONNECTED.
+                                probeFailures += 1
+                                if (probeFailures >= TunnelPlan.PROBE_FAILURE_LIMIT) {
+                                    probeFailures = 0
+                                    _state.value = State.STARTING
+                                    _detail.value =
+                                        "edge probe failed ${TunnelPlan.PROBE_FAILURE_LIMIT} times; restarting cloudflared"
+                                    appendTunnelLog(_detail.value)
+                                    try { proc.destroy() } catch (e2: Exception) { }
+                                    continue
+                                }
                             }
                         }
                         if (!proc.isAlive) {
@@ -259,8 +326,9 @@ class TunnelLeg(private val context: Context) {
                             val lastLine = synchronized(recentLines) { recentLines.lastOrNull() } ?: ""
                             _detail.value = "cloudflared exited (code ${proc.exitValue()}); restarting" +
                                 if (lastLine.isNotEmpty()) ". Last output: ${lastLine.take(140)}" else ""
+                            appendTunnelLog(_detail.value)
                             val waitMs = restartBackoffMs
-                            restartBackoffMs = (restartBackoffMs * 2).coerceAtMost(60_000L)
+                            restartBackoffMs = TunnelPlan.nextBackoffMs(restartBackoffMs)
                             delay(waitMs)
                             if (isActive) start(scope, token)
                             break
@@ -277,7 +345,7 @@ class TunnelLeg(private val context: Context) {
                 // path, forever, unless the leg was stopped on
                 // purpose meanwhile.
                 val waitMs = restartBackoffMs
-                restartBackoffMs = (restartBackoffMs * 2).coerceAtMost(60_000L)
+                restartBackoffMs = TunnelPlan.nextBackoffMs(restartBackoffMs)
                 scope.launch {
                     delay(waitMs)
                     if (!stopped) start(scope, token)

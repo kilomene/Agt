@@ -188,9 +188,18 @@ class AgtService : Service() {
                         applicationContext,
                         "heartbeat #$beat  uptime ${upSec}s  link ${networkMonitor?.reconnector?.state?.value}  wakelock=${if (_wakeLockHeld.value) "held" else "off"}  wifilock=${if (wifiLock?.isHeld == true) "held" else "off"}  $legs"
                     )
-                    // The persistent notification is a live instrument,
-                    // not a static label: refresh its line every beat.
-                    try {
+                    // The persistent notification is a live
+                    // instrument, not a static label. With the
+                    // screen on it refreshes every beat; with
+                    // the screen off it refreshes one beat in
+                    // ten, and no deployment reload or widget
+                    // update burns screen off CPU in between.
+                    // MIUI kills for exactly that burn.
+                    val screenOn = try {
+                        getSystemService(PowerManager::class.java)
+                            ?.isInteractive ?: true
+                    } catch (e: Exception) { true }
+                    if (CadencePolicy.refreshInstruments(screenOn, beat)) try {
                         val deployments = runtime.store.loadDeployments()
                         val runningCount = deployments.count { it.status == "running" }
                         val line = WidgetStatus.statusLine(true, runningCount, deployments.size) +
@@ -199,8 +208,10 @@ class AgtService : Service() {
                         nm?.notify(NOTIFICATION_ID, buildNotification(line))
                     } catch (e: Exception) {
                     }
-                    com.novainc.agt.ui.AgtWidget.updateAll(applicationContext)
-                    delay(HEARTBEAT_MS)
+                    if (CadencePolicy.refreshInstruments(screenOn, beat)) {
+                        com.novainc.agt.ui.AgtWidget.updateAll(applicationContext)
+                    }
+                    delay(CadencePolicy.heartbeatMs(screenOn))
                 }
             }
         }
@@ -280,7 +291,6 @@ class AgtService : Service() {
     companion object {
         private const val CHANNEL_ID = "agt_host"
         private const val NOTIFICATION_ID = 1001
-        private const val HEARTBEAT_MS = 5_000L
 
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running.asStateFlow()
