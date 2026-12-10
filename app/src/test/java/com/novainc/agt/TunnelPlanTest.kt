@@ -77,7 +77,11 @@ class TunnelPlanTest {
         val cfIndex = cmd.indexOf("/data/app/lib/libcloudflared.so")
         assertEquals(listOf("tunnel", "run"), cmd.subList(cfIndex + 1, cfIndex + 3))
         assertEquals(
-            listOf("--dns-resolver-addrs", "192.168.1.1:53", "--dns-resolver-addrs", "1.1.1.1:53"),
+            listOf(
+                "--protocol", "quic",
+                "--dns-resolver-addrs", "192.168.1.1:53",
+                "--dns-resolver-addrs", "1.1.1.1:53"
+            ),
             cmd.subList(cfIndex + 3, cmd.size)
         )
     }
