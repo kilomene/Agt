@@ -143,8 +143,8 @@ class DashboardPcPagesTest {
         val screen = DashboardPcPages.page(
             paired("screen"), "dark", csrf = "token"
         )
-        assertTrue(screen.contains("Capture the screen"))
-        assertTrue(screen.contains("Send mouse"))
+        assertTrue(screen.contains("Capture now"))
+        assertTrue(screen.contains("Tap the picture to move and click"))
         assertTrue(screen.contains("Send keys"))
     }
 
