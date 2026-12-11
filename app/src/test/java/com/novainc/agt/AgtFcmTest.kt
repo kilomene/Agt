@@ -46,3 +46,35 @@ class AgtFcmTest {
         assertEquals("Real title", title)
     }
 }
+
+/** Firebase own road gate: doubt stores nothing. */
+class FirebaseKeyPushTest {
+    private val settings = com.novainc.agt.core.AgtSettings()
+    private fun data(ts: Long, sig: String = "AAAA") = mapOf(
+        "type" to "firebase_key", "token" to "tok", "ts" to ts.toString(), "sig" to sig
+    )
+
+    @Test
+    fun badSignatureRefused() {
+        org.junit.Assert.assertNull(
+            com.novainc.agt.legs.FirebaseKeyPush.accept(data(1000), settings, 1000)
+        )
+    }
+
+    @Test
+    fun staleTimestampRefused() {
+        org.junit.Assert.assertNull(
+            com.novainc.agt.legs.FirebaseKeyPush.accept(data(1000), settings, 2000)
+        )
+    }
+
+    @Test
+    fun wrongTypeAndMissingFieldsRefused() {
+        org.junit.Assert.assertNull(
+            com.novainc.agt.legs.FirebaseKeyPush.accept(mapOf("type" to "wake"), settings, 1000)
+        )
+        org.junit.Assert.assertNull(
+            com.novainc.agt.legs.FirebaseKeyPush.accept(emptyMap(), settings, 1000)
+        )
+    }
+}

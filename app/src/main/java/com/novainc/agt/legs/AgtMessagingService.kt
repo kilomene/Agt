@@ -2,6 +2,9 @@ package com.novainc.agt.legs
 
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import com.google.gson.JsonObject
+import com.novainc.agt.agent.AgentTrust
+import com.novainc.agt.core.AgtSettings
 import com.novainc.agt.core.AgtService
 import com.novainc.agt.core.AgtStore
 import com.novainc.agt.core.AlertNotifier
@@ -23,6 +26,12 @@ import kotlinx.coroutines.launch
  * 2. Data only {type: "wake"}: silently starts the foreground host
  *    service so the job engine polls the desk at once instead of waiting
  *    for the next cycle.
+ * 3. Data only {type: "firebase_key", token, ts, sig}: the Firebase
+ *    own road. Phoenix mints the custom token and pushes it straight
+ *    through FCM, signed with the main key over purpose, token and
+ *    timestamp. The phone verifies the main signature and a five
+ *    minute freshness window before storing, so renewal never waits
+ *    on desk job polling. The signed job kind stays as fallback.
  *
  * Token lifecycle: onNewToken stores the registration token in settings;
  * it rides every desk host heartbeat inside telemetry (fcmToken),
@@ -58,6 +67,24 @@ class AgtMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
         val data = message.data
+        if (data["type"] == "firebase_key" && message.notification == null) {
+            val store = AgtStore(applicationContext)
+            val accepted = FirebaseKeyPush.accept(
+                data, store.loadSettings(), System.currentTimeMillis() / 1000
+            )
+            if (accepted != null) {
+                store.updateSettings { s -> s.copy(firebaseToken = accepted) }
+                AgtService.start(applicationContext)
+                svcScope.launch {
+                    try {
+                        com.novainc.agt.core.AgtRuntime.peek()?.firebase?.refreshNow()
+                    } catch (e: Exception) {
+                        // The leg reads the stored key on its next cycle.
+                    }
+                }
+            }
+            return
+        }
         if (data["type"] == "wake" && message.notification == null) {
             // Silent wake: bring the host service up now.
             AgtService.start(applicationContext)
@@ -90,5 +117,26 @@ object FcmPayload {
             ?: data["body"]?.takeIf { it.isNotBlank() }
             ?: ""
         return title to body
+    }
+}
+
+/** Pure acceptance gate for the Firebase own road push, unit tested.
+ * Returns the token only when the shape is exact, the timestamp sits
+ * inside a five minute window either way, and the main key signature
+ * verifies over the canonical purpose token timestamp object. Any
+ * doubt returns null and nothing is stored. */
+object FirebaseKeyPush {
+    fun accept(data: Map<String, String>, settings: AgtSettings, nowSec: Long): String? {
+        if (data["type"] != "firebase_key") return null
+        val token = data["token"]?.takeIf { it.isNotBlank() } ?: return null
+        val ts = data["ts"]?.toLongOrNull() ?: return null
+        if (kotlin.math.abs(nowSec - ts) > 300) return null
+        val sig = data["sig"]?.takeIf { it.isNotBlank() } ?: return null
+        val signed = JsonObject().apply {
+            addProperty("purpose", "firebase_key")
+            addProperty("token", token)
+            addProperty("ts", ts)
+        }
+        return if (AgentTrust.verifyMainOnly(settings, signed, sig)) token else null
     }
 }
