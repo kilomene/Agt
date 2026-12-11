@@ -873,14 +873,10 @@ private class QrCameraController(
     private val mainHandler = Handler(context.mainLooper)
 
     override fun onSurfaceTextureAvailable(
-        surface: SurfaceTexture?,
+        surface: SurfaceTexture,
         width: Int,
         height: Int
     ) {
-        if (surface == null) {
-            fail("The camera preview could not start on this phone.")
-            return
-        }
         open(surface)
     }
 
