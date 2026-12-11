@@ -143,9 +143,13 @@ class DashboardPcPagesTest {
         val screen = DashboardPcPages.page(
             paired("screen"), "dark", csrf = "token"
         )
-        assertTrue(screen.contains("Capture now"))
-        assertTrue(screen.contains("Tap the picture to move and click"))
-        assertTrue(screen.contains("Send keys"))
+        assertFalse(screen.contains("Capture now"))
+        assertFalse(screen.contains("Scroll up"))
+        assertFalse(screen.contains("Scroll down"))
+        assertTrue(screen.contains("Trackpad mode"))
+        assertTrue(screen.contains("id=\"pc-special-keys\""))
+        assertTrue(screen.contains("Type here with your phone keyboard"))
+        assertFalse(screen.contains("Send keys"))
     }
 
     private fun ring(section: String): PcPageView =

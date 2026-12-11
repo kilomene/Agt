@@ -400,12 +400,28 @@ object DashboardPcPages {
         ) + errorCard(view) + list
     }
 
+    private fun pcSpecialKeys(): String {
+        val keys = listOf(
+            "esc" to "Esc", "tab" to "Tab", "ctrl" to "Ctrl",
+            "alt" to "Alt", "win" to "Win", "left" to "←",
+            "up" to "↑", "down" to "↓", "right" to "→",
+            "enter" to "Enter", "backspace" to "⌫"
+        )
+        return """<div class="pc-special-keys" id="pc-special-keys" aria-label="Special computer keys">""" +
+            keys.joinToString("") { (key, label) ->
+                val modifier = if (key in setOf("ctrl", "alt", "win")) {
+                    """ data-modifier="$key" aria-pressed="false""""
+                } else ""
+                """<button type="button" class="pc-special-key" data-key="$key"$modifier aria-label="$label key">$label</button>"""
+            } + "</div>"
+    }
+
     private fun screen(view: PcPageView, csrf: String): String {
         if (!view.paired) {
             return unpairedBlock(view, "See the computer screen here and drive mouse and keys.")
         }
         val picture = if (view.screenImage.isEmpty()) {
-            """<div class="empty" id="pc-screen-empty">No picture yet. Turn live view on or capture the screen and the full computer screen fills this space. Seeing the screen asks your word when the node holds it for approval.</div>"""
+            """<div class="empty" id="pc-screen-empty">The live picture is on its way and will fill this space. Seeing the screen asks your word when the node holds it for approval.</div>"""
         } else {
             """<div class="pc-screen-wrap"><img class="pc-screen" id="pc-screen-img" src="${esc(view.screenImage)}" alt="The full computer screen" draggable="false" data-screen-width="${view.screenWidth}" data-screen-height="${view.screenHeight}"><div class="pc-cursor" id="pc-cursor" aria-hidden="true"><svg viewBox="0 0 20 24" xmlns="http://www.w3.org/2000/svg"><path d="M3 2 L3 19 L7.5 14.8 L10.3 21.5 L13 20.4 L10.2 13.8 L16.5 13.8 Z" fill="#FFFFFF" stroke="#000000" stroke-width="1.3" stroke-linejoin="round"/></svg></div></div>"""
         }
@@ -414,36 +430,15 @@ object DashboardPcPages {
         } else {
             """<div class="metric-cap">${esc(view.screenNote)}</div>"""
         }
-        val capture = form(
-            csrf, "screen", "screen_capture",
-            """<button type="submit" class="mini-btn">Capture now</button>"""
-        )
-        val scrollUp = form(
-            csrf, "screen", "input_mouse",
-            hidden("mouseAction", "scroll") + hidden("direction", "up") +
-                hidden("amount", "3") +
-                """<button type="submit" class="mini-btn">Scroll up</button>"""
-        )
-        val scrollDown = form(
-            csrf, "screen", "input_mouse",
-            hidden("mouseAction", "scroll") + hidden("direction", "down") +
-                hidden("amount", "3") +
-                """<button type="submit" class="mini-btn">Scroll down</button>"""
-        )
         val keys = form(
             csrf, "screen", "input_keys",
-            """<label>Keys bar <input type="text" id="pc-keys-input" name="keys" placeholder="Type into the focused computer" autocomplete="off"></label><button type="submit" class="mini-btn">Send keys</button>"""
-        )
-        val enter = form(
-            csrf, "screen", "input_keys",
-            hidden("keys", "\n") +
-                """<button type="submit" class="mini-btn">Enter</button>"""
+            """<label class="pc-typing-label">Type here with your phone keyboard <input type="text" id="pc-keys-input" name="keys" placeholder="Tap here and type. Every keystroke goes to the computer live." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send"></label>"""
         )
         return head(
             view, "PC screen",
             "The full computer screen, live here. Trackpad mode drives the real mouse."
         ) + errorCard(view) + cordOutCard(view) +
-            """<div id="pc-screen-root"><div class="card pc-wide"><div class="label">Screen of ${esc(view.nodeName)}</div><div class="pc-mode" role="group" aria-label="Mouse mode"><button type="button" class="mini-btn pc-mode-btn" id="pc-mode-trackpad" aria-pressed="true">Trackpad</button><button type="button" class="mini-btn pc-mode-btn" id="pc-mode-direct" aria-pressed="false">Direct touch</button></div>$picture$note<div class="metric-cap" id="pc-screen-state">Trackpad mode. Drag a finger on the picture to move the cursor, tap to click, press and hold for right click, two fingers to scroll. The mouse pointer on the picture is the cursor.</div><div class="pc-actions"><label class="check-row"><input type="checkbox" id="pc-live-toggle"> Live view, refresh the picture</label>$capture$scrollUp$scrollDown</div><div class="metric-cap">This page sits behind your dashboard sign in, and screen and input ride the pair only. If the computer holds seeing or driving the screen for approval, nothing runs until you approve in Approvals, and live view stops and says so.</div></div><div class="card pc-wide pc-keys-bar"><div class="label">Keyboard</div><div class="pc-actions">$keys$enter</div><div class="metric-cap">Typing goes to whatever holds focus on the computer. Place the cursor and click first, then type here.</div></div></div>"""
+            """<div id="pc-screen-root"><div class="card pc-wide"><div class="label">Screen of ${esc(view.nodeName)}</div><div class="pc-mode" role="group" aria-label="Mouse mode"><button type="button" class="mini-btn pc-mode-btn" id="pc-mode-trackpad" aria-pressed="true">Trackpad</button><button type="button" class="mini-btn pc-mode-btn" id="pc-mode-direct" aria-pressed="false">Direct touch</button><span class="pc-live-state" id="pc-live-state">Live</span></div>$picture$note<div class="metric-cap" id="pc-screen-state">Trackpad mode. Drag a finger on the picture to move the cursor, tap to click, press and hold for right click, two fingers to scroll. The mouse pointer on the picture is the cursor.</div><div class="metric-cap">The picture refreshes on its own. Scroll with two fingers or the mouse wheel. This page sits behind your dashboard sign in, and screen and input ride the pair only. If the computer holds seeing or driving the screen for approval, nothing runs until you approve in Approvals.</div></div><div class="card pc-wide pc-keys-bar"><div class="label">Keyboard</div><div class="pc-actions">$keys</div><div class="metric-cap" id="pc-keyboard-state">Your phone keyboard drives the computer. Tap the typing field and every keystroke streams live. Tap Ctrl, Alt or Win first when you need a combo.</div>${pcSpecialKeys()}<div class="metric-cap">Typing goes to whatever holds focus on the computer. Place the cursor and click first, then type here.</div></div></div>"""
     }
 
     private fun usb(view: PcPageView): String {

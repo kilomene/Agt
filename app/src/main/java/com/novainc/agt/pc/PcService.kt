@@ -1195,6 +1195,38 @@ class PcService(private val client: PcNodeClient) {
                 "input_mouse" -> mouseAction(fields)
                 "input_keys" -> {
                     val keys = fields["keys"] ?: ""
+                    val key = fields["key"]?.trim()?.lowercase() ?: ""
+                    val modifiers = (fields["modifiers"] ?: "")
+                        .split(",").map { it.trim().lowercase() }
+                        .filter { it.isNotEmpty() }.distinct()
+                    val allowedModifiers = setOf("ctrl", "alt", "win", "shift")
+                    val allowedKeys = setOf(
+                        "esc", "tab", "caps", "enter", "backspace", "delete",
+                        "insert", "home", "end", "pageup", "pagedown",
+                        "left", "up", "down", "right", "space",
+                        "ctrl", "alt", "win", "shift"
+                    ) + (1..12).map { "f$it" } +
+                        "abcdefghijklmnopqrstuvwxyz0123456789`-=[]\\;',./"
+                            .map { it.toString() }
+                    if (modifiers.any { it !in allowedModifiers }) {
+                        return ActionResult(false, "That modifier is not known here. Nothing was sent.")
+                    }
+                    if (key.isNotEmpty()) {
+                        if (key !in allowedKeys) {
+                            return ActionResult(false, "That key is not known here. Nothing was sent.")
+                        }
+                        client.rpc("input.keys", JsonObject().apply {
+                            addProperty("text", "")
+                            addProperty("key", key)
+                            add("modifiers", com.google.gson.JsonArray().apply {
+                                modifiers.forEach { add(it) }
+                            })
+                            fields["approvalId"]?.takeIf {
+                                it.isNotEmpty()
+                            }?.let { addProperty("approvalId", it) }
+                        })
+                        return ActionResult(true, "Key sent to the computer.")
+                    }
                     if (keys.isEmpty()) {
                         return ActionResult(
                             false, "Type the keys to send."

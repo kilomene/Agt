@@ -440,16 +440,28 @@ class PcMultiRoadTest {
                 "input_keys", mapOf("keys" to "hello computer")
             ).ok
         )
+        assertTrue(
+            service.action(
+                "input_keys",
+                mapOf("key" to "c", "modifiers" to "ctrl,shift")
+            ).ok
+        )
+        assertFalse(
+            service.action(
+                "input_keys",
+                mapOf("key" to "launch", "modifiers" to "ctrl")
+            ).ok
+        )
         val methods = plains.map { it.get("method").asString }
         assertEquals(
             listOf(
                 "input.mouse", "input.mouse", "input.mouse",
                 "input.mouse", "input.mouse", "input.mouse",
-                "input.keys"
+                "input.keys", "input.keys"
             ),
             methods
         )
-        val actions = plains.dropLast(1).map {
+        val actions = plains.dropLast(2).map {
             it.getAsJsonObject("params").get("action").asString
         }
         assertEquals(
@@ -461,8 +473,14 @@ class PcMultiRoadTest {
         assertEquals(480, drag.get("toY").asInt)
         assertEquals(
             "hello computer",
-            plains.last().getAsJsonObject("params")
+            plains[plains.lastIndex - 1].getAsJsonObject("params")
                 .get("text").asString
+        )
+        val chord = plains.last().getAsJsonObject("params")
+        assertEquals("c", chord.get("key").asString)
+        assertEquals(
+            listOf("ctrl", "shift"),
+            chord.getAsJsonArray("modifiers").map { it.asString }
         )
         assertFalse(
             service.action(
@@ -486,10 +504,24 @@ class PcMultiRoadTest {
         val html = DashboardPcPages.page(view, "dark", "sidebar", "csrf sample")
         assertTrue(html.contains("id=\"pc-screen-img\""))
         assertTrue(html.contains("data-screen-width=\"1920\""))
-        assertTrue(html.contains("id=\"pc-live-toggle\""))
-        assertTrue(html.contains("Scroll up"))
-        assertTrue(html.contains("Scroll down"))
-        assertTrue(html.contains("Keys bar"))
+        assertFalse(html.contains("id=\"pc-live-toggle\""))
+        assertFalse(html.contains("Capture now"))
+        assertFalse(html.contains("Scroll up"))
+        assertFalse(html.contains("Scroll down"))
+        assertTrue(html.contains("id=\"pc-live-state\""))
+        assertTrue(html.contains("picture refreshes on its own"))
+        assertFalse(html.contains("id=\"pc-keyboard\""))
+        assertTrue(html.contains("id=\"pc-special-keys\""))
+        assertTrue(html.contains("Type here with your phone keyboard"))
+        assertTrue(html.contains("Every keystroke goes to the computer live"))
+        assertFalse(html.contains("Send keys"))
+        listOf("Esc", "Tab", "Ctrl", "Alt", "Win", "Enter").forEach {
+            assertTrue(it, html.contains(">" + it + "<"))
+        }
+        assertTrue(html.contains("data-key=\"backspace\""))
+        assertTrue(html.contains("data-key=\"left\""))
+        assertTrue(html.contains("data-modifier=\"ctrl\""))
+        assertTrue(html.contains("phone keyboard drives the computer"))
         assertTrue(html.contains("press and hold for right click"))
         assertTrue(html.contains("id=\"pc-mode-trackpad\""))
         assertTrue(html.contains("id=\"pc-mode-direct\""))
