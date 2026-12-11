@@ -503,6 +503,9 @@ class AgtRuntime private constructor(private val context: Context) {
             },
             pcActionPath = { op, fields ->
                 deviceServices.pcAction(op, fields)
+            },
+            pcRelayPath = { body ->
+                deviceServices.pcRelay(body)
             }
         )
     /** The dashboard's device metrics reader (dashboard

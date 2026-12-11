@@ -106,7 +106,9 @@ data class PcPageView(
     val chainSound: Boolean = true,
     val chainWords: String = "",
     val powerApproval: PcPowerApprovalView? = null,
-    val revokeName: String = ""
+    val revokeName: String = "",
+    val screenWidth: Int = 0,
+    val screenHeight: Int = 0
 ) {
     companion object {
         fun unpaired(section: String, pendingState: String = "",

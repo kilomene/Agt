@@ -25,6 +25,8 @@ import java.security.spec.ECPublicKeySpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
@@ -51,7 +53,17 @@ data class PcPairInfo(
     val address: String,
     val linkRoad: String,
     val pendingState: String,
-    val pendingNodeName: String
+    val pendingNodeName: String,
+    val addresses: List<PcAddressInfo> = emptyList(),
+    val roadsAvailable: List<String> = emptyList(),
+    val relayAvailable: Boolean = false
+)
+
+/** One road address the node named for itself, with the
+ * road word for that address. No key material rides here. */
+data class PcAddressInfo(
+    val address: String,
+    val road: String
 )
 
 /** One paired computer as lists may know it. No key
@@ -68,7 +80,10 @@ data class PcComputerInfo(
     val lastWordMs: Long,
     val selected: Boolean,
     val macAddresses: List<String>,
-    val state: String
+    val state: String,
+    val addresses: List<PcAddressInfo> = emptyList(),
+    val roadsAvailable: List<String> = emptyList(),
+    val relayAvailable: Boolean = false
 )
 
 /** Audit chain checking on the phone side, using exactly
@@ -182,6 +197,33 @@ class PcNodeClient(
     private val pendingFile = File(dir, "pending.json")
     private val random = SecureRandom()
 
+    /** Socket free proof seam. When set, one rpc road
+     * attempt hands its sealed envelope here by address
+     * word instead of opening a socket. Production
+     * leaves this empty and the socket road stands. */
+    internal var rpcTransportOverride:
+        ((String, JsonObject) -> JsonObject)? = null
+
+    /** How long one relay fallback waits for the node
+     * to poll and answer. Bounded at 25 seconds in
+     * production. Proof may shorten the wait. */
+    internal var relayWaitMs: Long = 25_000L
+
+    private class RelayWaiter(
+        val jobId: String,
+        val nodeId: String,
+        val envelope: JsonObject,
+        val deadlineMs: Long
+    ) {
+        val latch = CountDownLatch(1)
+        @Volatile var answer: JsonObject? = null
+        var claimed: Boolean = false
+    }
+
+    private val relayLock = Object()
+    private val relayQueue = mutableListOf<RelayWaiter>()
+    private val relaySeenNonces = LinkedHashMap<String, Long>()
+
     init {
         dir.mkdirs()
     }
@@ -200,7 +242,8 @@ class PcNodeClient(
         val version: String = "",
         val os: String = "",
         val macAddresses: List<String> = emptyList(),
-        val lastWordMs: Long = 0L
+        val lastWordMs: Long = 0L,
+        val addresses: List<PcAddressInfo> = emptyList()
     ) {
         val id: String
             get() = nodeId.ifEmpty { nodeName.lowercase() + "@" + address }
@@ -230,13 +273,16 @@ class PcNodeClient(
                 if (item.isJsonPrimitive) macs += item.asString
             }
         }
+        val address = obj.text("address")
+        val linkRoad = obj.text("linkRoad").ifEmpty { "wifi" }
+        val book = parseAddressEntries(obj.get("addresses"))
         return Stored(
-            address = obj.text("address"),
+            address = address,
             nodeName = obj.text("nodeName"),
             nodePublicKey = decode64(obj.text("nodePublicKey")),
             phonePublicKey = decode64(obj.text("phonePublicKey")),
             phonePrivateKey = decode64(obj.text("phonePrivateKey")),
-            linkRoad = obj.text("linkRoad").ifEmpty { "wifi" },
+            linkRoad = linkRoad,
             claimId = obj.text("claimId"),
             nodeId = obj.text("nodeId"),
             version = obj.text("version"),
@@ -246,8 +292,104 @@ class PcNodeClient(
                 obj.get("lastWordMs")?.asLong ?: 0L
             } catch (e: Exception) {
                 0L
+            },
+            addresses = book.ifEmpty {
+                if (address.isEmpty()) {
+                    emptyList()
+                } else {
+                    listOf(PcAddressInfo(address, linkRoad))
+                }
             }
         )
+    }
+
+    /** Read one address book as the node names it in
+     * status, or as this phone stored it. Entries may be
+     * plain address words or records carrying address,
+     * host or ip beside port and a road or kind word.
+     * The book stays bounded, in the order given, with
+     * repeats folded away. Anything that cannot be an
+     * address word is dropped here, and the local road
+     * check still stands at dial time. */
+    private fun parseAddressEntries(
+        node: com.google.gson.JsonElement?
+    ): List<PcAddressInfo> {
+        if (node == null || !node.isJsonArray) return emptyList()
+        val out = mutableListOf<PcAddressInfo>()
+        val seen = mutableSetOf<String>()
+        for (item in node.asJsonArray) {
+            if (out.size >= MAX_ADDRESS_BOOK) break
+            var address = ""
+            var road = ""
+            var port = 0
+            if (item.isJsonPrimitive) {
+                address = try { item.asString } catch (e: Exception) { "" }
+            } else if (item.isJsonObject) {
+                val entry = item.asJsonObject
+                address = entry.text("address")
+                    .ifEmpty { entry.text("host") }
+                    .ifEmpty { entry.text("ip") }
+                road = entry.text("road")
+                    .ifEmpty { entry.text("kind") }
+                    .ifEmpty { entry.text("interface") }
+                port = try {
+                    entry.get("port")?.asInt ?: 0
+                } catch (e: Exception) {
+                    0
+                }
+            }
+            address = address.trim()
+            if (address.startsWith("http://", true)) {
+                address = address.substring(7)
+            }
+            address = address.substringBefore('/').trim()
+            if (port in 1..65535 && port != NODE_PORT &&
+                !address.contains(':')
+            ) {
+                address = address + ":" + port
+            }
+            if (address.isEmpty() || address.length > 255 ||
+                address.any { it.isWhitespace() } ||
+                address.startsWith("https://", true)
+            ) {
+                continue
+            }
+            if (!seen.add(address.lowercase())) continue
+            out += PcAddressInfo(address, cleanRoadWord(road))
+        }
+        return out
+    }
+
+    private fun cleanRoadWord(word: String): String {
+        val clean = word.lowercase()
+        return when {
+            clean.contains("cord") || clean.contains("usb") ||
+                clean.contains("tether") -> "cord"
+            clean.contains("wifi") || clean.contains("wi fi") ||
+                clean.contains("wireless") -> "wifi"
+            clean.contains("loopback") -> "loopback"
+            clean.contains("internet") || clean.contains("relay") ->
+                "internet"
+            else -> ""
+        }
+    }
+
+    /** The road words this computer can be reached by,
+     * in the order work prefers them. The internet word
+     * stands only when the pair holds a node id the
+     * relay can be keyed by. */
+    private fun roadsOf(stored: Stored): List<String> {
+        val found = mutableSetOf<String>()
+        cleanRoadWord(stored.linkRoad).takeIf { it.isNotEmpty() }
+            ?.let { found += it }
+        for (entry in stored.addresses) {
+            cleanRoadWord(entry.road).takeIf {
+                it.isNotEmpty() && it != "internet"
+            }?.let { found += it }
+        }
+        if (stored.nodeId.isNotEmpty()) found += "internet"
+        return listOf("cord", "wifi", "loopback", "internet")
+            .filter { it in found }
     }
 
     private fun storedJson(stored: Stored): JsonObject =
@@ -265,6 +407,14 @@ class PcNodeClient(
             val macs = JsonArray()
             for (mac in stored.macAddresses) macs.add(mac)
             add("macAddresses", macs)
+            val book = JsonArray()
+            for (entry in stored.addresses) {
+                book.add(JsonObject().apply {
+                    addProperty("address", entry.address)
+                    addProperty("road", entry.road)
+                })
+            }
+            add("addresses", book)
             addProperty("lastWordMs", stored.lastWordMs)
         }
 
@@ -431,7 +581,10 @@ class PcNodeClient(
                 lastWordMs = stored.lastWordMs,
                 selected = selected,
                 macAddresses = stored.macAddresses,
-                state = stateWord(stored, selected)
+                state = stateWord(stored, selected),
+                addresses = stored.addresses,
+                roadsAvailable = roadsOf(stored),
+                relayAvailable = stored.nodeId.isNotEmpty()
             )
         }
     }
@@ -445,7 +598,10 @@ class PcNodeClient(
             address = pair?.address ?: pending?.address ?: "",
             linkRoad = pair?.linkRoad ?: "none",
             pendingState = if (pending != null) "pending" else "",
-            pendingNodeName = pending?.nodeName ?: ""
+            pendingNodeName = pending?.nodeName ?: "",
+            addresses = pair?.addresses ?: emptyList(),
+            roadsAvailable = pair?.let { roadsOf(it) } ?: emptyList(),
+            relayAvailable = pair?.nodeId?.isNotEmpty() ?: false
         )
     }
 
@@ -639,7 +795,10 @@ class PcNodeClient(
             linkRoad = target.road,
             claimId = claimId,
             nodeId = offerNodeId,
-            version = offer.text("version")
+            version = offer.text("version"),
+            addresses = listOf(
+                PcAddressInfo(target.display, target.road)
+            )
         )
         if (state == "confirmed") {
             promotePair(stored)
@@ -761,6 +920,14 @@ class PcNodeClient(
         } else {
             status.text("link").lowercase()
         }
+        val bookNode = status.get("addresses")
+        val refreshedBook = if (bookNode != null &&
+            bookNode.isJsonArray
+        ) {
+            parseAddressEntries(bookNode)
+        } else {
+            null
+        }
         val (list, selectedId) = readRegistry()
         val updated = list.map { stored ->
             if (stored.id != id) {
@@ -773,10 +940,13 @@ class PcNodeClient(
                         .ifEmpty { stored.version },
                     os = status.text("os").ifEmpty { stored.os },
                     macAddresses = macs.ifEmpty { stored.macAddresses },
+                    addresses = refreshedBook ?: stored.addresses,
                     linkRoad = when {
+                        stored.linkRoad == "internet" -> "internet"
                         link.contains("cord") -> "cord"
                         link.contains("wifi") -> "wifi"
                         link.contains("loopback") -> "loopback"
+                        link.contains("internet") -> "internet"
                         else -> stored.linkRoad
                     },
                     lastWordMs = System.currentTimeMillis()
@@ -802,6 +972,51 @@ class PcNodeClient(
         )
     }
 
+    private fun dedupeBook(
+        entries: List<PcAddressInfo>
+    ): List<PcAddressInfo> {
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<PcAddressInfo>()
+        for (entry in entries) {
+            if (out.size >= MAX_ADDRESS_BOOK) break
+            if (entry.address.isEmpty()) continue
+            if (seen.add(entry.address.lowercase())) out += entry
+        }
+        return out
+    }
+
+    /** The road that just answered becomes the stored
+     * road. The address book keeps every other road
+     * behind it. A pair wiped while work was in flight
+     * is never raised again by this write. */
+    @Synchronized
+    private fun promoteWorking(
+        pair: Stored, address: String, road: String
+    ) {
+        val (list, selectedId) = readRegistry()
+        if (list.none { it.id == pair.id }) return
+        val updated = list.map { stored ->
+            if (stored.id != pair.id) {
+                stored
+            } else {
+                stored.copy(
+                    address = address,
+                    linkRoad = road,
+                    addresses = if (road == "internet") {
+                        stored.addresses
+                    } else {
+                        dedupeBook(
+                            listOf(PcAddressInfo(address, road)) +
+                                stored.addresses
+                        )
+                    },
+                    lastWordMs = System.currentTimeMillis()
+                )
+            }
+        }
+        writeRegistry(updated, selectedId)
+    }
+
     /** Point the standing pair at a new address, the cord
      * out road: same keys, same pair, new road word. The
      * node is asked for status first so a wrong address is
@@ -817,8 +1032,17 @@ class PcNodeClient(
             resolve(computer)
         }
         val target = parseAddress(address)
-        val moved = pair.copy(address = target.display, linkRoad = target.road)
-        val status = rpcOn(moved, "status", JsonObject())
+        val moved = pair.copy(
+            address = target.display,
+            linkRoad = target.road,
+            addresses = dedupeBook(
+                listOf(PcAddressInfo(target.display, target.road)) +
+                    pair.addresses
+            )
+        )
+        val status = rpcOn(
+            moved, "status", JsonObject(), allowFallbacks = false
+        )
         val (list, selectedId) = readRegistry()
         writeRegistry(
             list.map { if (it.id == pair.id) moved else it },
@@ -907,8 +1131,20 @@ class PcNodeClient(
         return answer
     }
 
+    /** One sealed call, many roads. The stored address
+     * is tried first, then every address book entry in
+     * order, but only while a road proves unreachable
+     * before the call is sent. Once a road answers, or
+     * the call may have run, no second road repeats it.
+     * The road that answers is promoted and stored.
+     * When every local road is unreachable the same
+     * sealed envelope waits on the internet relay,
+     * keyed by node id, for a bounded 25 seconds. */
     private fun rpcOn(
-        pair: Stored, method: String, params: JsonObject
+        pair: Stored,
+        method: String,
+        params: JsonObject,
+        allowFallbacks: Boolean = true
     ): JsonObject {
         val id = UUID.randomUUID().toString()
         val plain = JsonObject().apply {
@@ -918,13 +1154,88 @@ class PcNodeClient(
         }
         val key = deriveKey(pair)
         val nonce = ByteArray(12).also { random.nextBytes(it) }
-        val sealed = seal(key, nonce, plain.toString().toByteArray(Charsets.UTF_8))
+        val sealed = seal(
+            key, nonce, plain.toString().toByteArray(Charsets.UTF_8)
+        )
         val envelope = JsonObject().apply {
             addProperty("nonce", encode64(nonce))
             addProperty("ciphertext", encode64(sealed))
         }
-        val target = parseAddress(pair.address)
-        val answer = httpJson(target, "POST", "/rpc", envelope)
+        val candidates = if (allowFallbacks) {
+            dedupeBook(
+                listOf(PcAddressInfo(pair.address, pair.linkRoad)) +
+                    pair.addresses
+            )
+        } else {
+            listOf(PcAddressInfo(pair.address, pair.linkRoad))
+        }
+        var lastUnreachable: PcNodeException? = null
+        for (candidate in candidates) {
+            var answered = false
+            var workingAddress = candidate.address
+            var workingRoad = cleanRoadWord(candidate.road)
+            try {
+                val target = parseAddress(candidate.address)
+                workingAddress = target.display
+                if (workingRoad.isEmpty() ||
+                    workingRoad == "internet"
+                ) {
+                    workingRoad = target.road
+                }
+                val answer = rpcTransportOverride?.invoke(
+                    target.display, envelope
+                ) ?: httpJson(target, "POST", "/rpc", envelope)
+                answered = true
+                val result = openReply(key, id, answer)
+                promoteWorking(pair, workingAddress, workingRoad)
+                return result
+            } catch (e: PcApprovalRequired) {
+                if (answered) {
+                    promoteWorking(pair, workingAddress, workingRoad)
+                }
+                throw e
+            } catch (e: PcNodeException) {
+                if (answered) {
+                    promoteWorking(pair, workingAddress, workingRoad)
+                    throw e
+                }
+                if (allowFallbacks &&
+                    (e.code == "node_unreachable" ||
+                        e.code == "bad_address")
+                ) {
+                    lastUnreachable = e
+                    continue
+                }
+                throw e
+            }
+        }
+        if (!allowFallbacks || pair.nodeId.isEmpty()) {
+            throw lastUnreachable ?: PcNodeException(
+                "node_unreachable",
+                "The computer could not be reached. Check that " +
+                    "AGT on PC is open and that a road is up."
+            )
+        }
+        val answer = relayRpc(pair, id, envelope)
+        try {
+            val result = openReply(key, id, answer)
+            promoteWorking(pair, pair.address, "internet")
+            return result
+        } catch (e: PcApprovalRequired) {
+            promoteWorking(pair, pair.address, "internet")
+            throw e
+        } catch (e: PcNodeException) {
+            promoteWorking(pair, pair.address, "internet")
+            throw e
+        }
+    }
+
+    /** Open one sealed rpc reply and judge it. Shared
+     * by every road so a reply means the same thing
+     * however it arrived. */
+    private fun openReply(
+        key: ByteArray, id: String, answer: JsonObject
+    ): JsonObject {
         val answerNonce = try {
             decode64(answer.text("nonce"))
         } catch (e: Exception) {
@@ -951,7 +1262,9 @@ class PcNodeClient(
             )
         }
         val reply = try {
-            JsonParser.parseString(String(opened, Charsets.UTF_8)).asJsonObject
+            JsonParser.parseString(
+                String(opened, Charsets.UTF_8)
+            ).asJsonObject
         } catch (e: Exception) {
             throw PcNodeException(
                 "bad_node_reply",
@@ -992,6 +1305,200 @@ class PcNodeClient(
             )
         }
         throw PcNodeException(error, nodeErrorWords(error))
+    }
+
+    /** Queue the sealed envelope for the node to poll
+     * over the internet road and wait, bounded, for its
+     * sealed reply. The queue is keyed by node id, so
+     * one computer can never take another computer
+     * work. A late reply finds no waiter and is dropped. */
+    private fun relayRpc(
+        pair: Stored, id: String, envelope: JsonObject
+    ): JsonObject {
+        if (envelope.toString().length > MAX_BODY_BYTES) {
+            throw PcNodeException(
+                "node_unreachable",
+                "The computer could not be reached on a local " +
+                    "road, and that call is too large for the " +
+                    "internet fallback. Bring a local road up " +
+                    "and try again."
+            )
+        }
+        val waiter = RelayWaiter(
+            jobId = id,
+            nodeId = pair.nodeId,
+            envelope = envelope,
+            deadlineMs = System.currentTimeMillis() + relayWaitMs
+        )
+        synchronized(relayLock) {
+            val now = System.currentTimeMillis()
+            relayQueue.removeAll { it.deadlineMs <= now }
+            val mine = relayQueue.count { it.nodeId == pair.nodeId }
+            if (mine >= MAX_RELAY_PER_NODE ||
+                relayQueue.size >= MAX_RELAY_TOTAL
+            ) {
+                throw PcNodeException(
+                    "node_unreachable",
+                    "The computer could not be reached, and the " +
+                        "internet fallback line is full. Wait a " +
+                        "moment and try again."
+                )
+            }
+            relayQueue += waiter
+        }
+        try {
+            waiter.latch.await(relayWaitMs, TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            synchronized(relayLock) { relayQueue.remove(waiter) }
+        }
+        return waiter.answer ?: throw PcNodeException(
+            "node_unreachable",
+            "The computer could not be reached on the cord, " +
+                "the WiFi or the internet fallback. Check " +
+                "that AGT on PC is open and online, then " +
+                "try again."
+        )
+    }
+
+    /** The internet relay door. No dashboard session
+     * stands here. The node proves itself with a word
+     * sealed under the pair key: purpose relay, a fresh
+     * time, and one action, poll or result. A poll
+     * hands over the oldest queued sealed job for that
+     * node id, once. A result carries the sealed rpc
+     * reply envelope and completes the waiting call.
+     * Every refusal reads the same, so this door tells
+     * a stranger nothing about which pairs stand. */
+    fun relayHandle(body: JsonObject): JsonObject {
+        fun refuse(): Nothing = throw PcNodeException(
+            "relay_auth",
+            "The relay word could not be verified. Nothing " +
+                "was handed over and nothing ran."
+        )
+        val nodeId = body.text("nodeId")
+        if (nodeId.isEmpty() || nodeId.length > 128) refuse()
+        val outerPurpose = body.text("purpose")
+        if (outerPurpose.isNotEmpty() && outerPurpose != "relay") {
+            refuse()
+        }
+        val stored = readRegistry().first
+            .firstOrNull { it.nodeId == nodeId } ?: refuse()
+        val nonceText = body.text("nonce")
+        val cipherText = body.text("ciphertext")
+        if (nonceText.isEmpty() || cipherText.isEmpty() ||
+            cipherText.length > MAX_BODY_BYTES * 2
+        ) {
+            refuse()
+        }
+        val plain = try {
+            val nonce = decode64(nonceText)
+            if (nonce.size != 12) refuse()
+            val opened = open(
+                deriveKey(stored), nonce, decode64(cipherText)
+            )
+            JsonParser.parseString(
+                String(opened, Charsets.UTF_8)
+            ).asJsonObject
+        } catch (e: PcNodeException) {
+            throw e
+        } catch (e: Exception) {
+            refuse()
+        }
+        if (plain.text("purpose") != "relay") refuse()
+        val ts = try {
+            plain.get("ts")?.asLong ?: 0L
+        } catch (e: Exception) {
+            0L
+        }
+        val now = System.currentTimeMillis()
+        if (ts <= 0 || kotlin.math.abs(now - ts) > RELAY_FRESH_MS) {
+            refuse()
+        }
+        synchronized(relayLock) {
+            val seenKey = nodeId + ":" + nonceText
+            val expiry = relaySeenNonces[seenKey]
+            if (expiry != null && expiry > now) refuse()
+            relaySeenNonces.entries.removeAll { it.value <= now }
+            while (relaySeenNonces.size >= MAX_RELAY_SEEN) {
+                val oldest = relaySeenNonces.keys.firstOrNull()
+                    ?: break
+                relaySeenNonces.remove(oldest)
+            }
+            relaySeenNonces[seenKey] = now + RELAY_FRESH_MS
+        }
+        return when (plain.text("action")) {
+            "poll" -> {
+                val waiter = synchronized(relayLock) {
+                    relayQueue.removeAll { it.deadlineMs <= now }
+                    val found = relayQueue.firstOrNull {
+                        it.nodeId == nodeId && !it.claimed
+                    }
+                    found?.claimed = true
+                    found
+                }
+                JsonObject().apply {
+                    addProperty("ok", true)
+                    if (waiter == null) {
+                        add("job", com.google.gson.JsonNull.INSTANCE)
+                        addProperty(
+                            "words",
+                            "No work is waiting on the relay."
+                        )
+                    } else {
+                        add("job", JsonObject().apply {
+                            addProperty("jobId", waiter.jobId)
+                            addProperty("nodeId", waiter.nodeId)
+                            add("envelope", waiter.envelope.deepCopy())
+                        })
+                    }
+                }
+            }
+            "result" -> {
+                val jobId = plain.text("jobId")
+                val envelopeNode = plain.get("envelope")
+                if (jobId.isEmpty() || envelopeNode == null ||
+                    !envelopeNode.isJsonObject
+                ) {
+                    refuse()
+                }
+                val envelope = envelopeNode.asJsonObject
+                if (envelope.text("nonce").isEmpty() ||
+                    envelope.text("ciphertext").isEmpty() ||
+                    envelope.text("ciphertext").length >
+                    MAX_BODY_BYTES * 2
+                ) {
+                    refuse()
+                }
+                val waiter = synchronized(relayLock) {
+                    val found = relayQueue.firstOrNull {
+                        it.nodeId == nodeId && it.jobId == jobId
+                    }
+                    if (found != null) relayQueue.remove(found)
+                    found
+                }
+                if (waiter == null) {
+                    JsonObject().apply {
+                        addProperty("ok", true)
+                        addProperty("accepted", false)
+                        addProperty(
+                            "words",
+                            "That relay answer came after the " +
+                                "wait ended, so it was dropped."
+                        )
+                    }
+                } else {
+                    waiter.answer = envelope.deepCopy()
+                    waiter.latch.countDown()
+                    JsonObject().apply {
+                        addProperty("ok", true)
+                        addProperty("accepted", true)
+                    }
+                }
+            }
+            else -> refuse()
+        }
     }
 
     private fun nodeErrorWords(error: String): String = when (error) {
@@ -1212,32 +1719,52 @@ class PcNodeClient(
             head.append("Content-Length: ").append(payload.size).append("\r\n")
         }
         head.append("Connection: close\r\n\r\n")
-        val raw: ByteArray = try {
-            Socket().use { socket ->
+        // The connect phase stands apart on purpose. A
+        // road that never connects proves unreachable
+        // before anything was sent, so another road may
+        // carry the call. A break after the call went
+        // out proves nothing, so no other road repeats
+        // work that may already have run.
+        val raw: ByteArray = Socket().use { socket ->
+            try {
                 socket.connect(
                     InetSocketAddress(target.host, target.port),
                     connectTimeoutMs
                 )
-                socket.soTimeout = readTimeoutMs
+            } catch (e: Exception) {
+                throw PcNodeException(
+                    "node_unreachable",
+                    "The computer could not be reached on that " +
+                        "road. Check that AGT on PC is open."
+                )
+            }
+            socket.soTimeout = readTimeoutMs
+            try {
                 val out = socket.getOutputStream()
                 out.write(head.toString().toByteArray(Charsets.UTF_8))
                 if (payload != null) out.write(payload)
                 out.flush()
                 readAll(socket)
+            } catch (e: SocketTimeoutException) {
+                throw PcNodeException(
+                    "node_timeout",
+                    "The computer did not answer in time. The " +
+                        "call may or may not have run, so it " +
+                        "was not sent again on another road. " +
+                        "Check the computer, then try again."
+                )
+            } catch (e: PcNodeException) {
+                throw e
+            } catch (e: Exception) {
+                throw PcNodeException(
+                    "node_timeout",
+                    "The road broke while the computer was " +
+                        "answering. The call may or may not " +
+                        "have run, so it was not sent again " +
+                        "on another road. Check the computer, " +
+                        "then try again."
+                )
             }
-        } catch (e: SocketTimeoutException) {
-            throw PcNodeException(
-                "node_timeout",
-                "The computer did not answer in time. Check the cord or the WiFi and try again."
-            )
-        } catch (e: PcNodeException) {
-            throw e
-        } catch (e: Exception) {
-            throw PcNodeException(
-                "node_unreachable",
-                "The computer could not be reached. Check that AGT on PC is open " +
-                    "and that the cord or the WiFi road is up."
-            )
         }
         return parseHttpJson(raw)
     }
@@ -1375,6 +1902,11 @@ class PcNodeClient(
         const val NODE_PORT = 18792
         private const val MAX_BODY_BYTES = 16 * 1024 * 1024
         private const val MAX_HEAD_BYTES = 32 * 1024
+        private const val MAX_ADDRESS_BOOK = 16
+        private const val MAX_RELAY_PER_NODE = 8
+        private const val MAX_RELAY_TOTAL = 32
+        private const val MAX_RELAY_SEEN = 512
+        private const val RELAY_FRESH_MS = 120_000L
 
         internal fun encode64(bytes: ByteArray): String =
             Base64.getEncoder().encodeToString(bytes)

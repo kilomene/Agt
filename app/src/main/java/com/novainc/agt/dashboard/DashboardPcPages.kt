@@ -76,6 +76,7 @@ object DashboardPcPages {
         "cord" -> "Cord, USB tethering road"
         "wifi" -> "WiFi road, same pair keys"
         "loopback" -> "This device road"
+        "internet" -> "Internet fallback road"
         else -> "No road yet"
     }
 
@@ -87,6 +88,7 @@ object DashboardPcPages {
             view.error.isNotEmpty() -> "Paired, not answering"
             view.linkRoad == "cord" -> "On the cord"
             view.linkRoad == "wifi" -> "Cord out, WiFi holding"
+            view.linkRoad == "internet" -> "Internet fallback holding"
             else -> "Paired and holding"
         }
         val dotClass = when {
@@ -403,9 +405,9 @@ object DashboardPcPages {
             return unpairedBlock(view, "See the computer screen here and drive mouse and keys.")
         }
         val picture = if (view.screenImage.isEmpty()) {
-            """<div class="empty">No picture yet. Capture the screen and it shows here. Seeing the screen asks your word each time when the node holds it for approval.</div>"""
+            """<div class="empty" id="pc-screen-empty">No picture yet. Turn live view on or capture the screen and the full computer screen fills this space. Seeing the screen asks your word when the node holds it for approval.</div>"""
         } else {
-            """<img class="pc-screen" src="${esc(view.screenImage)}" alt="The computer screen">"""
+            """<img class="pc-screen" id="pc-screen-img" src="${esc(view.screenImage)}" alt="The full computer screen" draggable="false" data-screen-width="${view.screenWidth}" data-screen-height="${view.screenHeight}">"""
         }
         val note = if (view.screenNote.isEmpty()) {
             ""
@@ -414,21 +416,34 @@ object DashboardPcPages {
         }
         val capture = form(
             csrf, "screen", "screen_capture",
-            """<button type="submit" class="mini-btn">Capture the screen</button>"""
+            """<button type="submit" class="mini-btn">Capture now</button>"""
         )
-        val mouse = form(
+        val scrollUp = form(
             csrf, "screen", "input_mouse",
-            """<label>Mouse x <input type="number" name="x" inputmode="numeric"></label><label>Mouse y <input type="number" name="y" inputmode="numeric"></label><label>Action <select name="mouseAction"><option value="click">Click</option><option value="move">Move</option><option value="double">Double click</option><option value="right">Right click</option></select></label><button type="submit" class="mini-btn">Send mouse</button>"""
+            hidden("mouseAction", "scroll") + hidden("direction", "up") +
+                hidden("amount", "3") +
+                """<button type="submit" class="mini-btn">Scroll up</button>"""
+        )
+        val scrollDown = form(
+            csrf, "screen", "input_mouse",
+            hidden("mouseAction", "scroll") + hidden("direction", "down") +
+                hidden("amount", "3") +
+                """<button type="submit" class="mini-btn">Scroll down</button>"""
         )
         val keys = form(
             csrf, "screen", "input_keys",
-            """<label>Keys to type <input type="text" name="keys" placeholder="Text for the computer"></label><button type="submit" class="mini-btn">Send keys</button>"""
+            """<label>Keys bar <input type="text" id="pc-keys-input" name="keys" placeholder="Type into the focused computer" autocomplete="off"></label><button type="submit" class="mini-btn">Send keys</button>"""
+        )
+        val enter = form(
+            csrf, "screen", "input_keys",
+            hidden("keys", "\n") +
+                """<button type="submit" class="mini-btn">Enter</button>"""
         )
         return head(
             view, "PC screen",
-            "See the computer screen here and drive mouse and keys."
+            "The full computer screen, live here. Touch the picture to drive it."
         ) + errorCard(view) + cordOutCard(view) +
-            """<div class="card pc-wide"><div class="label">Screen of ${esc(view.nodeName)}</div>$picture$note$capture</div><div class="pc-grid"><div class="card"><div class="label">Mouse</div>$mouse</div><div class="card"><div class="label">Keys</div>$keys</div></div>"""
+            """<div id="pc-screen-root"><div class="card pc-wide"><div class="label">Screen of ${esc(view.nodeName)}</div>$picture$note<div class="metric-cap" id="pc-screen-state">Tap the picture to move and click. Press and hold for right click. Drag on the picture to drag. Scroll with the buttons or the wheel over the picture.</div><div class="pc-actions"><label class="check-row"><input type="checkbox" id="pc-live-toggle"> Live view, refresh the picture</label>$capture$scrollUp$scrollDown</div><div class="metric-cap">This page sits behind your dashboard sign in, and screen and input ride the pair only. If the computer holds seeing or driving the screen for approval, nothing runs until you approve in Approvals, and live view stops and says so.</div></div><div class="card pc-wide pc-keys-bar"><div class="label">Keyboard</div><div class="pc-actions">$keys$enter</div><div class="metric-cap">Typing goes to whatever holds focus on the computer. Tap the picture first to place focus, then type here.</div></div></div>"""
     }
 
     private fun usb(view: PcPageView): String {

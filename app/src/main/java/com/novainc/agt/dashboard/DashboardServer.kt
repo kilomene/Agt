@@ -141,6 +141,14 @@ import com.novainc.agt.core.BoundedConnectionPool
  * its redirect whitelist, and the only field it can touch
  * is the theme.
  *
+ * The PC relay post stands outside the session gate
+ * by design: the paired computer polls it over the
+ * internet road and holds no dashboard session. Its
+ * gate is the sealed pair word inside the body,
+ * checked before anything is handed over, and its
+ * body is bounded like every other post, at a larger
+ * cap because a sealed screen reply rides it.
+ *
  * Failure isolation: a connection that fails (a malformed
  * request, a store that throws, a rendering bug) answers
  * 500 for that request and is logged; the accept loop and
@@ -285,7 +293,11 @@ class DashboardServer(
          * as every existing reader expects. */
         val formValues: Map<String, List<String>> = emptyMap(),
         val bodyStream: InputStream? = null,
-        val bodyLength: Long = 0
+        val bodyLength: Long = 0,
+        /** The raw post body text, bounded at read time.
+         * The relay door reads JSON from here. Form posts
+         * keep reading the parsed form as always. */
+        val rawBody: String = ""
     ) {
         fun cookie(name: String): String? {
             val header = headers["cookie"] ?: return null
@@ -369,9 +381,15 @@ class DashboardServer(
             val query = parseForm(target.substringAfter('?', ""))
             return Request(method, pathOnly, headers, form, query, formValues, buffered, length)
         }
+        var rawBody = ""
         if (method == "POST") {
+            val cap = if (pathOnly == "/pc/relay") {
+                MAX_RELAY_BODY_BYTES
+            } else {
+                MAX_BODY_BYTES
+            }
             val length = headers["content-length"]?.toIntOrNull() ?: 0
-            if (length < 0 || length > MAX_BODY_BYTES) return null
+            if (length < 0 || length > cap) return null
             if (length > 0) {
                 val body = ByteArray(length)
                 var read = 0
@@ -380,17 +398,20 @@ class DashboardServer(
                     if (n < 0) return null
                     read += n
                 }
+                rawBody = String(body, Charsets.UTF_8)
                 val type = headers["content-type"] ?: ""
                 if (type.startsWith("application/x-www-form-urlencoded")) {
-                    val text = String(body, Charsets.UTF_8)
-                    form = parseForm(text)
-                    formValues = parseFormValues(text)
+                    form = parseForm(rawBody)
+                    formValues = parseFormValues(rawBody)
                 }
             }
         }
         val path = target.substringBefore('?').ifEmpty { "/" }
         val query = parseForm(target.substringAfter('?', ""))
-        return Request(method, path, headers, form, query, formValues)
+        return Request(
+            method, path, headers, form, query, formValues,
+            rawBody = rawBody
+        )
     }
 
     /** The multi value form parse: every value a key
@@ -551,7 +572,8 @@ class DashboardServer(
         // different host than the request's own Host header
         // is not this dashboard's browser talking, whatever
         // it asks for.
-        if ((request.method == "POST" || request.method == "PUT") && request.path != "/signin" &&
+        if ((request.method == "POST" || request.method == "PUT") &&
+            request.path != "/signin" && request.path != "/pc/relay" &&
             !originAllowed(request)
         ) {
             return Response(403, DashboardPages.forbidden(theme, pageLayout()))
@@ -571,6 +593,16 @@ class DashboardServer(
         if (request.method == "POST" && request.path == "/theme") {
             request.form["theme"]?.let { store.setTheme(it) }
             return redirect(request.headers["referer"]?.let { localPath(it) } ?: "/")
+        }
+        // The paired computer relay: no session, ever.
+        // The sealed pair word in the body is the whole
+        // gate and the PC service checks it before any
+        // job is handed over or any answer is taken.
+        if (request.method == "POST" && request.path == "/pc/relay") {
+            val result = actions.pcRelay(request.rawBody)
+            return json(
+                if (result.ok) 200 else 401, result.message
+            )
         }
         val record = store.passwordRecord()
             ?: return routeSetup(request, theme, source)
@@ -1752,6 +1784,7 @@ class DashboardServer(
         private const val MAX_LINE_BYTES = 8192
         private const val MAX_HEADER_BYTES = 16_384
         private const val MAX_BODY_BYTES = 65_536
+        private const val MAX_RELAY_BODY_BYTES = 16 * 1024 * 1024
         private val KNOWN_PATHS =
             setOf(
                 "/", "/setup", "/deployments", "/deployments/new", "/logs", "/timeline", "/terminal", "/signin",

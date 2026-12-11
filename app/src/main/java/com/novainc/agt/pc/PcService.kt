@@ -28,6 +28,8 @@ class PcService(private val client: PcNodeClient) {
     @Volatile private var lastTerminalOutput: String = ""
     @Volatile private var lastScreenImage: String = ""
     @Volatile private var lastScreenNote: String = ""
+    @Volatile private var lastScreenWidth: Int = 0
+    @Volatile private var lastScreenHeight: Int = 0
 
     /** One power action held at the approval gate,
      * waiting for the owner word on the power screen.
@@ -38,6 +40,66 @@ class PcService(private val client: PcNodeClient) {
 
     fun computers() = client.computers()
 
+    /** The internet relay door, straight to the pair
+     * check in the client. No dashboard session stands
+     * here and none is needed, because the sealed pair
+     * word is the gate. */
+    fun relayHandle(body: JsonObject): JsonObject =
+        client.relayHandle(body)
+
+    /** One relay post as the dashboard server hands it
+     * over: bounded text in, one JSON answer out. The
+     * ok flag carries the status word for the server,
+     * and every refusal reads the same. */
+    fun relay(bodyText: String): ActionResult {
+        val body = try {
+            com.google.gson.JsonParser.parseString(bodyText)
+                .asJsonObject
+        } catch (e: Exception) {
+            return ActionResult(
+                false,
+                "{\"ok\":false,\"error\":\"relay_auth\"}"
+            )
+        }
+        return try {
+            ActionResult(true, relayHandle(body).toString())
+        } catch (e: PcNodeException) {
+            ActionResult(
+                false,
+                JsonObject().apply {
+                    addProperty("ok", false)
+                    addProperty("error", e.code)
+                    addProperty(
+                        "words", (e.message ?: "").take(300)
+                    )
+                }.toString()
+            )
+        } catch (e: Exception) {
+            ActionResult(
+                false,
+                "{\"ok\":false,\"error\":\"relay_auth\"}"
+            )
+        }
+    }
+
+    /** Plain road words for one computer, for lists
+     * and job answers alike. */
+    internal fun roadsWords(computer: PcComputerInfo): String {
+        val names = computer.roadsAvailable.map { road ->
+            when (road) {
+                "cord" -> "cord"
+                "wifi" -> "WiFi"
+                "loopback" -> "this device"
+                "internet" -> "internet fallback"
+                else -> road
+            }
+        }
+        return if (names.isEmpty()) {
+            "roads not known yet"
+        } else {
+            "roads " + names.joinToString(", ")
+        }
+    }
     // ---- signed job road ----
 
     fun job(kind: String, payload: JsonObject): JsonObject {
@@ -252,6 +314,28 @@ class PcService(private val client: PcNodeClient) {
                                 macs.add(mac)
                             }
                             add("macAddresses", macs)
+                            val book = JsonArray()
+                            for (entry in computer.addresses) {
+                                book.add(JsonObject().apply {
+                                    addProperty(
+                                        "address", entry.address
+                                    )
+                                    addProperty("road", entry.road)
+                                })
+                            }
+                            add("addresses", book)
+                            val roads = JsonArray()
+                            for (road in computer.roadsAvailable) {
+                                roads.add(road)
+                            }
+                            add("roadsAvailable", roads)
+                            addProperty(
+                                "relayAvailable",
+                                computer.relayAvailable
+                            )
+                            addProperty(
+                                "roadsWords", roadsWords(computer)
+                            )
                         })
                     }
                     JsonObject().apply {
@@ -559,6 +643,8 @@ class PcService(private val client: PcNodeClient) {
             programs = emptyList(),
             screenImage = lastScreenImage,
             screenNote = lastScreenNote,
+            screenWidth = lastScreenWidth,
+            screenHeight = lastScreenHeight,
             usbDevices = emptyList(),
             toolsText = "",
             approvals = approvals,
@@ -692,6 +778,7 @@ class PcService(private val client: PcNodeClient) {
                 "cord" -> "cord road"
                 "wifi" -> "WiFi road"
                 "loopback" -> "this device road"
+                "internet" -> "internet fallback road"
                 else -> "no road yet"
             }
             val parts = mutableListOf<String>()
@@ -707,6 +794,7 @@ class PcService(private val client: PcNodeClient) {
                     parts += "version " + computer.version
                 }
             }
+            parts += roadsWords(computer)
             parts += lastWordWords(computer.lastWordMs)
             PcComputerView(
                 id = computer.id,
@@ -1086,8 +1174,16 @@ class PcService(private val client: PcNodeClient) {
                         } else {
                             "data:image/png;base64," + image
                         }
-                        val width = firstLong(answer, "width")
-                        val height = firstLong(answer, "height")
+                        val width = firstLong(
+                            answer, "width", "screenWidth"
+                        )
+                        val height = firstLong(
+                            answer, "height", "screenHeight"
+                        )
+                        lastScreenWidth =
+                            width?.toInt()?.coerceIn(0, 30000) ?: 0
+                        lastScreenHeight =
+                            height?.toInt()?.coerceIn(0, 30000) ?: 0
                         lastScreenNote = if (width != null && height != null) {
                             "Screen " + width + " by " + height + ", just captured."
                         } else {
@@ -1096,36 +1192,30 @@ class PcService(private val client: PcNodeClient) {
                         ActionResult(true, lastScreenNote)
                     }
                 }
-                "input_mouse" -> {
-                    val x = fields["x"]?.toIntOrNull()
-                    val y = fields["y"]?.toIntOrNull()
-                    if (x == null || y == null) {
-                        return ActionResult(
-                            false, "Mouse needs whole number x and y."
-                        )
-                    }
-                    client.rpc("input.mouse", JsonObject().apply {
-                        addProperty("x", x)
-                        addProperty("y", y)
-                        addProperty(
-                            "action", fields["mouseAction"] ?: "click"
-                        )
-                        fields["approvalId"]?.takeIf { it.isNotEmpty() }
-                            ?.let { addProperty("approvalId", it) }
-                    })
-                    ActionResult(true, "Mouse sent to the computer.")
-                }
+                "input_mouse" -> mouseAction(fields)
                 "input_keys" -> {
                     val keys = fields["keys"] ?: ""
                     if (keys.isEmpty()) {
-                        return ActionResult(false, "Type the keys to send.")
+                        return ActionResult(
+                            false, "Type the keys to send."
+                        )
+                    }
+                    if (keys.length > 4000) {
+                        return ActionResult(
+                            false,
+                            "That typing is too long for one " +
+                                "send. Send it in smaller parts."
+                        )
                     }
                     client.rpc("input.keys", JsonObject().apply {
                         addProperty("text", keys)
-                        fields["approvalId"]?.takeIf { it.isNotEmpty() }
-                            ?.let { addProperty("approvalId", it) }
+                        fields["approvalId"]?.takeIf {
+                            it.isNotEmpty()
+                        }?.let { addProperty("approvalId", it) }
                     })
-                    ActionResult(true, "Keys sent to the computer.")
+                    ActionResult(
+                        true, "Keys sent to the computer."
+                    )
                 }
                 "approval_decide" -> {
                     val id = fields["approvalId"]?.trim() ?: ""
@@ -1269,6 +1359,107 @@ class PcService(private val client: PcNodeClient) {
         }
     }
 
+    /** One mouse word through the pair. Click on the
+     * picture arrives as move then click at scaled
+     * coordinates. Drag carries both ends. Scroll
+     * carries a direction and a bounded amount, with
+     * coordinates when the picture named a place. Every
+     * word here still rides the node approval gate, so
+     * a held action runs nothing until the owner word. */
+    private fun mouseAction(
+        fields: Map<String, String>
+    ): ActionResult {
+        val action = (fields["mouseAction"] ?: "click")
+            .trim().lowercase()
+        if (action !in setOf(
+                "click", "move", "double", "right", "drag",
+                "scroll", "move_click"
+            )
+        ) {
+            return ActionResult(
+                false, "That mouse action is not known here."
+            )
+        }
+        fun coord(name: String): Int? =
+            fields[name]?.trim()?.toIntOrNull()
+                ?.takeIf { it in 0..30000 }
+        val approvalId = fields["approvalId"]
+            ?.takeIf { it.isNotEmpty() }
+        if (action == "scroll") {
+            val direction = (fields["direction"] ?: "")
+                .trim().lowercase()
+            if (direction != "up" && direction != "down") {
+                return ActionResult(
+                    false, "Scroll needs a direction, up or down."
+                )
+            }
+            val amount = fields["amount"]?.trim()?.toIntOrNull()
+                ?.coerceIn(1, 20) ?: 3
+            client.rpc("input.mouse", JsonObject().apply {
+                addProperty("action", "scroll")
+                addProperty("direction", direction)
+                addProperty("amount", amount)
+                coord("x")?.let { addProperty("x", it) }
+                coord("y")?.let { addProperty("y", it) }
+                approvalId?.let { addProperty("approvalId", it) }
+            })
+            return ActionResult(
+                true, "Scroll " + direction + " sent to the computer."
+            )
+        }
+        val x = coord("x")
+        val y = coord("y")
+        if (x == null || y == null) {
+            return ActionResult(
+                false,
+                "Mouse needs whole number x and y inside the screen."
+            )
+        }
+        if (action == "drag") {
+            val toX = coord("toX")
+            val toY = coord("toY")
+            if (toX == null || toY == null) {
+                return ActionResult(
+                    false,
+                    "Drag needs a start and an end inside the screen."
+                )
+            }
+            client.rpc("input.mouse", JsonObject().apply {
+                addProperty("action", "drag")
+                addProperty("x", x)
+                addProperty("y", y)
+                addProperty("toX", toX)
+                addProperty("toY", toY)
+                approvalId?.let { addProperty("approvalId", it) }
+            })
+            return ActionResult(true, "Drag sent to the computer.")
+        }
+        if (action == "move_click") {
+            client.rpc("input.mouse", JsonObject().apply {
+                addProperty("action", "move")
+                addProperty("x", x)
+                addProperty("y", y)
+                approvalId?.let { addProperty("approvalId", it) }
+            })
+            client.rpc("input.mouse", JsonObject().apply {
+                addProperty("action", "click")
+                addProperty("x", x)
+                addProperty("y", y)
+                approvalId?.let { addProperty("approvalId", it) }
+            })
+            return ActionResult(
+                true, "Mouse moved and clicked on the computer."
+            )
+        }
+        client.rpc("input.mouse", JsonObject().apply {
+            addProperty("x", x)
+            addProperty("y", y)
+            addProperty("action", action)
+            approvalId?.let { addProperty("approvalId", it) }
+        })
+        return ActionResult(true, "Mouse sent to the computer.")
+    }
+
     /** Ask for one power action. The node holds it at
      * the approval gate and the exact consequence stands
      * on the power screen until the owner decides. */
@@ -1395,6 +1586,8 @@ class PcService(private val client: PcNodeClient) {
                 named.contains("tether") -> "cord"
             named.contains("wifi") || named.contains("wi fi") -> "wifi"
             named.contains("loopback") -> "loopback"
+            named.contains("internet") ||
+                named.contains("relay") -> "internet"
             else -> fallback
         }
     }

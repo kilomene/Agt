@@ -98,6 +98,8 @@ class DeviceServices(
     fun pcAction(op: String, fields: Map<String, String>): ActionResult =
         pc.action(op, fields)
 
+    fun pcRelay(body: String): ActionResult = pc.relay(body)
+
     private val ramDir = File(filesDir, "agt/ram").apply { mkdirs() }
     private val protectedStore = FileProtectedMarkStore(File(ramDir, "protected.txt"))
     private val logStore = FileReliefLogStore(File(ramDir, "relief-log.txt"))

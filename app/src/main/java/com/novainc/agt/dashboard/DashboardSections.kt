@@ -312,6 +312,16 @@ interface DashboardActions {
      * other state changing post. */
     fun pcAction(op: String, fields: Map<String, String>): ActionResult =
         ActionResult(false, "PC actions are not wired on this server.")
+
+    /** One internet relay post from the paired node.
+     * This door carries no dashboard session. The
+     * sealed pair word inside the body is the gate,
+     * checked in the PC service before anything is
+     * handed over. The answer message is JSON text. */
+    fun pcRelay(body: String): ActionResult =
+        ActionResult(
+            false, "{\"ok\":false,\"error\":\"relay_auth\"}"
+        )
 }
 
 /** The unwired seam: every action refuses plainly. The
@@ -388,12 +398,25 @@ class RuntimeDashboardActions(
     private val deviceDownloadReadyPath: (String, String, Boolean) -> ActionResult =
         { _, _, _ -> ActionResult(true, "Ready.") },
     private val pcActionPath: (String, Map<String, String>) -> ActionResult =
-        { _, _ -> ActionResult(false, "PC actions are not wired.") }
+        { _, _ -> ActionResult(false, "PC actions are not wired.") },
+    private val pcRelayPath: (String) -> ActionResult =
+        { _ ->
+            ActionResult(
+                false, "{\"ok\":false,\"error\":\"relay_auth\"}"
+            )
+        }
 ) : DashboardActions {
 
     override fun pcAction(op: String, fields: Map<String, String>): ActionResult =
         try { pcActionPath(op, fields) } catch (e: Exception) {
             ActionResult(false, e.message ?: "The PC action failed.")
+        }
+
+    override fun pcRelay(body: String): ActionResult =
+        try { pcRelayPath(body) } catch (e: Exception) {
+            ActionResult(
+                false, "{\"ok\":false,\"error\":\"relay_auth\"}"
+            )
         }
 
     override fun deviceAction(op: String, fields: Map<String, String>): ActionResult =
