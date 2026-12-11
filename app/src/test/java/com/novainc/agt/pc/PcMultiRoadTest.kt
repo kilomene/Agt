@@ -428,6 +428,15 @@ class PcMultiRoadTest {
         )
         assertTrue(
             service.action(
+                "input_mouse",
+                mapOf(
+                    "mouseAction" to "move",
+                    "x" to "1100", "y" to "620"
+                )
+            ).ok
+        )
+        assertTrue(
+            service.action(
                 "input_keys", mapOf("keys" to "hello computer")
             ).ok
         )
@@ -435,7 +444,8 @@ class PcMultiRoadTest {
         assertEquals(
             listOf(
                 "input.mouse", "input.mouse", "input.mouse",
-                "input.mouse", "input.mouse", "input.keys"
+                "input.mouse", "input.mouse", "input.mouse",
+                "input.keys"
             ),
             methods
         )
@@ -443,7 +453,7 @@ class PcMultiRoadTest {
             it.getAsJsonObject("params").get("action").asString
         }
         assertEquals(
-            listOf("move", "click", "drag", "right", "scroll"),
+            listOf("move", "click", "drag", "right", "scroll", "move"),
             actions
         )
         val drag = plains[2].getAsJsonObject("params")
@@ -480,7 +490,18 @@ class PcMultiRoadTest {
         assertTrue(html.contains("Scroll up"))
         assertTrue(html.contains("Scroll down"))
         assertTrue(html.contains("Keys bar"))
-        assertTrue(html.contains("Press and hold for right click"))
+        assertTrue(html.contains("press and hold for right click"))
+        assertTrue(html.contains("id=\"pc-mode-trackpad\""))
+        assertTrue(html.contains("id=\"pc-mode-direct\""))
+        assertTrue(html.contains("Direct touch"))
+        assertTrue(html.contains("id=\"pc-cursor\""))
+        assertTrue(html.contains("M3 2 L3 19 L7.5 14.8 L10.3 21.5 L13 20.4 L10.2 13.8 L16.5 13.8 Z"))
+        assertFalse(html.contains("gold ring"))
+        assertTrue(html.contains("width:25px;height:30px"))
+        assertTrue(html.contains("stroke-width=\"1.3\""))
+        assertTrue(html.contains("Trackpad mode"))
+        assertTrue(html.contains("two fingers to scroll"))
+        assertTrue(html.contains("mouse pointer on the picture is the cursor"))
         assertTrue(html.contains("dashboard sign in"))
         assertFalse(html.contains("Mouse x"))
         assertFalse(html.contains("name=\"x\""))

@@ -407,7 +407,7 @@ object DashboardPcPages {
         val picture = if (view.screenImage.isEmpty()) {
             """<div class="empty" id="pc-screen-empty">No picture yet. Turn live view on or capture the screen and the full computer screen fills this space. Seeing the screen asks your word when the node holds it for approval.</div>"""
         } else {
-            """<img class="pc-screen" id="pc-screen-img" src="${esc(view.screenImage)}" alt="The full computer screen" draggable="false" data-screen-width="${view.screenWidth}" data-screen-height="${view.screenHeight}">"""
+            """<div class="pc-screen-wrap"><img class="pc-screen" id="pc-screen-img" src="${esc(view.screenImage)}" alt="The full computer screen" draggable="false" data-screen-width="${view.screenWidth}" data-screen-height="${view.screenHeight}"><div class="pc-cursor" id="pc-cursor" aria-hidden="true"><svg viewBox="0 0 20 24" xmlns="http://www.w3.org/2000/svg"><path d="M3 2 L3 19 L7.5 14.8 L10.3 21.5 L13 20.4 L10.2 13.8 L16.5 13.8 Z" fill="#FFFFFF" stroke="#000000" stroke-width="1.3" stroke-linejoin="round"/></svg></div></div>"""
         }
         val note = if (view.screenNote.isEmpty()) {
             ""
@@ -441,9 +441,9 @@ object DashboardPcPages {
         )
         return head(
             view, "PC screen",
-            "The full computer screen, live here. Touch the picture to drive it."
+            "The full computer screen, live here. Trackpad mode drives the real mouse."
         ) + errorCard(view) + cordOutCard(view) +
-            """<div id="pc-screen-root"><div class="card pc-wide"><div class="label">Screen of ${esc(view.nodeName)}</div>$picture$note<div class="metric-cap" id="pc-screen-state">Tap the picture to move and click. Press and hold for right click. Drag on the picture to drag. Scroll with the buttons or the wheel over the picture.</div><div class="pc-actions"><label class="check-row"><input type="checkbox" id="pc-live-toggle"> Live view, refresh the picture</label>$capture$scrollUp$scrollDown</div><div class="metric-cap">This page sits behind your dashboard sign in, and screen and input ride the pair only. If the computer holds seeing or driving the screen for approval, nothing runs until you approve in Approvals, and live view stops and says so.</div></div><div class="card pc-wide pc-keys-bar"><div class="label">Keyboard</div><div class="pc-actions">$keys$enter</div><div class="metric-cap">Typing goes to whatever holds focus on the computer. Tap the picture first to place focus, then type here.</div></div></div>"""
+            """<div id="pc-screen-root"><div class="card pc-wide"><div class="label">Screen of ${esc(view.nodeName)}</div><div class="pc-mode" role="group" aria-label="Mouse mode"><button type="button" class="mini-btn pc-mode-btn" id="pc-mode-trackpad" aria-pressed="true">Trackpad</button><button type="button" class="mini-btn pc-mode-btn" id="pc-mode-direct" aria-pressed="false">Direct touch</button></div>$picture$note<div class="metric-cap" id="pc-screen-state">Trackpad mode. Drag a finger on the picture to move the cursor, tap to click, press and hold for right click, two fingers to scroll. The mouse pointer on the picture is the cursor.</div><div class="pc-actions"><label class="check-row"><input type="checkbox" id="pc-live-toggle"> Live view, refresh the picture</label>$capture$scrollUp$scrollDown</div><div class="metric-cap">This page sits behind your dashboard sign in, and screen and input ride the pair only. If the computer holds seeing or driving the screen for approval, nothing runs until you approve in Approvals, and live view stops and says so.</div></div><div class="card pc-wide pc-keys-bar"><div class="label">Keyboard</div><div class="pc-actions">$keys$enter</div><div class="metric-cap">Typing goes to whatever holds focus on the computer. Place the cursor and click first, then type here.</div></div></div>"""
     }
 
     private fun usb(view: PcPageView): String {
