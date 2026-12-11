@@ -201,6 +201,12 @@ interface DashboardData {
      * answers the honest unpaired page. */
     fun pcPage(section: String, query: Map<String, String>): PcPageView =
         PcPageView.unpaired(section)
+
+    /** Remote device spaces beyond this phone, as the
+     * last real reading named them. The default names
+     * none: a space is only listed once a real device
+     * stands behind it. */
+    fun spaceDevices(): List<SpaceDeviceView> = emptyList()
 }
 
 /**
@@ -252,8 +258,17 @@ class RuntimeDashboardData(
     },
     private val deviceSignatureReader: () -> String = { "" },
     private val pcPageReader: (String, Map<String, String>) -> PcPageView =
-        { section, _ -> PcPageView.unpaired(section) }
+        { section, _ -> PcPageView.unpaired(section) },
+    private val spaceDevicesReader: () -> List<SpaceDeviceView> =
+        { emptyList() }
 ) : DashboardData {
+
+    /** The paired computers the last PC reading named,
+     * kept so the device selector at the top of every
+     * page can name them without a fresh call to a
+     * computer on every page load. */
+    @Volatile
+    private var lastPcPage: PcPageView? = null
 
     override fun usbPage(volumeId: String, path: String): UsbPageView =
         try { usbPageReader(volumeId, path) } catch (e: Exception) {
@@ -273,10 +288,42 @@ class RuntimeDashboardData(
 
     override fun pcPage(
         section: String, query: Map<String, String>
-    ): PcPageView =
-        try { pcPageReader(section, query) } catch (e: Exception) {
+    ): PcPageView {
+        val view = try {
+            pcPageReader(section, query)
+        } catch (e: Exception) {
             PcPageView.unpaired(section)
         }
+        if (view.computers.isNotEmpty() || view.paired) {
+            lastPcPage = view
+        }
+        return view
+    }
+
+    override fun spaceDevices(): List<SpaceDeviceView> {
+        val out = mutableListOf<SpaceDeviceView>()
+        val seen = mutableSetOf<String>()
+        val cached = lastPcPage
+        if (cached != null) {
+            val computers = DashboardDeviceSpace.devices(
+                DashboardDeviceSpace.localDevice(null, ""), cached
+            ).drop(1)
+            for (device in computers) {
+                if (seen.add(device.id)) out += device
+            }
+        }
+        val extra = try {
+            spaceDevicesReader()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        for (device in extra) {
+            if (device.id.isNotBlank() && seen.add(device.id)) {
+                out += device
+            }
+        }
+        return out
+    }
 
 
     /** The metrics reader's answer, guarded the way every

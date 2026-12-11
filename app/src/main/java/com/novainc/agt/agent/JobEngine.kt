@@ -1223,7 +1223,12 @@ class JobEngine(
             "pc_root_status", "pc_root_begin", "pc_root_step",
             "pc_approvals", "pc_approval_decide", "pc_unpair",
             "pc_computers", "pc_select", "pc_rename", "pc_power",
-            "pc_audit", "pc_revoke" -> {
+            "pc_audit", "pc_revoke",
+            "mesh_identity", "mesh_hello", "mesh_greet_all",
+            "mesh_family", "mesh_peers", "mesh_peer_trust",
+            "mesh_family_name", "mesh_workload_declare",
+            "mesh_workload_move", "mesh_trust_set",
+            "mesh_envelope_verify", "mesh_envelope_check" -> {
                 if (AgentTrust.storedRole(signer) != AgentKey.ROLE_MAIN) {
                     fail("device jobs are main only")
                 } else {

@@ -106,7 +106,11 @@ object FeatureGrammar {
      * surfaces. A target outside this set is a Tier 2 skip.
      */
     val EMBED_TARGETS = setOf(
-        "home", "deployments", "console", "agent", "templates"
+        "home", "deployments", "console", "agent", "templates",
+        // The family pairing surface. A spec may place it inside
+        // the Extension screen. The surface itself reads AGT
+        // family pairing codes only and refuses every other code.
+        "meshPairing"
     )
 
     /** The native destinations a shell tab may name directly. */

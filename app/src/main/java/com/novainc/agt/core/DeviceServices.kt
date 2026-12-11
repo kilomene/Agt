@@ -17,6 +17,11 @@ import com.novainc.agt.dashboard.UsbPageView
 import com.novainc.agt.dashboard.VolumeEntryView
 import com.novainc.agt.dashboard.PcPageView
 import com.novainc.agt.dashboard.VolumeView
+import com.novainc.agt.agent.DeviceIdentity
+import com.novainc.agt.mesh.MeshClient
+import com.novainc.agt.mesh.MeshIdentitySource
+import com.novainc.agt.mesh.MeshJobs
+import com.novainc.agt.mesh.MeshStore
 import com.novainc.agt.pc.PcNodeClient
 import com.novainc.agt.pc.PcService
 import com.novainc.agt.linux.ProcessSupervisor
@@ -85,11 +90,36 @@ class DeviceServices(
      * private folder and never leave it in plain words.
      * The phone name the computer sees names this device
      * model only. */
-    val pc = PcService(
-        PcNodeClient(
-            File(filesDir, "agt/pc"),
+    val pcClient = PcNodeClient(
+        File(filesDir, "agt/pc"),
+        "AGT on " + (android.os.Build.MODEL ?: "this phone")
+    )
+
+    val pc = PcService(pcClient)
+
+    /** The mesh door. Identity, family record and peer
+     * registry live in the app private folder, and mesh calls
+     * ride the same sealed pair roads as every other computer
+     * call through the one paired computer client above. */
+    val meshStore = MeshStore(
+        File(filesDir, "agt/mesh"),
+        "AGT on " + (android.os.Build.MODEL ?: "this phone"),
+        identitySource = object : MeshIdentitySource {
+            private val identity = DeviceIdentity(appContext, store)
+            override fun publicKeyBytes(): ByteArray =
+                identity.publicKeyBytes()
+            override fun sign(bytes: ByteArray): ByteArray =
+                identity.sign(bytes)
+        },
+        familyMirrorFile = File(filesDir, "agt/mesh_family.json")
+    )
+
+    val mesh = MeshJobs(
+        MeshClient(
+            pcClient, meshStore,
             "AGT on " + (android.os.Build.MODEL ?: "this phone")
-        )
+        ),
+        meshStore
     )
 
     fun pcPage(section: String, query: Map<String, String>): PcPageView =
@@ -916,6 +946,7 @@ class DeviceServices(
      * here and every answer is bounded. */
     fun deviceJob(kind: String, payload: JsonObject): JsonObject {
         if (kind in PcService.JOB_KINDS) return pc.job(kind, payload)
+        if (kind in MeshJobs.JOB_KINDS) return mesh.job(kind, payload)
         return try {
             when (kind) {
                 "usb_list" -> {

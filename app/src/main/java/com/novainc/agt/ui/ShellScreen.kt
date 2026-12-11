@@ -112,6 +112,11 @@ fun ShellScreen(
     }
     var running by remember { mutableStateOf(false) }
     var activeSpec by remember { mutableStateOf<ValidatedSpec?>(null) }
+    // Family pairing lives inside Extension. The entry card
+    // below opens the native pairing surface over this screen,
+    // so the flow stands even before a spec places the
+    // meshPairing embed block by name.
+    var showPairing by remember(screenId) { mutableStateOf(false) }
     // Generation 2 screen state, shared with the renderer.
     val uiState = remember(screenId, params) { Gen2UiState() }
     var tick by remember { mutableStateOf(0) }
@@ -356,6 +361,11 @@ fun ShellScreen(
         }
     }
 
+    if (screenId == "extension" && showPairing) {
+        MeshPairingScreen(onBack = { showPairing = false })
+        return
+    }
+
     val s = screen
     if (s == null) {
         Column(
@@ -408,6 +418,35 @@ fun ShellScreen(
         }
 
         Spacer(Modifier.height(18.dp))
+
+        if (screenId == "extension") {
+            AgtCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Family pairing",
+                            color = AgtColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Show your code or scan a peer code. " +
+                                "AGT family devices only.",
+                            color = AgtColors.TextDim,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    GoldIconButton(
+                        IconKind.Shield,
+                        "Open",
+                        onClick = { showPairing = true }
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        }
 
         // Confirmation sheet: shown only after a tap on a mutating
         // action, carrying locally written text.
@@ -629,6 +668,7 @@ private fun EmbedBlock(
             onSettings = onSettings
         )
         "templates" -> TemplatesScreen(onDeployed = onDeployed)
+        "meshPairing" -> MeshPairingScreen()
         else -> Unit
     }
 }

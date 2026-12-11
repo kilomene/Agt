@@ -337,7 +337,9 @@ class DashboardServer(
                 log("dashboard request failed: ${e.message}")
                 Response(500, DashboardPages.error(store.theme(), pageLayout()))
             }
-            val response = fragmentIfAsked(request, routed)
+            val response = fragmentIfAsked(
+                request, withSpaceBar(request, routed)
+            )
             writeResponse(client, response)
         } catch (e: Exception) {
             // A dead or malformed connection ends quietly:
@@ -499,6 +501,96 @@ class DashboardServer(
         out.write(head.toString().toByteArray(Charsets.UTF_8))
         out.write(body)
         out.flush()
+    }
+
+    /** The device selector at the top of the shell: one
+     * chip per device space, standing on every signed in
+     * page so the owner can step from this phone to a
+     * paired computer space from anywhere. The marked
+     * chip names the device the current page operates:
+     * the picked computer on computer pages, this phone
+     * everywhere else. The space page renders its own bar
+     * with its picked device marked, so it passes through
+     * untouched, as do signed out pages, answers that are
+     * not pages, and pages with no main region. The list
+     * comes from the last real pair reading the data seam
+     * holds, never from a fresh call to a computer made
+     * just to draw the bar. */
+    private fun withSpaceBar(
+        request: Request, response: Response
+    ): Response {
+        if (response.status != 200) return response
+        if (!response.contentType.startsWith("text/html")) return response
+        if (response.body.contains("space-bar")) return response
+        if (currentSession(request) == null) return response
+        val open = response.body.indexOf("<main")
+        if (open < 0) return response
+        val start = response.body.indexOf('>', open)
+        if (start < 0) return response
+        val devices = try {
+            DashboardDeviceSpace.devices(
+                DashboardDeviceSpace.localDevice(
+                    null, data.hostStatus().deviceId
+                ),
+                null, data.spaceDevices()
+            )
+        } catch (e: Exception) {
+            return response
+        }
+        val selectedId = if (request.path.startsWith("/pc")) {
+            devices.firstOrNull { it.kind == "computer" && it.working }?.id
+                ?: DashboardDeviceSpace.LOCAL_ID
+        } else {
+            DashboardDeviceSpace.LOCAL_ID
+        }
+        val bar = DashboardDeviceSpace.selector(devices, selectedId)
+        val body = response.body.substring(0, start + 1) + bar +
+            response.body.substring(start + 1)
+        return Response(
+            response.status, body, response.headers,
+            response.contentType, response.cookies,
+            response.stream, response.streamName
+        )
+    }
+
+    /** One device space page: this phone, a paired
+     * computer, or a further AGT device a reader named.
+     * The computer list comes from the real pair reading,
+     * the same one the computer pages stand on. An
+     * unknown device answers not found rather than a
+     * dressed up guess. */
+    private fun spacePage(
+        deviceId: String, theme: String, csrf: String,
+        notice: String? = null, noticeOk: Boolean = true
+    ): Response {
+        val host = data.hostStatus()
+        val metrics = data.deviceMetrics()
+        val pc = data.pcPage("home", emptyMap())
+        val devices = DashboardDeviceSpace.devices(
+            DashboardDeviceSpace.localDevice(metrics.model, host.deviceId),
+            pc, data.spaceDevices()
+        )
+        val device = devices.firstOrNull { it.id == deviceId }
+            ?: return Response(
+                404,
+                DashboardPages.notFound(
+                    theme, authed = true, layout = pageLayout(),
+                    csrf = csrf
+                )
+            )
+        val facts = when (device.kind) {
+            "phone" -> DashboardDeviceSpace.localFacts(host, metrics)
+            "computer" -> DashboardDeviceSpace.computerFacts(device, pc)
+            else -> DashboardDeviceSpace.deviceFacts(device)
+        }
+        return Response(
+            200,
+            DashboardDeviceSpace.page(
+                DeviceSpaceView(devices, device.id, facts),
+                theme, pageLayout(), csrf = csrf,
+                notice = notice, noticeOk = noticeOk
+            )
+        )
     }
 
     /** The web app fragment answer (dashboard web app
@@ -1031,6 +1123,13 @@ class DashboardServer(
             } else {
                 redirect("/signin")
             }
+            "/space" -> if (authed) {
+                spacePage(
+                    request.query["device"]
+                        ?: DashboardDeviceSpace.LOCAL_ID,
+                    theme, csrf
+                )
+            } else { redirect("/signin") }
             "/usb" -> if (authed) {
                 Response(200, DashboardDevicePages.usb(
                     data.usbPage(request.query["volume"] ?: "", request.query["path"] ?: ""),
@@ -1418,9 +1517,17 @@ class DashboardServer(
                             "home", "computers", "power", "audit",
                             "revoke", "files", "terminal", "programs",
                             "screen", "usb", "root", "approvals",
-                            "pairing"
+                            "pairing", "space"
                         )
                     } ?: "home"
+                if (section == "space") {
+                    val picked = request.form["computer"] ?: ""
+                    return spacePage(
+                        DashboardDeviceSpace.computerId(picked),
+                        theme, csrf,
+                        notice = result.message, noticeOk = result.ok
+                    )
+                }
                 val query = mutableMapOf<String, String>()
                 request.form["folder"]?.takeIf { it.isNotEmpty() }
                     ?.let { query["path"] = it }
@@ -1791,6 +1898,7 @@ class DashboardServer(
                 "/addons", "/registry", "/agents", "/installations", "/updates",
                 "/macros", "/resources", "/storage", "/extension", "/settings",
                 "/databases", "/domains", "/usb", "/sd", "/ram", "/dock",
+                "/space",
                 "/pc", "/pc/computers", "/pc/power", "/pc/audit",
                 "/pc/revoke", "/pc/files", "/pc/terminal", "/pc/programs",
                 "/pc/screen", "/pc/usb", "/pc/root", "/pc/approvals",

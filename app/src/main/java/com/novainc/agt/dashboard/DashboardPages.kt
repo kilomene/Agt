@@ -516,6 +516,18 @@ h1{font-size:21px}
 .device-page .pc-screen{max-height:62vh}
 .device-page .pc-step-tag{display:none}
 }
+.space-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:10px 12px;margin-bottom:18px}
+.space-bar-label{color:var(--dim);font-size:12px;font-weight:750;letter-spacing:.08em;text-transform:uppercase;white-space:nowrap}
+.space-chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.space-chip{display:inline-flex;align-items:center;gap:8px;padding:8px 13px;border-radius:999px;border:1px solid var(--border);color:var(--dim);text-decoration:none;font-size:14px;font-weight:650;background:var(--bg)}
+.space-chip:hover{color:var(--text);border-color:var(--gold)}
+.space-chip.on{color:var(--gold-soft);border-color:var(--gold);background:var(--surface)}
+.space-chip.add{border-style:dashed}
+.space-chip-kind{color:var(--dim);font-size:12px;font-weight:600}
+.space-dot{width:9px;height:9px;border-radius:50%;background:var(--emerald);box-shadow:0 0 10px rgba(52,211,153,.55);flex:0 0 9px}
+.space-dot.dim{background:var(--amber);box-shadow:0 0 10px rgba(245,181,68,.55)}
+.space-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+@media (max-width:760px){.space-bar{align-items:flex-start;flex-direction:column;gap:8px}.space-chip{padding:9px 12px}}
 @media (prefers-reduced-motion:reduce){
 *,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:.01ms!important;transition-delay:0s!important;scroll-behavior:auto!important}
 }
@@ -655,10 +667,11 @@ initPage();
 
     internal fun deviceShell(
         title: String, theme: String, active: String, body: String,
-        layout: String, csrf: String
+        layout: String, csrf: String, spaceBar: String = ""
     ): String = shell(
         title, theme, active, true,
-        """<div class="device-page">$body</div>""", "", layout, csrf
+        """<div class="device-page">$body</div>""", "", layout, csrf,
+        spaceBar
     )
 
     internal fun deviceNotice(notice: String?, ok: Boolean = true): String =
@@ -672,7 +685,8 @@ initPage();
         body: String,
         headExtra: String = "",
         layout: String = "sidebar",
-        csrf: String = ""
+        csrf: String = "",
+        spaceBar: String = ""
     ): String {
         val layoutClass = if (layout == "topbar") "layout topbar" else "layout"
         val frame = if (authed) {
@@ -682,6 +696,7 @@ initPage();
             }
             val nav = """<nav>""" +
                 item("home", "/", ICON_GRID, "Overview") +
+                item("space", "/space", ICON_PC, "Device spaces") +
                 """<div class="nav-group">Services and data</div>""" +
                 item("deployments", "/deployments", ICON_LAYERS, "Deployments") +
                 item("addons", "/addons", ICON_BOX, "Add ons") +
@@ -714,7 +729,7 @@ $nav
 </aside>"""
             if (layout == "topbar") {
                 """<div class="$layoutClass">$aside
-<main>$body</main></div>"""
+<main>$spaceBar$body</main></div>"""
             } else {
                 // The mobile drawer, pure CSS: the hidden
                 // checkbox is the state, the mobile bar's
@@ -727,7 +742,7 @@ $nav
 <header class="mobile-bar"><div class="brand">${ICON_LAYERS}<span>AGT</span></div><span class="page-title">${Html.esc(title)}</span><label for="nav-toggle" class="menu-btn" aria-label="Open menu">${ICON_MENU}<span>Menu</span></label></header>
 $aside
 <label for="nav-toggle" class="scrim" aria-hidden="true"></label>
-<main>$body</main></div>"""
+<main>$spaceBar$body</main></div>"""
             }
         } else {
             """<header class="topbar"><div class="bar">
