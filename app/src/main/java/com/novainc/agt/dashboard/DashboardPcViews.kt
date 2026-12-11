@@ -38,6 +38,32 @@ data class PcRootStepView(
     val state: String
 )
 
+data class PcComputerView(
+    val id: String,
+    val name: String,
+    val detail: String,
+    val state: String,
+    val selected: Boolean,
+    val macAddress: String,
+    val lastWord: String
+)
+
+data class PcAuditView(
+    val action: String,
+    val detail: String,
+    val outcome: String
+)
+
+data class PcPowerApprovalView(
+    val computer: String,
+    val action: String,
+    val title: String,
+    val consequence: String,
+    val approvalId: String,
+    val macAddress: String,
+    val wakeName: String
+)
+
 data class PcPageView(
     val section: String,
     val paired: Boolean,
@@ -69,7 +95,18 @@ data class PcPageView(
     val toolsText: String,
     val approvals: List<PcApprovalView>,
     val rootSteps: List<PcRootStepView>,
-    val rootNote: String
+    val rootNote: String,
+    val computers: List<PcComputerView> = emptyList(),
+    val chosenName: String = "",
+    val chosenOs: String = "",
+    val chosenVersion: String = "",
+    val autostartWords: String = "",
+    val updateWords: String = "",
+    val auditRecords: List<PcAuditView> = emptyList(),
+    val chainSound: Boolean = true,
+    val chainWords: String = "",
+    val powerApproval: PcPowerApprovalView? = null,
+    val revokeName: String = ""
 ) {
     companion object {
         fun unpaired(section: String, pendingState: String = "",

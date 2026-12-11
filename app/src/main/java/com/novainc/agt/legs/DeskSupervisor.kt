@@ -58,6 +58,9 @@ class DeskSupervisor(
     private val maxBackoffMs: Long = 30_000L,
     private val healthTimeoutMs: Long = 15_000L,
     private val healthPollMs: Long = 100L,
+    private val healthEveryCycles: Int = 6,
+    private val healthFailureLimit: Int = 3,
+    private val stableRunMs: Long = 60_000L,
     val baseUrl: String = AgtConfig.DESK_BASE_URL,
     private val credentialsStore: DeskCredentialsStore = DeskCredentialsStore(deskRoot)
 ) {
@@ -81,6 +84,7 @@ class DeskSupervisor(
     interface DeskProcess {
         fun isAlive(): Boolean
         fun destroy()
+        fun pid(): Long = 0L
     }
 
     val dataDir: File = File(deskRoot, "pb_data")
@@ -112,6 +116,12 @@ class DeskSupervisor(
      * the value is never logged anywhere. */
     fun credentials(): PocketBaseLeg.Credentials? = credentialsStore.load()
 
+    /** The live desk pid for CPU counters, or zero. */
+    fun processPid(): Long {
+        val proc = process ?: return 0L
+        return if (proc.isAlive()) proc.pid() else 0L
+    }
+
     /** Begin supervising the desk. Idempotent, non blocking, and
      * never throws: a desk that cannot start reports FAILED and
      * retries on its backoff while the service runs on. */
@@ -141,16 +151,63 @@ class DeskSupervisor(
 
     private suspend fun supervise() {
         var backoffMs = initialBackoffMs
+        var monitorCycle = 0
+        var healthFailures = 0
+        var runningSinceMs = 0L
         while (currentCoroutineContext().isActive && desired) {
             try {
                 val live = process
                 if (live != null && live.isAlive()) {
-                    _state.value = State.RUNNING
-                    _lastError.value = null
-                    backoffMs = initialBackoffMs
+                    monitorCycle++
+                    // Periodic health after start, not
+                    // only at start. A desk process can
+                    // stay alive while wedged, and alive
+                    // alone must not read as running
+                    // forever. The probe rides every few
+                    // monitor cycles so the dark cost
+                    // stays small, failures are counted,
+                    // state moves truthfully, and a wedged
+                    // desk is restarted on the backoff.
+                    if (monitorCycle % healthEveryCycles.coerceAtLeast(1) == 0) {
+                        val healthy = try {
+                            healthProbe()
+                        } catch (e: Exception) {
+                            false
+                        }
+                        if (healthy) {
+                            healthFailures = 0
+                            _state.value = State.RUNNING
+                            _lastError.value = null
+                        } else {
+                            healthFailures++
+                            _lastError.value =
+                                "desk health probe failing ($healthFailures)"
+                            if (healthFailures >= healthFailureLimit) {
+                                healthFailures = 0
+                                runningSinceMs = 0L
+                                throw IllegalStateException(
+                                    "desk alive but wedged, health probe failed " +
+                                        "$healthFailureLimit times"
+                                )
+                            }
+                        }
+                    } else if (healthFailures == 0) {
+                        _state.value = State.RUNNING
+                        _lastError.value = null
+                    }
+                    // Backoff resets only after a stable
+                    // healthy run, never at spawn and
+                    // never merely for being alive.
+                    if (runningSinceMs > 0L && healthFailures == 0 &&
+                        System.currentTimeMillis() - runningSinceMs >= stableRunMs
+                    ) {
+                        backoffMs = initialBackoffMs
+                    }
                     delay(monitorDelayMs)
                     continue
                 }
+                runningSinceMs = 0L
+                healthFailures = 0
                 process = null
                 _state.value = State.STARTING
                 val bundleDir = installer.ensureBundle()
@@ -175,7 +232,11 @@ class DeskSupervisor(
                 }
                 _state.value = State.RUNNING
                 _lastError.value = null
-                backoffMs = initialBackoffMs
+                // Spawn success alone does not reset the
+                // backoff. The stable run check above
+                // earns the reset after real uptime.
+                runningSinceMs = System.currentTimeMillis()
+                healthFailures = 0
                 delay(monitorDelayMs)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -490,6 +551,8 @@ class NativeDeskProcessStarter(
             logFile
         )
         return object : DeskSupervisor.DeskProcess {
+            override fun pid(): Long =
+                com.novainc.agt.linux.ProcessGuard.pidOf(proc)
             override fun isAlive(): Boolean = proc.isAlive
             override fun destroy() {
                 try {

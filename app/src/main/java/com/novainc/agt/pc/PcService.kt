@@ -5,6 +5,9 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.novainc.agt.dashboard.ActionResult
 import com.novainc.agt.dashboard.PcApprovalView
+import com.novainc.agt.dashboard.PcAuditView
+import com.novainc.agt.dashboard.PcComputerView
+import com.novainc.agt.dashboard.PcPowerApprovalView
 import com.novainc.agt.dashboard.PcFileView
 import com.novainc.agt.dashboard.PcPageView
 import com.novainc.agt.dashboard.PcProgramView
@@ -26,7 +29,14 @@ class PcService(private val client: PcNodeClient) {
     @Volatile private var lastScreenImage: String = ""
     @Volatile private var lastScreenNote: String = ""
 
+    /** One power action held at the approval gate,
+     * waiting for the owner word on the power screen.
+     * One approval, one action, then it is gone. */
+    @Volatile private var pendingPower: PcPowerApprovalView? = null
+
     fun info() = client.info()
+
+    fun computers() = client.computers()
 
     // ---- signed job road ----
 
@@ -35,7 +45,21 @@ class PcService(private val client: PcNodeClient) {
             when (kind) {
                 "pc_status" -> {
                     val info = client.info()
-                    if (!info.paired) {
+                    val named = payload.text("computer")
+                    if (named.isNotBlank()) {
+                        val status = client.rpcTo(
+                            named, "status", JsonObject()
+                        )
+                        JsonObject().apply {
+                            addProperty("paired", true)
+                            addProperty("computer", named)
+                            addProperty(
+                                "linkRoad",
+                                roadWord(status, info.linkRoad)
+                            )
+                            add("status", bound(status) as JsonObject)
+                        }
+                    } else if (!info.paired) {
                         JsonObject().apply {
                             addProperty("paired", false)
                             addProperty("linkRoad", "none")
@@ -60,12 +84,12 @@ class PcService(private val client: PcNodeClient) {
                 }
                 "pc_pair_status" ->
                     bound(client.pairStatus()) as JsonObject
-                "pc_files_list" -> rpcBounded("files.list", params(payload, "path"))
+                "pc_files_list" -> rpcBoundedTo(payload, "files.list", params(payload, "path"))
                 "pc_files_read" -> {
                     if (payload.text("path").isBlank()) {
                         return fail("path is required")
                     }
-                    rpcBounded("files.read", params(payload, "path"))
+                    rpcBoundedTo(payload, "files.read", params(payload, "path"))
                 }
                 "pc_files_write" -> {
                     if (payload.text("path").isBlank()) {
@@ -74,7 +98,7 @@ class PcService(private val client: PcNodeClient) {
                     if (!payload.has("content")) {
                         return fail("content is required")
                     }
-                    rpcBounded(
+                    rpcBoundedTo(payload,
                         "files.write",
                         JsonObject().apply {
                             addProperty("path", payload.text("path"))
@@ -100,7 +124,7 @@ class PcService(private val client: PcNodeClient) {
                     if (payload.text("query").isBlank()) {
                         return fail("query is required")
                     }
-                    rpcBounded(
+                    rpcBoundedTo(payload,
                         "files.search",
                         JsonObject().apply {
                             addProperty("query", payload.text("query"))
@@ -116,7 +140,7 @@ class PcService(private val client: PcNodeClient) {
                     if (payload.text("path").isBlank()) {
                         return fail("path is required")
                     }
-                    rpcBounded(
+                    rpcBoundedTo(payload,
                         "files.delete", params(payload, "path", "approvalId")
                     )
                 }
@@ -124,7 +148,7 @@ class PcService(private val client: PcNodeClient) {
                     if (payload.text("command").isBlank()) {
                         return fail("command is required")
                     }
-                    rpcBounded(
+                    rpcBoundedTo(payload,
                         "terminal.run",
                         JsonObject().apply {
                             addProperty("command", payload.text("command"))
@@ -139,7 +163,7 @@ class PcService(private val client: PcNodeClient) {
                         }
                     )
                 }
-                "pc_programs" -> rpcBounded("programs.list", JsonObject())
+                "pc_programs" -> rpcBoundedTo(payload, "programs.list", JsonObject())
                 "pc_program_stop" -> {
                     if (payload.text("pid").isBlank() &&
                         payload.text("name").isBlank() &&
@@ -147,7 +171,7 @@ class PcService(private val client: PcNodeClient) {
                     ) {
                         return fail("pid or name is required")
                     }
-                    rpcBounded(
+                    rpcBoundedTo(payload,
                         "programs.stop",
                         JsonObject().apply {
                             val pid = payload.text("pid").toIntOrNull()
@@ -164,10 +188,10 @@ class PcService(private val client: PcNodeClient) {
                         }
                     )
                 }
-                "pc_usb" -> rpcBounded("usb.list", JsonObject())
-                "pc_tools" -> rpcBounded("tools.check", JsonObject())
-                "pc_root_status" -> rpcBounded("root.status", JsonObject())
-                "pc_root_begin" -> rpcBounded(
+                "pc_usb" -> rpcBoundedTo(payload, "usb.list", JsonObject())
+                "pc_tools" -> rpcBoundedTo(payload, "tools.check", JsonObject())
+                "pc_root_status" -> rpcBoundedTo(payload, "root.status", JsonObject())
+                "pc_root_begin" -> rpcBoundedTo(payload,
                     "root.begin",
                     params(payload, "imagePath", "dryRun", "approvalId")
                 )
@@ -177,7 +201,7 @@ class PcService(private val client: PcNodeClient) {
                     ) {
                         return fail("step is required")
                     }
-                    rpcBounded(
+                    rpcBoundedTo(payload,
                         "root.step",
                         JsonObject().apply {
                             val step = payload.text("step").toIntOrNull()
@@ -193,7 +217,7 @@ class PcService(private val client: PcNodeClient) {
                         }
                     )
                 }
-                "pc_approvals" -> rpcBounded("approvals.list", JsonObject())
+                "pc_approvals" -> rpcBoundedTo(payload, "approvals.list", JsonObject())
                 "pc_approval_decide" -> {
                     if (payload.text("approvalId").isBlank()) {
                         return fail("approvalId is required")
@@ -201,13 +225,161 @@ class PcService(private val client: PcNodeClient) {
                     if (!payload.has("approve")) {
                         return fail("approve is required")
                     }
-                    rpcBounded(
+                    rpcBoundedTo(payload,
                         "approvals.decide",
                         params(
                             payload, "approvalId", "approve",
                             "wipeConfirmed"
                         )
                     )
+                }
+                "pc_computers" -> {
+                    val array = JsonArray()
+                    for (computer in client.computers()) {
+                        array.add(JsonObject().apply {
+                            addProperty("id", computer.id)
+                            addProperty("name", computer.name)
+                            addProperty("linkRoad", computer.linkRoad)
+                            addProperty("version", computer.version)
+                            addProperty("os", computer.os)
+                            addProperty("state", computer.state)
+                            addProperty("selected", computer.selected)
+                            addProperty(
+                                "lastWordMs", computer.lastWordMs
+                            )
+                            val macs = JsonArray()
+                            for (mac in computer.macAddresses) {
+                                macs.add(mac)
+                            }
+                            add("macAddresses", macs)
+                        })
+                    }
+                    JsonObject().apply {
+                        add("computers", array)
+                        addProperty("count", array.size())
+                        addProperty(
+                            "selected",
+                            client.computers()
+                                .firstOrNull { it.selected }?.name ?: ""
+                        )
+                    }
+                }
+                "pc_select" -> {
+                    val computer = payload.text("computer")
+                    if (computer.isBlank()) {
+                        return fail("computer is required")
+                    }
+                    val picked = client.selectComputer(computer)
+                    JsonObject().apply {
+                        addProperty("selected", picked.name)
+                        addProperty("state", picked.state)
+                        addProperty(
+                            "words",
+                            "Work now goes to " + picked.name +
+                                " and nowhere else."
+                        )
+                    }
+                }
+                "pc_rename" -> {
+                    val computer = payload.text("computer")
+                    val name = payload.text("name")
+                    if (computer.isBlank()) {
+                        return fail("computer is required")
+                    }
+                    if (name.isBlank()) return fail("name is required")
+                    bound(
+                        client.renameComputer(computer, name)
+                    ) as JsonObject
+                }
+                "pc_power" -> {
+                    val action = payload.text("action").lowercase()
+                    if (action !in setOf(
+                            "sleep", "restart", "shutdown", "wake"
+                        )
+                    ) {
+                        return fail(
+                            "action must be sleep, restart, shutdown or wake"
+                        )
+                    }
+                    val params = JsonObject()
+                    payload.get("approvalId")?.let {
+                        params.add("approvalId", it)
+                    }
+                    if (action == "wake") {
+                        val mac = payload.text("macAddress")
+                            .ifEmpty {
+                                wakeMacFor(payload.text("wakeComputer"))
+                            }
+                        if (mac.isBlank()) {
+                            return fail("macAddress is required")
+                        }
+                        params.addProperty("macAddress", mac)
+                        payload.get("address")?.let {
+                            params.add("address", it)
+                        }
+                        payload.get("port")?.let {
+                            params.add("port", it)
+                        }
+                    }
+                    rpcBoundedTo(payload, "power." + action, params)
+                }
+                "pc_audit" -> {
+                    val params = JsonObject()
+                    payload.get("afterSeq")?.let {
+                        params.add("afterSeq", it)
+                    }
+                    payload.get("limit")?.let {
+                        params.add("limit", it)
+                    }
+                    val answer = rpcToPayload(
+                        payload, "audit.list", params
+                    )
+                    val records = answer.get("records")
+                    val verdict = if (records != null &&
+                        records.isJsonArray
+                    ) {
+                        PcAudit.verify(records.asJsonArray)
+                    } else {
+                        PcAudit.Verdict(
+                            false,
+                            "The chain could not be checked. " +
+                                "No records came back."
+                        )
+                    }
+                    val nodeSound = try {
+                        answer.get("chainSound")?.asBoolean ?: false
+                    } catch (e: Exception) {
+                        false
+                    }
+                    val out = bound(answer) as JsonObject
+                    out.addProperty(
+                        "chainSound", verdict.sound && nodeSound
+                    )
+                    out.addProperty(
+                        "chainWords",
+                        if (verdict.sound && nodeSound) {
+                            verdict.words
+                        } else if (!verdict.sound) {
+                            verdict.words
+                        } else {
+                            answer.text("chainWords")
+                                .ifEmpty { verdict.words }
+                        }
+                    )
+                    out.addProperty(
+                        "computer",
+                        payload.text("computer").ifEmpty {
+                            client.info().nodeName
+                        }
+                    )
+                    out
+                }
+                "pc_revoke" -> {
+                    val computer = payload.text("computer")
+                    if (computer.isBlank()) {
+                        return fail("computer is required")
+                    }
+                    bound(client.revokeComputer(computer)) as JsonObject
                 }
                 "pc_unpair" -> bound(client.unpair()) as JsonObject
                 else -> fail("unknown pc job kind")
@@ -229,6 +401,32 @@ class PcService(private val client: PcNodeClient) {
 
     private fun rpcBounded(method: String, params: JsonObject): JsonObject =
         bound(client.rpc(method, params)) as JsonObject
+
+    /** Route one job call to the computer the payload
+     * names, or to the picked computer when it names
+     * none. An unknown name sends nothing. */
+    private fun rpcToPayload(
+        payload: JsonObject, method: String, params: JsonObject
+    ): JsonObject {
+        val computer = payload.text("computer")
+        return if (computer.isBlank()) {
+            client.rpc(method, params)
+        } else {
+            client.rpcTo(computer, method, params)
+        }
+    }
+
+    private fun rpcBoundedTo(
+        payload: JsonObject, method: String, params: JsonObject
+    ): JsonObject = bound(rpcToPayload(payload, method, params))
+        as JsonObject
+
+    private fun wakeMacFor(name: String): String {
+        if (name.isBlank()) return ""
+        return client.computers()
+            .firstOrNull { it.name.equals(name, ignoreCase = true) }
+            ?.macAddresses?.firstOrNull() ?: ""
+    }
 
     private fun params(payload: JsonObject, vararg keys: String): JsonObject {
         val out = JsonObject()
@@ -292,6 +490,9 @@ class PcService(private val client: PcNodeClient) {
     // ---- dashboard page shaping ----
 
     fun page(section: String, query: Map<String, String>): PcPageView {
+        if (section in setOf("computers", "power", "audit", "revoke")) {
+            return ringPage(section, query)
+        }
         val info = client.info()
         if (!info.paired) {
             return PcPageView.unpaired(
@@ -362,7 +563,11 @@ class PcService(private val client: PcNodeClient) {
             toolsText = "",
             approvals = approvals,
             rootSteps = emptyList(),
-            rootNote = ""
+            rootNote = "",
+            computers = computerViews(),
+            chosenName = info.nodeName,
+            chosenOs = status.text("os"),
+            chosenVersion = status.text("version")
         )
         if (error.isNotEmpty() && section != "home") {
             return base.copy(rootSteps = rootStepViews(JsonObject()))
@@ -459,6 +664,269 @@ class PcService(private val client: PcNodeClient) {
                 error = "The computer did not answer.",
                 rootSteps = rootStepViews(JsonObject())
             )
+        }
+    }
+
+    // ---- computers, power, audit and revoke pages ----
+
+    private fun lastWordWords(lastWordMs: Long): String {
+        if (lastWordMs <= 0) return "no word yet"
+        val ageMs = System.currentTimeMillis() - lastWordMs
+        val minutes = ageMs / 60_000L
+        return when {
+            minutes < 2 -> "last word just now"
+            minutes < 60 -> "last word " + minutes + " minutes ago"
+            minutes < 24 * 60 -> {
+                val hours = minutes / 60
+                "last word " + hours +
+                    if (hours == 1L) " hour ago" else " hours ago"
+            }
+            minutes < 48 * 60 -> "last word yesterday"
+            else -> "last word " + (minutes / (24 * 60)) + " days ago"
+        }
+    }
+
+    private fun computerViews(): List<PcComputerView> =
+        client.computers().map { computer ->
+            val road = when (computer.linkRoad) {
+                "cord" -> "cord road"
+                "wifi" -> "WiFi road"
+                "loopback" -> "this device road"
+                else -> "no road yet"
+            }
+            val parts = mutableListOf<String>()
+            if (computer.os.isNotEmpty()) parts += computer.os
+            if (computer.state == "asleep") {
+                parts += "asleep"
+                if (computer.macAddresses.isNotEmpty()) {
+                    parts += "wake address stored"
+                }
+            } else {
+                parts += road
+                if (computer.version.isNotEmpty()) {
+                    parts += "version " + computer.version
+                }
+            }
+            parts += lastWordWords(computer.lastWordMs)
+            PcComputerView(
+                id = computer.id,
+                name = computer.name,
+                detail = parts.joinToString(", "),
+                state = computer.state,
+                selected = computer.selected,
+                macAddress = computer.macAddresses.firstOrNull() ?: "",
+                lastWord = lastWordWords(computer.lastWordMs)
+            )
+        }
+
+    private fun ringBase(
+        section: String, chosen: String, error: String = ""
+    ): PcPageView {
+        val info = client.info()
+        val computers = computerViews()
+        val chosenView = computers.firstOrNull {
+            it.name.equals(chosen, ignoreCase = true)
+        }
+        return PcPageView.unpaired(section).copy(
+            paired = computers.isNotEmpty(),
+            nodeName = chosenView?.name ?: info.nodeName,
+            address = info.address,
+            linkRoad = client.computers()
+                .firstOrNull {
+                    it.name.equals(chosen, ignoreCase = true)
+                }?.linkRoad ?: info.linkRoad,
+            nodeState = if (error.isEmpty()) {
+                "Ready, waiting for work"
+            } else {
+                "Not answering"
+            },
+            pendingState = info.pendingState,
+            pendingNodeName = info.pendingNodeName,
+            error = error,
+            computers = computers,
+            chosenName = chosenView?.name ?: chosen,
+            powerApproval = pendingPower?.takeIf {
+                it.computer.equals(chosen, ignoreCase = true)
+            },
+            revokeName = if (section == "revoke") {
+                chosenView?.name ?: chosen
+            } else {
+                ""
+            }
+        )
+    }
+
+    private fun ringPage(
+        section: String, query: Map<String, String>
+    ): PcPageView {
+        val computers = client.computers()
+        val selected = computers.firstOrNull { it.selected }
+            ?: computers.firstOrNull()
+        val chosen = query["computer"]?.trim()
+            ?.ifEmpty { null } ?: selected?.name ?: ""
+        if (section == "computers") {
+            var error = ""
+            if (selected != null) {
+                try {
+                    client.syncStatus(selected.name)
+                } catch (e: PcApprovalRequired) {
+                    error = "The picked computer is holding an action " +
+                        "for your word. Open approvals to decide."
+                } catch (e: Exception) {
+                    error = (e.message
+                        ?: "The picked computer did not answer.") +
+                        " The list below stands on the last word " +
+                        "from each computer."
+                }
+            }
+            return ringBase(section, selected?.name ?: "", error)
+        }
+        if (computers.isEmpty()) {
+            return ringBase(section, chosen)
+        }
+        val known = computers.any {
+            it.name.equals(chosen, ignoreCase = true)
+        }
+        if (!known) {
+            return ringBase(
+                section, chosen,
+                "No paired computer is named " + chosen +
+                    ". Nothing was sent. Pick a computer from the list."
+            )
+        }
+        if (section == "revoke") {
+            return ringBase(section, chosen)
+        }
+        return try {
+            when (section) {
+                "power" -> {
+                    val status = client.rpcTo(
+                        chosen, "status", JsonObject()
+                    )
+                    val update = status.get("update")
+                    val updateWords = if (update != null &&
+                        update.isJsonObject
+                    ) {
+                        update.asJsonObject.text("words")
+                    } else {
+                        ""
+                    }
+                    ringBase(section, chosen).copy(
+                        nodeState = firstText(
+                            status, "nodeWords", "nodeState", "state"
+                        ).ifEmpty { "Ready, waiting for work" },
+                        linkRoad = roadWord(
+                            status,
+                            computers.first {
+                                it.name.equals(chosen, true)
+                            }.linkRoad
+                        ),
+                        chosenOs = status.text("os"),
+                        chosenVersion = status.text("version"),
+                        autostartWords = status.text("autostartWords"),
+                        updateWords = updateWords
+                    )
+                }
+                else -> {
+                    val answer = client.rpcTo(
+                        chosen, "audit.list",
+                        JsonObject().apply {
+                            addProperty("limit", 100)
+                        }
+                    )
+                    val records = answer.get("records")
+                    val array = if (records != null &&
+                        records.isJsonArray
+                    ) {
+                        records.asJsonArray
+                    } else {
+                        JsonArray()
+                    }
+                    val verdict = PcAudit.verify(array)
+                    val nodeSound = try {
+                        answer.get("chainSound")?.asBoolean ?: false
+                    } catch (e: Exception) {
+                        false
+                    }
+                    val sound = verdict.sound && nodeSound
+                    ringBase(section, chosen).copy(
+                        auditRecords = auditViews(array),
+                        chainSound = sound,
+                        chainWords = when {
+                            sound -> verdict.words +
+                                " If anyone edits or removes a record " +
+                                "outside AGT, the break shows here " +
+                                "in plain words."
+                            !verdict.sound -> verdict.words
+                            else -> answer.text("chainWords")
+                                .ifEmpty { verdict.words }
+                        }
+                    )
+                }
+            }
+        } catch (e: PcApprovalRequired) {
+            ringBase(
+                section, chosen,
+                "The computer is holding an action for your word. " +
+                    "Open approvals to decide."
+            )
+        } catch (e: PcNodeException) {
+            ringBase(
+                section, chosen,
+                e.message ?: "The computer did not answer."
+            )
+        } catch (e: Exception) {
+            ringBase(section, chosen, "The computer did not answer.")
+        }
+    }
+
+    private fun auditViews(records: JsonArray): List<PcAuditView> =
+        records.reversed().take(100).mapNotNull { item ->
+            if (!item.isJsonObject) return@mapNotNull null
+            val rec = item.asJsonObject
+            val action = PcAudit.scrub(rec.text("action"))
+            if (action.isEmpty()) return@mapNotNull null
+            val whenWords = auditTimeWords(rec.text("at"))
+            val target = PcAudit.scrub(rec.text("target"))
+            val outcome = PcAudit.scrub(rec.text("outcome"))
+            val approval = rec.text("approvalId")
+            val parts = mutableListOf(whenWords)
+            if (target.isNotEmpty()) parts += target
+            if (outcome.isNotEmpty()) parts += outcome
+            if (approval.isNotEmpty()) {
+                parts += "approval " + approval.take(12)
+            }
+            PcAuditView(
+                action = action,
+                detail = parts.joinToString(", "),
+                outcome = when {
+                    outcome.contains("refused", true) ||
+                        outcome.contains("held", true) -> "refused"
+                    outcome.contains("failed", true) -> "failed"
+                    else -> "done"
+                }
+            )
+        }
+
+    private fun auditTimeWords(at: String): String {
+        return try {
+            val instant = java.time.Instant.parse(at)
+            val zone = java.time.ZoneId.systemDefault()
+            val local = instant.atZone(zone)
+            val today = java.time.LocalDate.now(zone)
+            val time = local.format(
+                java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+            )
+            when (local.toLocalDate()) {
+                today -> "Today " + time
+                today.minusDays(1) -> "Yesterday " + time
+                else -> local.format(
+                    java.time.format.DateTimeFormatter
+                        .ofPattern("d MMM HH:mm")
+                )
+            }
+        } catch (e: Exception) {
+            at.take(32)
         }
     }
 
@@ -725,6 +1193,64 @@ class PcService(private val client: PcNodeClient) {
                         "The ceremony is stopped. Nothing more will move."
                     )
                 }
+                "select_computer" -> {
+                    val computer = fields["computer"]?.trim() ?: ""
+                    if (computer.isEmpty()) {
+                        return ActionResult(
+                            false, "Pick a computer from the list first."
+                        )
+                    }
+                    val picked = client.selectComputer(computer)
+                    ActionResult(
+                        true,
+                        "Work now goes to " + picked.name +
+                            " and nowhere else."
+                    )
+                }
+                "rename_computer" -> {
+                    val computer = fields["computer"]?.trim() ?: ""
+                    val name = fields["name"]?.trim() ?: ""
+                    if (computer.isEmpty() || name.isEmpty()) {
+                        return ActionResult(
+                            false,
+                            "Name the computer and the new name first."
+                        )
+                    }
+                    val answer = client.renameComputer(computer, name)
+                    ActionResult(
+                        true,
+                        answer.text("words").ifEmpty {
+                            "Renamed to " + name + "."
+                        }
+                    )
+                }
+                "power_ask" -> powerAsk(fields)
+                "power_decide" -> powerDecide(fields)
+                "revoke_computer" -> {
+                    val computer = fields["computer"]?.trim() ?: ""
+                    if (computer.isEmpty()) {
+                        return ActionResult(
+                            false, "No computer was named to revoke."
+                        )
+                    }
+                    if (fields["confirm"] != "yes") {
+                        return ActionResult(
+                            false,
+                            "Revoke waits for your exact word. " +
+                                "Nothing was wiped."
+                        )
+                    }
+                    val answer = client.revokeComputer(computer)
+                    if (pendingPower?.computer == computer) {
+                        pendingPower = null
+                    }
+                    ActionResult(
+                        true,
+                        answer.text("words").ifEmpty {
+                            "Revoked. Phone keys are wiped."
+                        }
+                    )
+                }
                 else -> ActionResult(false, "Unknown PC action.")
             }
         } catch (e: PcApprovalRequired) {
@@ -743,11 +1269,127 @@ class PcService(private val client: PcNodeClient) {
         }
     }
 
+    /** Ask for one power action. The node holds it at
+     * the approval gate and the exact consequence stands
+     * on the power screen until the owner decides. */
+    private fun powerAsk(fields: Map<String, String>): ActionResult {
+        val computer = fields["computer"]?.trim() ?: ""
+        val action = fields["powerAction"]?.trim()?.lowercase() ?: ""
+        if (computer.isEmpty()) {
+            return ActionResult(false, "No computer was named.")
+        }
+        if (action !in setOf("sleep", "restart", "shutdown", "wake")) {
+            return ActionResult(false, "That power action is not known.")
+        }
+        val wakeName = fields["wakeComputer"]?.trim() ?: ""
+        val mac = fields["macAddress"]?.trim()
+            ?.ifEmpty { null } ?: wakeMacFor(wakeName)
+        if (action == "wake" && mac.isEmpty()) {
+            return ActionResult(
+                false,
+                "No wake address is stored for that computer yet. " +
+                    "Pair it once while it is awake and its wake " +
+                    "address is stored, or type the address here."
+            )
+        }
+        val params = JsonObject()
+        if (action == "wake") params.addProperty("macAddress", mac)
+        return try {
+            val answer = client.rpcTo(
+                computer, "power." + action, params
+            )
+            ActionResult(
+                true,
+                answer.text("words").ifEmpty {
+                    "The power action landed on " + computer + "."
+                }
+            )
+        } catch (e: PcApprovalRequired) {
+            val approval = e.approval
+            val title = when (action) {
+                "sleep" -> "Put " + computer + " to sleep?"
+                "restart" -> "Restart " + computer + "?"
+                "shutdown" -> "Shut " + computer + " down?"
+                else -> "Wake " +
+                    wakeName.ifEmpty { "that computer" } + "?"
+            }
+            pendingPower = PcPowerApprovalView(
+                computer = computer,
+                action = action,
+                title = title,
+                consequence = approval.text("consequence")
+                    .ifEmpty {
+                        "This approval covers this one action only."
+                    },
+                approvalId = approval.text("id"),
+                macAddress = mac,
+                wakeName = wakeName
+            )
+            ActionResult(
+                false,
+                "Your word is needed first. Nothing ran yet. " +
+                    "The exact consequence stands below."
+            )
+        }
+    }
+
+    /** Decide the held power action. Approve runs it
+     * once under that one approval. Refuse runs nothing. */
+    private fun powerDecide(fields: Map<String, String>): ActionResult {
+        val held = pendingPower ?: return ActionResult(
+            false,
+            "No power action is waiting on your word right now."
+        )
+        val approvalId = fields["approvalId"]?.trim() ?: ""
+        if (approvalId.isEmpty() || approvalId != held.approvalId) {
+            return ActionResult(
+                false,
+                "That approval is not the one waiting here. " +
+                    "Nothing ran."
+            )
+        }
+        val approve = fields["approve"] == "yes"
+        client.rpcTo(
+            held.computer, "approvals.decide",
+            JsonObject().apply {
+                addProperty("approvalId", held.approvalId)
+                addProperty("approve", approve)
+            }
+        )
+        pendingPower = null
+        if (!approve) {
+            return ActionResult(
+                true,
+                "Refused. Nothing ran on " + held.computer + "."
+            )
+        }
+        val params = JsonObject().apply {
+            addProperty("approvalId", held.approvalId)
+            if (held.action == "wake") {
+                addProperty("macAddress", held.macAddress)
+            }
+        }
+        val answer = client.rpcTo(
+            held.computer, "power." + held.action, params
+        )
+        return ActionResult(
+            true,
+            answer.text("words").ifEmpty {
+                "Done on " + held.computer +
+                    ". That approval is spent."
+            }
+        )
+    }
+
     // ---- node answer shaping ----
 
     private fun roadWord(status: JsonObject, fallback: String): String {
-        val named = firstText(status, "linkRoad", "road", "link")
-            .lowercase()
+        val linkNode = status.get("link")
+        val named = if (linkNode != null && linkNode.isJsonObject) {
+            linkNode.asJsonObject.text("road").lowercase()
+        } else {
+            firstText(status, "linkRoad", "road", "link").lowercase()
+        }
         return when {
             named.contains("cord") || named.contains("usb") ||
                 named.contains("tether") -> "cord"
@@ -1005,7 +1647,9 @@ class PcService(private val client: PcNodeClient) {
             "pc_files_search", "pc_files_delete", "pc_terminal",
             "pc_programs", "pc_program_stop", "pc_usb", "pc_tools",
             "pc_root_status", "pc_root_begin", "pc_root_step",
-            "pc_approvals", "pc_approval_decide", "pc_unpair"
+            "pc_approvals", "pc_approval_decide", "pc_unpair",
+            "pc_computers", "pc_select", "pc_rename", "pc_power",
+            "pc_audit", "pc_revoke"
         )
     }
 }

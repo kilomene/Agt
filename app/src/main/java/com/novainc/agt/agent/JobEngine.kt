@@ -1221,7 +1221,9 @@ class JobEngine(
             "pc_files_search", "pc_files_delete", "pc_terminal",
             "pc_programs", "pc_program_stop", "pc_usb", "pc_tools",
             "pc_root_status", "pc_root_begin", "pc_root_step",
-            "pc_approvals", "pc_approval_decide", "pc_unpair" -> {
+            "pc_approvals", "pc_approval_decide", "pc_unpair",
+            "pc_computers", "pc_select", "pc_rename", "pc_power",
+            "pc_audit", "pc_revoke" -> {
                 if (AgentTrust.storedRole(signer) != AgentKey.ROLE_MAIN) {
                     fail("device jobs are main only")
                 } else {
@@ -1306,6 +1308,12 @@ class JobEngine(
             "pc_approvals" -> "computer approvals listed"
             "pc_approval_decide" -> "computer approval decided"
             "pc_unpair" -> "computer unpaired"
+            "pc_computers" -> "paired computers listed"
+            "pc_select" -> "computer picked for work"
+            "pc_rename" -> "computer renamed"
+            "pc_power" -> "computer power action sent"
+            "pc_audit" -> "computer audit log read"
+            "pc_revoke" -> "computer pair revoked"
             "update_all" -> "update all: " +
                 "${result.get("updated")?.asInt ?: 0} updated, " +
                 "${result.get("alreadyCurrent")?.asInt ?: 0} current, " +

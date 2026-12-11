@@ -37,7 +37,38 @@ class FakeNode {
     @Volatile var confirmOnPoll = true
     @Volatile var approved = false
     @Volatile var unpaired = false
+    @Volatile var revoked = false
+    @Volatile var powerRuns = 0
     @Volatile var lastMethod = ""
+    @Volatile var nodeName = "Test Computer"
+    private val nodeId = "node" + java.util.UUID.randomUUID()
+        .toString().replace("-", "").take(12)
+    private val auditRecords = mutableListOf<JsonObject>()
+    private var auditHead = PcAudit.GENESIS
+    @Volatile private var powerApproved = false
+    @Volatile private var powerConsumed = false
+
+    @Synchronized
+    private fun audit(action: String, target: String, outcome: String) {
+        val seq = (auditRecords.size + 1).toLong()
+        val at = "2026-12-11T10:00:00Z"
+        val joined = listOf(
+            seq.toString(), at, action, target, outcome, "", auditHead
+        ).joinToString("\n")
+        val sum = MessageDigest.getInstance("SHA-256")
+            .digest(joined.toByteArray(Charsets.UTF_8))
+        val hash = sum.joinToString("") { "%02x".format(it) }
+        auditRecords += JsonObject().apply {
+            addProperty("seq", seq)
+            addProperty("at", at)
+            addProperty("action", action)
+            addProperty("target", target)
+            addProperty("outcome", outcome)
+            addProperty("prevHash", auditHead)
+            addProperty("hash", hash)
+        }
+        auditHead = hash
+    }
 
     private val random = SecureRandom()
     private val keys = run {
@@ -174,7 +205,10 @@ class FakeNode {
     ): Pair<Int, JsonObject> {
         return when {
             method == "GET" && path == "/pair/offer" -> 200 to JsonObject().apply {
-                addProperty("nodeName", "Test Computer")
+                addProperty("nodeId", nodeId)
+                addProperty("nodeName", nodeName)
+                addProperty("version", "1.1.0")
+                addProperty("paired", phonePublic.isNotEmpty())
                 addProperty(
                     "nodePublicKey",
                     Base64.getEncoder().encodeToString(nodePublic)
@@ -197,7 +231,13 @@ class FakeNode {
                 }
             }
             method == "GET" && path.startsWith("/pair/status") -> {
-                if (confirmOnPoll) claimState = "confirmed"
+                if (confirmOnPoll && claimState != "confirmed") {
+                    claimState = "confirmed"
+                    audit(
+                        "pair.confirmed", "AGT on Test Phone",
+                        "paired, keys made on the spot"
+                    )
+                }
                 200 to JsonObject().apply {
                     addProperty("state", claimState)
                 }
@@ -227,7 +267,33 @@ class FakeNode {
             "status" -> {
                 reply.addProperty("ok", true)
                 reply.add("result", JsonObject().apply {
-                    addProperty("nodeName", "Test Computer")
+                    addProperty("computerName", nodeName)
+                    addProperty("nodeId", nodeId)
+                    addProperty("version", "1.1.0")
+                    addProperty("os", "Windows")
+                    addProperty("nodeWords", "Ready, waiting for work")
+                    add("link", JsonObject().apply {
+                        addProperty("road", "cord")
+                        addProperty("words", "Cord road")
+                    })
+                    val macs = com.google.gson.JsonArray()
+                    macs.add(JsonObject().apply {
+                        addProperty("interface", "Ethernet")
+                        addProperty("mac", "3c:7a:9f:10:22:8b")
+                        addProperty("up", true)
+                    })
+                    add("macAddresses", macs)
+                    addProperty("autostartOn", true)
+                    addProperty(
+                        "autostartWords", "On, sits in the tray"
+                    )
+                    add("update", JsonObject().apply {
+                        addProperty(
+                            "words",
+                            "On, signature and hash checked"
+                        )
+                    })
+                    addProperty("nodeName", nodeName)
                     addProperty("state", "Ready")
                     addProperty("cpuPercent", 25.0)
                     addProperty("memoryFreeBytes", 8_000_000_000L)
@@ -267,6 +333,9 @@ class FakeNode {
             }
             "approvals.decide" -> {
                 approved = params.get("approve")?.asBoolean ?: false
+                if (params.get("approvalId")?.asString == "power one") {
+                    powerApproved = approved
+                }
                 reply.addProperty("ok", true)
                 reply.add("result", JsonObject().apply {
                     addProperty("decided", true)
@@ -337,6 +406,108 @@ class FakeNode {
                         })
                     }
                     add("approvals", approvals)
+                })
+            }
+            "computer.rename" -> {
+                nodeName = params.get("name")?.asString ?: nodeName
+                audit(
+                    "computer.rename", "new name " + nodeName, "done"
+                )
+                reply.addProperty("ok", true)
+                reply.add("result", JsonObject().apply {
+                    addProperty("done", true)
+                    addProperty("computerName", nodeName)
+                    addProperty("nodeId", nodeId)
+                    addProperty(
+                        "words",
+                        "This computer now stands in the phone list as " +
+                            nodeName + "."
+                    )
+                })
+            }
+            "power.sleep", "power.restart", "power.shutdown",
+            "power.wake" -> {
+                val action = rpcMethod.removePrefix("power.")
+                val approvalId = params.get("approvalId")?.asString
+                when {
+                    approvalId == "power one" && powerApproved &&
+                        !powerConsumed -> {
+                        powerConsumed = true
+                        powerRuns += 1
+                        audit(rpcMethod, nodeName, "done")
+                        reply.addProperty("ok", true)
+                        reply.add("result", JsonObject().apply {
+                            addProperty("done", true)
+                            addProperty("action", action)
+                            addProperty(
+                                "words",
+                                "Done. That approval is spent."
+                            )
+                        })
+                    }
+                    approvalId == "power one" && powerConsumed -> {
+                        reply.addProperty("ok", false)
+                        reply.addProperty(
+                            "error",
+                            "That approval was already used. " +
+                                "One approval covers one action only."
+                        )
+                    }
+                    else -> {
+                        reply.addProperty("ok", false)
+                        reply.addProperty("error", "approval_required")
+                        reply.add("approval", JsonObject().apply {
+                            addProperty("id", "power one")
+                            addProperty("action", rpcMethod)
+                            addProperty("target", nodeName)
+                            addProperty(
+                                "consequence",
+                                "This computer will " + action +
+                                    " now. This approval covers " +
+                                    "this one " + action + " only."
+                            )
+                            addProperty("expiresAt", "soon")
+                            addProperty("status", "pending")
+                        })
+                    }
+                }
+            }
+            "audit.list" -> {
+                audit("audit.list", "", "done")
+                reply.addProperty("ok", true)
+                reply.add("result", JsonObject().apply {
+                    val records = com.google.gson.JsonArray()
+                    synchronized(this@FakeNode) {
+                        for (record in auditRecords) {
+                            records.add(record.deepCopy())
+                        }
+                    }
+                    add("records", records)
+                    addProperty("count", records.size())
+                    addProperty("chainSound", true)
+                    addProperty(
+                        "chainWords",
+                        "The chain is sound. Every record links " +
+                            "to the one before it and matches " +
+                            "its hash."
+                    )
+                    addProperty("headHash", auditHead)
+                })
+            }
+            "pair.revoke" -> {
+                revoked = true
+                audit(
+                    "pair.revoked", "AGT on Test Phone",
+                    "revoked, keys wiped on this computer"
+                )
+                reply.addProperty("ok", true)
+                reply.add("result", JsonObject().apply {
+                    addProperty("done", true)
+                    addProperty(
+                        "words",
+                        "Revoked. Keys are wiped on this computer, " +
+                            "and the old pair is refused from now on."
+                    )
                 })
             }
             "unpair" -> {

@@ -15,6 +15,8 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
+import com.novainc.agt.core.AcceptGuard
+import com.novainc.agt.core.BoundedConnectionPool
 
 /**
  * The desk intake door: a plain socket HTTP server inside
@@ -86,11 +88,41 @@ class IntakeServer(
     @Volatile
     private var acceptThread: Thread? = null
 
+    @Volatile
+    private var pool: BoundedConnectionPool? = null
+
     private val active: MutableSet<Socket> =
         Collections.synchronizedSet(HashSet())
 
     val isListening: Boolean
-        get() = server?.isClosed == false
+        get() = server?.isClosed == false && acceptThread?.isAlive == true
+
+    /** Supervisor check: a listener whose accept thread
+     * died is raised again on the same socket, and a
+     * server that is down is started. Called on the sync
+     * cadence so a dead accept road is noticed and healed
+     * instead of leaving a port that answers nothing. */
+    @Synchronized
+    fun ensureAccepting(): Boolean {
+        val socket = server
+        if (socket != null && !socket.isClosed) {
+            if (acceptThread?.isAlive == true) return true
+            log("intake accept thread died; raising it again")
+            raiseAcceptThread(socket)
+            return acceptThread?.isAlive == true
+        }
+        return start()
+    }
+
+    private fun raiseAcceptThread(socket: ServerSocket) {
+        if (pool == null) {
+            pool = BoundedConnectionPool("agt-intake", 8, 16)
+        }
+        val thread = Thread({ acceptLoop(socket) }, "agt-intake")
+        thread.isDaemon = true
+        acceptThread = thread
+        thread.start()
+    }
 
     /** The port actually bound: the configured port, or the
      * ephemeral port the OS chose when built on port 0 (the
@@ -115,10 +147,7 @@ class IntakeServer(
             return false
         }
         server = socket
-        val thread = Thread({ acceptLoop(socket) }, "agt-intake")
-        thread.isDaemon = true
-        acceptThread = thread
-        thread.start()
+        raiseAcceptThread(socket)
         return true
     }
 
@@ -128,6 +157,8 @@ class IntakeServer(
         val socket = server
         server = null
         acceptThread = null
+        pool?.shutdown()
+        pool = null
         if (socket != null) {
             try { socket.close() } catch (ignored: Exception) { }
         }
@@ -138,16 +169,25 @@ class IntakeServer(
     }
 
     private fun acceptLoop(socket: ServerSocket) {
+        var failures = 0
         while (!socket.isClosed) {
             val client = try {
                 socket.accept()
             } catch (e: Exception) {
                 if (socket.isClosed) return
+                failures++
+                // Bounded backoff, never a tight spin
+                // against a failing listener.
+                AcceptGuard.sleepBackoff(failures)
                 continue
             }
-            val thread = Thread({ serve(client) }, "agt-intake-conn")
-            thread.isDaemon = true
-            thread.start()
+            failures = 0
+            val accepted = pool?.submit { serve(client) } ?: false
+            if (!accepted) {
+                // Pool and queue full: a clean refusal
+                // now, never unbounded connection threads.
+                try { client.close() } catch (ignored: Exception) { }
+            }
         }
     }
 

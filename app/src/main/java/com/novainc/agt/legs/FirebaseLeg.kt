@@ -4,6 +4,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.novainc.agt.core.AgtConfig
 import com.novainc.agt.core.AgtStore
+import com.novainc.agt.core.CadencePolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,7 +38,10 @@ import java.util.concurrent.TimeUnit
  * passed is treated as no token at all: the leg waits for the fresh
  * one instead of failing against RTDB with a dead key.
  */
-class FirebaseLeg(private val store: AgtStore) {
+class FirebaseLeg(
+    private val store: AgtStore,
+    private val screenOn: () -> Boolean = { true }
+) {
     enum class State { OFF, NOT_CONFIGURED, CONNECTED, ERROR }
 
     private val gson = Gson()
@@ -78,6 +82,7 @@ class FirebaseLeg(private val store: AgtStore) {
     var featurePointerVersion: Long = 0
         private set
 
+    private var lastPresenceAtMs: Long = 0
     private var lastWake: Long = 0
     private var lastAlert: Long = 0
     private var lastFeaturePointer: Long = 0
@@ -181,18 +186,33 @@ class FirebaseLeg(private val store: AgtStore) {
                 if (custom.isBlank() || (expiry != null && System.currentTimeMillis() > expiry)) {
                     _state.value = State.NOT_CONFIGURED
                     _detail.value = "Key on its way from Phoenix. It lands on its own, nothing to set up."
-                    delay(2_000)
+                    // Waiting for a key follows the same
+                    // screen aware cadence. The key itself
+                    // still lands instantly through
+                    // refreshNow when its job saves it, so
+                    // the stretched dark wait costs nothing.
+                    delay(CadencePolicy.firebaseCycleMs(screenOn(), cycle))
+                    cycle++
                     continue
                 }
                 try {
                     val token = authToken(custom)
-                    // Presence is written on a slow cadence (about
-                    // every 10s); the doorbell and alert nodes are
-                    // checked every cycle (about every 2s), so a ring
-                    // wakes the job engine near-instantly instead of
-                    // waiting out the presence interval.
-                    val presenceCycle = cycle % 5 == 0
+                    val lit = screenOn()
+                    // Presence pace and cycle pace both read
+                    // the screen fresh. Screen on keeps the
+                    // two second doorbell and ten second
+                    // presence. The dark cycle stretches,
+                    // presence stretches with it, one
+                    // combined host read carries wake, alert
+                    // and feature pointer together, and the
+                    // push wake road carries instant rings
+                    // while the phone sleeps.
+                    val nowMs = System.currentTimeMillis()
+                    val presenceCycle = lastPresenceAtMs == 0L ||
+                        nowMs - lastPresenceAtMs >=
+                        CadencePolicy.firebasePresenceMs(lit)
                     if (presenceCycle) {
+                        lastPresenceAtMs = nowMs
                         val t0 = System.currentTimeMillis()
                         writePresence(deviceId, token, telemetry())
                         _latencyMs.value = System.currentTimeMillis() - t0
@@ -201,14 +221,19 @@ class FirebaseLeg(private val store: AgtStore) {
                         // below get any chance to fail the cycle.
                         markProven(custom)
                     }
+                    val cycleIndex = cycle
                     cycle++
-                    // The doorbell and alert reads are best-effort
-                    // extras on top of the presence proof: a failed
-                    // read must never fail the cycle, block the
-                    // proof, or flip the state.
-                    try { checkWake(deviceId, token) } catch (e: Exception) { }
-                    try { checkAlert(deviceId, token) } catch (e: Exception) { }
-                    try { checkFeaturePointer(deviceId, token) } catch (e: Exception) { }
+                    // The signal reads are best effort extras
+                    // on top of the presence proof: a failed
+                    // read must never fail the cycle, block
+                    // the proof, or flip the state.
+                    if (CadencePolicy.firebaseReadsPerCycle(lit, cycleIndex) == 1) {
+                        try { checkHostNode(deviceId, token) } catch (e: Exception) { }
+                    } else {
+                        try { checkWake(deviceId, token) } catch (e: Exception) { }
+                        try { checkAlert(deviceId, token) } catch (e: Exception) { }
+                        try { checkFeaturePointer(deviceId, token) } catch (e: Exception) { }
+                    }
                     if (!presenceCycle) markProven(custom)
                     consecutiveFailures = 0
                     _state.value = State.CONNECTED
@@ -230,7 +255,7 @@ class FirebaseLeg(private val store: AgtStore) {
                     // dead-leg reading.
                     _detail.value = e.message ?: "Firebase error"
                 }
-                delay(2_000)
+                delay(CadencePolicy.firebaseCycleMs(screenOn(), cycle))
             }
         }
     }
@@ -302,6 +327,46 @@ class FirebaseLeg(private val store: AgtStore) {
         }
     }
 
+
+    private fun applyWake(at: Long) {
+        if (at > lastWake) {
+            lastWake = at
+            onWake?.invoke()
+        }
+    }
+
+    private fun applyAlert(alert: Alert) {
+        if (alert.at > lastAlert) {
+            lastAlert = alert.at
+            onAlert?.invoke(alert.title, alert.message, alert.kind)
+        }
+    }
+
+    private fun applyFeaturePointer(version: Long) {
+        if (version > lastFeaturePointer) {
+            lastFeaturePointer = version
+            featurePointerVersion = version
+            onFeaturePointer?.invoke(version)
+        }
+    }
+
+    /** The dark cycle read: one request for the whole host
+     * node, carrying wake, alert and feature pointer in a
+     * single answer instead of three separate reads. */
+    private fun checkHostNode(deviceId: String, token: String) {
+        val req = Request.Builder()
+            .url("${AgtConfig.FIREBASE_RTDB_URL}/agt/hosts/$deviceId.json?auth=$token")
+            .get()
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return
+            val signals = parseHostNode(resp.body?.string() ?: "") ?: return
+            signals.wakeAt?.let { applyWake(it) }
+            signals.alert?.let { applyAlert(it) }
+            signals.featureVersion?.let { applyFeaturePointer(it) }
+        }
+    }
+
     private fun checkWake(deviceId: String, token: String) {
         val req = Request.Builder()
             .url("${AgtConfig.FIREBASE_RTDB_URL}/agt/hosts/$deviceId/wake.json?auth=$token")
@@ -312,10 +377,7 @@ class FirebaseLeg(private val store: AgtStore) {
             val text = (resp.body?.string() ?: "").trim()
             if (text == "null" || text.isEmpty()) return
             val at = text.toLongOrNull() ?: return
-            if (at > lastWake) {
-                lastWake = at
-                onWake?.invoke()
-            }
+            applyWake(at)
         }
     }
 
@@ -328,10 +390,7 @@ class FirebaseLeg(private val store: AgtStore) {
             if (!resp.isSuccessful) return
             val text = (resp.body?.string() ?: "").trim()
             val alert = parseAlert(text) ?: return
-            if (alert.at > lastAlert) {
-                lastAlert = alert.at
-                onAlert?.invoke(alert.title, alert.message, alert.kind)
-            }
+            applyAlert(alert)
         }
     }
 
@@ -344,17 +403,56 @@ class FirebaseLeg(private val store: AgtStore) {
             if (!resp.isSuccessful) return
             val text = (resp.body?.string() ?: "").trim()
             val version = parseFeaturePointer(text) ?: return
-            if (version > lastFeaturePointer) {
-                lastFeaturePointer = version
-                featurePointerVersion = version
-                onFeaturePointer?.invoke(version)
-            }
+            applyFeaturePointer(version)
         }
     }
 
     data class Alert(val at: Long, val title: String, val message: String, val kind: String = "alert")
 
+    data class HostSignals(
+        val wakeAt: Long?,
+        val alert: Alert?,
+        val featureVersion: Long?
+    )
+
     companion object {
+        /** Parse one combined host node answer into its
+         * three signals. Wake may ride as a bare number or
+         * an object carrying at. Alert and feature pointer
+         * keep their node shapes. Anything malformed reads
+         * as absent, never as a crash. Pure and unit tested. */
+        fun parseHostNode(text: String): HostSignals? {
+            if (text.isBlank() || text.trim() == "null") return null
+            return try {
+                val obj = com.google.gson.JsonParser.parseString(text).asJsonObject
+                val wakeEl = obj.get("wake")
+                val wakeAt = when {
+                    wakeEl == null || wakeEl.isJsonNull -> null
+                    wakeEl.isJsonPrimitive && wakeEl.asJsonPrimitive.isNumber ->
+                        wakeEl.asLong
+                    wakeEl.isJsonObject ->
+                        wakeEl.asJsonObject.get("at")
+                            ?.takeIf { it.isJsonPrimitive }?.asLong
+                    else -> null
+                }
+                val alertEl = obj.get("alert")
+                val alert = if (alertEl != null && alertEl.isJsonObject) {
+                    parseAlert(alertEl.toString())
+                } else {
+                    null
+                }
+                val featureEl = obj.get("feature")
+                val featureVersion = if (featureEl != null && featureEl.isJsonObject) {
+                    parseFeaturePointer(featureEl.toString())
+                } else {
+                    null
+                }
+                HostSignals(wakeAt, alert, featureVersion)
+            } catch (e: Exception) {
+                null
+            }
+        }
+
         /** The failure-tolerance decision for one failed cycle:
          * report ERROR only once failures reach the threshold, or
          * immediately when the current token has no proof at all

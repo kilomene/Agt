@@ -150,6 +150,75 @@ fun SettingsScreen(onBack: () -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         AgtCard {
+            Text("TUNNEL PROTOCOL", color = AgtColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            val protocol = com.novainc.agt.legs.TunnelPlan.protocolFromWord(
+                settings.tunnelProtocol
+            )
+            StatusRow(
+                "Edge protocol",
+                if (protocol == com.novainc.agt.legs.TunnelPlan.Protocol.HTTP2) {
+                    "HTTP2"
+                } else {
+                    "QUIC"
+                },
+                AgtColors.TextPrimary
+            )
+            val quicStats = com.novainc.agt.legs.TunnelPlan.ProtocolStats
+                .decode(settings.tunnelStatsQuic)
+            val http2Stats = com.novainc.agt.legs.TunnelPlan.ProtocolStats
+                .decode(settings.tunnelStatsHttp2)
+            StatusRow(
+                "QUIC drops and reconnects",
+                "${quicStats.drops} drops, ${quicStats.reconnects} reconnects",
+                AgtColors.TextDim
+            )
+            StatusRow(
+                "HTTP2 drops and reconnects",
+                "${http2Stats.drops} drops, ${http2Stats.reconnects} reconnects",
+                AgtColors.TextDim
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+                GhostButton(
+                    "Use QUIC",
+                    onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                runtime.store.updateSettings { s ->
+                                    s.copy(tunnelProtocol = "quic")
+                                }
+                            }
+                            settings = runtime.store.loadSettings()
+                            runtime.restartTunnel()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                GhostButton(
+                    "Use HTTP2",
+                    onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                runtime.store.updateSettings { s ->
+                                    s.copy(tunnelProtocol = "http2")
+                                }
+                            }
+                            settings = runtime.store.loadSettings()
+                            runtime.restartTunnel()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "The choice applies when the tunnel restarts. Nothing changes it on its own.",
+                color = AgtColors.TextDim, fontSize = 12.sp
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        AgtCard {
             Text("FIREBASE", color = AgtColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             StatusRow(

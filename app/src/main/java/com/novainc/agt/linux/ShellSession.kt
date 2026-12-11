@@ -28,9 +28,10 @@ class ShellSession(private val starter: () -> ShellProcess) {
     @Volatile
     private var closed = false
 
-    private val keeper = Thread {
+    private val keeper = BoundedPump.guardedThread("agt-shell-keeper") {
         var fastDeaths = 0
         while (!closed) {
+          try {
             val current = proc
             val startedAt = System.currentTimeMillis()
             try {
@@ -65,13 +66,54 @@ class ShellSession(private val starter: () -> ShellProcess) {
                 append("\n[agt] the shell could not be restarted (${e.message}); retrying.\n")
                 try { Thread.sleep(2_000) } catch (ie: Exception) { }
             }
+          } catch (e: Throwable) {
+            // One keeper fault loses one pass only. The
+            // session still never presents a dead shell and
+            // the fault can never kill the app.
+            if (closed) break
+            try { Thread.sleep(1_000) } catch (ie: Exception) { }
+          }
         }
-    }.apply { isDaemon = true; start() }
+    }
+
+    private var version: Long = 0L
 
     private fun append(text: String) {
         synchronized(lock) {
             output.append(text)
             if (output.length > 200_000) output.delete(0, output.length - 200_000)
+            version++
+            (lock as Object).notifyAll()
+        }
+    }
+
+    /** The transcript version right now. It moves on every
+     * append, so a waiter can tell fresh output from the
+     * output it already holds. */
+    fun transcriptVersion(): Long = synchronized(lock) { version }
+
+    /**
+     * Wait properly for output newer than [sinceVersion],
+     * up to [waitMs]. The keeper notifies on every append,
+     * so the wait wakes the moment output lands instead of
+     * polling the transcript on a timer. Returns true when
+     * the version moved.
+     */
+    fun awaitTranscriptChange(sinceVersion: Long, waitMs: Long): Boolean {
+        if (waitMs <= 0L) return transcriptVersion() != sinceVersion
+        val deadline = System.currentTimeMillis() + waitMs
+        synchronized(lock) {
+            while (version == sinceVersion && !closed) {
+                val left = deadline - System.currentTimeMillis()
+                if (left <= 0L) break
+                try {
+                    (lock as Object).wait(left)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+            return version != sinceVersion
         }
     }
 
@@ -117,6 +159,7 @@ class ShellSession(private val starter: () -> ShellProcess) {
 
     fun close() {
         closed = true
+        synchronized(lock) { (lock as Object).notifyAll() }
         try { proc.destroy() } catch (e: Exception) { }
     }
 }

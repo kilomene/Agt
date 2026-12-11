@@ -10,6 +10,8 @@ import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Collections
+import com.novainc.agt.core.AcceptGuard
+import com.novainc.agt.core.BoundedConnectionPool
 
 /**
  * The dashboard's web server (deploy platform, item 15):
@@ -163,11 +165,41 @@ class DashboardServer(
     @Volatile
     private var acceptThread: Thread? = null
 
+    @Volatile
+    private var pool: BoundedConnectionPool? = null
+
     private val active: MutableSet<Socket> =
         Collections.synchronizedSet(HashSet())
 
     val isListening: Boolean
-        get() = server?.isClosed == false
+        get() = server?.isClosed == false && acceptThread?.isAlive == true
+
+    /** Supervisor check: a listener whose accept thread
+     * died is raised again on the same socket, and a
+     * server that is down is started. Called on the sync
+     * cadence so a dead accept road is noticed and healed
+     * instead of leaving a port that answers nothing. */
+    @Synchronized
+    fun ensureAccepting(): Boolean {
+        val socket = server
+        if (socket != null && !socket.isClosed) {
+            if (acceptThread?.isAlive == true) return true
+            log("dashboard accept thread died; raising it again")
+            raiseAcceptThread(socket)
+            return acceptThread?.isAlive == true
+        }
+        return start()
+    }
+
+    private fun raiseAcceptThread(socket: ServerSocket) {
+        if (pool == null) {
+            pool = BoundedConnectionPool("agt-dashboard", 16, 32)
+        }
+        val thread = Thread({ acceptLoop(socket) }, "agt-dashboard")
+        thread.isDaemon = true
+        acceptThread = thread
+        thread.start()
+    }
 
     /** The port actually bound: the configured port, or the
      * ephemeral port the OS chose when built on port 0 (the
@@ -192,10 +224,7 @@ class DashboardServer(
             return false
         }
         server = socket
-        val thread = Thread({ acceptLoop(socket) }, "agt-dashboard")
-        thread.isDaemon = true
-        acceptThread = thread
-        thread.start()
+        raiseAcceptThread(socket)
         return true
     }
 
@@ -208,6 +237,8 @@ class DashboardServer(
         val socket = server
         server = null
         acceptThread = null
+        pool?.shutdown()
+        pool = null
         if (socket != null) {
             try { socket.close() } catch (ignored: Exception) { }
         }
@@ -218,16 +249,25 @@ class DashboardServer(
     }
 
     private fun acceptLoop(socket: ServerSocket) {
+        var failures = 0
         while (!socket.isClosed) {
             val client = try {
                 socket.accept()
             } catch (e: Exception) {
                 if (socket.isClosed) return
+                failures++
+                // Bounded backoff, never a tight spin
+                // against a failing listener.
+                AcceptGuard.sleepBackoff(failures)
                 continue
             }
-            val thread = Thread({ serve(client) }, "agt-dashboard-conn")
-            thread.isDaemon = true
-            thread.start()
+            failures = 0
+            val accepted = pool?.submit { serve(client) } ?: false
+            if (!accepted) {
+                // Pool and queue full: a clean refusal
+                // now, never unbounded connection threads.
+                try { client.close() } catch (ignored: Exception) { }
+            }
         }
     }
 
@@ -711,18 +751,9 @@ class DashboardServer(
         val since = request.query["since"]?.toIntOrNull() ?: 0
         val waitMs = (request.query["wait"]?.toLongOrNull() ?: 0L)
             .coerceIn(0L, MAX_POLL_WAIT_MS)
-        val deadline = System.currentTimeMillis() + waitMs
-        var chunk = terminal.transcriptSince(session.tokenHash, since)
-        while (chunk.text.isEmpty() && !chunk.resync && chunk.running &&
-            System.currentTimeMillis() < deadline
-        ) {
-            try {
-                Thread.sleep(POLL_STEP_MS)
-            } catch (e: InterruptedException) {
-                break
-            }
-            chunk = terminal.transcriptSince(session.tokenHash, since)
-        }
+        // Proper wait on the transcript change signal
+        // inside the terminal seam. No timer checks here.
+        val chunk = terminal.awaitTranscript(session.tokenHash, since, waitMs)
         return json(200, DashboardJson.terminalChunk(chunk))
     }
 
@@ -983,7 +1014,8 @@ class DashboardServer(
                 Response(200, DashboardDevicePages.ram(
                     data.ramPage(), theme, pageLayout(), csrf = csrf))
             } else { redirect("/signin") }
-            "/pc", "/pc/files", "/pc/terminal", "/pc/programs",
+            "/pc", "/pc/computers", "/pc/power", "/pc/audit",
+            "/pc/revoke", "/pc/files", "/pc/terminal", "/pc/programs",
             "/pc/screen", "/pc/usb", "/pc/root", "/pc/approvals",
             "/pc/pairing" -> if (authed) {
                 val section = request.path.removePrefix("/pc/")
@@ -1351,7 +1383,8 @@ class DashboardServer(
                 val section = request.form["section"]
                     ?.takeIf {
                         it in setOf(
-                            "home", "files", "terminal", "programs",
+                            "home", "computers", "power", "audit",
+                            "revoke", "files", "terminal", "programs",
                             "screen", "usb", "root", "approvals",
                             "pairing"
                         )
@@ -1359,6 +1392,8 @@ class DashboardServer(
                 val query = mutableMapOf<String, String>()
                 request.form["folder"]?.takeIf { it.isNotEmpty() }
                     ?.let { query["path"] = it }
+                request.form["computer"]?.takeIf { it.isNotEmpty() }
+                    ?.let { query["computer"] = it }
                 Response(200, DashboardPcPages.page(
                     data.pcPage(section, query),
                     theme, pageLayout(), csrf = csrf,
@@ -1723,7 +1758,8 @@ class DashboardServer(
                 "/addons", "/registry", "/agents", "/installations", "/updates",
                 "/macros", "/resources", "/storage", "/extension", "/settings",
                 "/databases", "/domains", "/usb", "/sd", "/ram", "/dock",
-                "/pc", "/pc/files", "/pc/terminal", "/pc/programs",
+                "/pc", "/pc/computers", "/pc/power", "/pc/audit",
+                "/pc/revoke", "/pc/files", "/pc/terminal", "/pc/programs",
                 "/pc/screen", "/pc/usb", "/pc/root", "/pc/approvals",
                 "/pc/pairing"
             )

@@ -267,7 +267,18 @@ data class AgtSettings(
     val supabaseAnonKey: String = "",
     val fcmToken: String = "",
     val rootfsVersion: String = "",
-    val linuxReady: Boolean = false
+    val linuxReady: Boolean = false,
+    // Tunnel edge protocol choice: quic or http2. Null on
+    // rows written before the setting existed, which reads
+    // as quic, the default. Nothing flips this on its own;
+    // only the owner choice in Settings writes it.
+    val tunnelProtocol: String? = null,
+    // Per protocol measurement counters, encoded by
+    // TunnelPlan.ProtocolStats. Drops and reconnect waits
+    // per protocol, persisted so the protocol choice can
+    // be judged from evidence. Null until first measured.
+    val tunnelStatsQuic: String? = null,
+    val tunnelStatsHttp2: String? = null
 )
 
 class AgtStore(context: Context) {

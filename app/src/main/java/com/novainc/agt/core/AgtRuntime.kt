@@ -80,8 +80,64 @@ class AgtRuntime private constructor(private val context: Context) {
      * telemetry and spec paths now talk to. */
     val deskSupervisor = DeskSupervisor.create(context.applicationContext, linux)
     val desk = PocketBaseLeg(deskSupervisor)
-    val tunnel = TunnelLeg(context.applicationContext)
-    val firebase = FirebaseLeg(store)
+    val tunnel = TunnelLeg(
+        context.applicationContext,
+        protocolProvider = {
+            com.novainc.agt.legs.TunnelPlan.protocolFromWord(
+                store.loadSettings().tunnelProtocol
+            )
+        },
+        onDrop = { protocol -> recordTunnelDrop(protocol) },
+        onReconnect = { protocol, waitMs ->
+            recordTunnelReconnect(protocol, waitMs)
+        }
+    )
+
+    private fun recordTunnelDrop(
+        protocol: com.novainc.agt.legs.TunnelPlan.Protocol
+    ) {
+        try {
+            store.updateSettings { s ->
+                when (protocol) {
+                    com.novainc.agt.legs.TunnelPlan.Protocol.QUIC -> s.copy(
+                        tunnelStatsQuic = com.novainc.agt.legs.TunnelPlan
+                            .ProtocolStats.decode(s.tunnelStatsQuic)
+                            .withDrop().encode()
+                    )
+                    com.novainc.agt.legs.TunnelPlan.Protocol.HTTP2 -> s.copy(
+                        tunnelStatsHttp2 = com.novainc.agt.legs.TunnelPlan
+                            .ProtocolStats.decode(s.tunnelStatsHttp2)
+                            .withDrop().encode()
+                    )
+                }
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun recordTunnelReconnect(
+        protocol: com.novainc.agt.legs.TunnelPlan.Protocol,
+        waitMs: Long
+    ) {
+        try {
+            store.updateSettings { s ->
+                when (protocol) {
+                    com.novainc.agt.legs.TunnelPlan.Protocol.QUIC -> s.copy(
+                        tunnelStatsQuic = com.novainc.agt.legs.TunnelPlan
+                            .ProtocolStats.decode(s.tunnelStatsQuic)
+                            .withReconnect(waitMs).encode()
+                    )
+                    com.novainc.agt.legs.TunnelPlan.Protocol.HTTP2 -> s.copy(
+                        tunnelStatsHttp2 = com.novainc.agt.legs.TunnelPlan
+                            .ProtocolStats.decode(s.tunnelStatsHttp2)
+                            .withReconnect(waitMs).encode()
+                    )
+                }
+            }
+        } catch (e: Exception) {
+        }
+    }
+    val firebase = FirebaseLeg(store) { screenOn() }
     val identity = DeviceIdentity(context.applicationContext, store)
     val addons = com.novainc.agt.addons.AddonStore(
         context.applicationContext, installProgressStore
@@ -1010,6 +1066,19 @@ class AgtRuntime private constructor(private val context: Context) {
         return revoked
     }
 
+    private val processCpuSampler = ProcessCpu.Sampler()
+
+    private fun tunnelStatsJson(encoded: String?): JsonObject {
+        val stats = com.novainc.agt.legs.TunnelPlan.ProtocolStats.decode(encoded)
+        return JsonObject().apply {
+            addProperty("drops", stats.drops)
+            addProperty("reconnects", stats.reconnects)
+            addProperty("reconnectTotalMs", stats.reconnectTotalMs)
+            addProperty("reconnectSlowestMs", stats.reconnectSlowestMs)
+            addProperty("lastReconnectMs", stats.lastReconnectMs)
+        }
+    }
+
     fun telemetryJson(): JsonObject {
         val t = Telemetry.read(context)
         return JsonObject().apply {
@@ -1028,9 +1097,42 @@ class AgtRuntime private constructor(private val context: Context) {
             addProperty("tunnelState", tunnel.state.value.name)
             addProperty("tunnelDetail", tunnel.detail.value.take(160))
             addProperty("tunnelLog", tunnel.recentOutput().joinToString("\n").takeLast(3500))
+            addProperty(
+                "tunnelProtocol",
+                com.novainc.agt.legs.TunnelPlan.protocolFromWord(
+                    store.loadSettings().tunnelProtocol
+                ).flagValue
+            )
+            addProperty("tunnelConnections", tunnel.connectionCount.value)
+            addProperty("tunnelDroppedLogLines", tunnel.droppedLogLines())
+            add("tunnelStats", JsonObject().apply {
+                val settings = store.loadSettings()
+                add("quic", tunnelStatsJson(settings.tunnelStatsQuic))
+                add("http2", tunnelStatsJson(settings.tunnelStatsHttp2))
+            })
             addProperty("syncError", _syncError.value ?: jobEngine.lastPollError ?: "")
             addProperty("installStatus", _installStatus.value.take(120))
-            addProperty("deployments", store.loadDeployments().size)
+            // The deployments list the reconciler trusts:
+            // running rows with id, name, port, status and
+            // slug, an explicit empty list when none run,
+            // and the counts kept beside it for older
+            // readers. No env values or secrets in a row.
+            val allDeployments = store.loadDeployments()
+            add(
+                "deployments",
+                TelemetryDeployments.rowsJson(
+                    allDeployments,
+                    statusOf = { supervisor.displayStatus(it) },
+                    slugOf = {
+                        com.novainc.agt.deploy.DeploymentEngine.storedSlug(it)
+                            .ifBlank { com.novainc.agt.ui.slugify(it.name) }
+                    },
+                    nowMs = System.currentTimeMillis()
+                )
+            )
+            addProperty("deploymentsCount", allDeployments.size)
+            addProperty("last_seen", System.currentTimeMillis())
+            addProperty("lastSeen", System.currentTimeMillis())
             // FeatureHost acceptance, reported so the publisher can
             // confirm delivery: the active spec version and the
             // network watermark (the highest version ever accepted).
@@ -1048,6 +1150,24 @@ class AgtRuntime private constructor(private val context: Context) {
             addProperty("running", store.loadDeployments().count { supervisor.displayStatus(it) == "running" })
             try { add("devices", deviceServices.telemetrySummary()) }
             catch (e: Exception) { }
+            // Per process CPU counters: counts and shares
+            // only, bounded, heaviest first.
+            try {
+                val labelled = mutableListOf<Pair<String, Long>>()
+                labelled.add("app" to android.os.Process.myPid().toLong())
+                labelled.add("tunnel" to tunnel.processPid())
+                labelled.add("desk" to deskSupervisor.processPid())
+                for (record in store.loadProcesses()) {
+                    if (supervisor.isRunning(record.deploymentId)) {
+                        labelled.add(record.deploymentId to record.pid)
+                    }
+                }
+                add(
+                    "processCpu",
+                    ProcessCpu.rowsJson(processCpuSampler.sample(labelled))
+                )
+            } catch (e: Exception) {
+            }
         }
     }
 
@@ -1361,14 +1481,25 @@ class AgtRuntime private constructor(private val context: Context) {
                     when (intent?.action) {
                         android.content.Intent.ACTION_SCREEN_OFF ->
                             deviceServices.noteScreenOff(true)
-                        android.content.Intent.ACTION_SCREEN_ON ->
+                        android.content.Intent.ACTION_SCREEN_ON -> {
                             deviceServices.noteScreenOff(false)
+                            scope.launch(Dispatchers.IO) {
+                                try { supervisor.restoreDeferred() }
+                                catch (e: Exception) { }
+                            }
+                        }
+                        android.content.Intent.ACTION_POWER_CONNECTED ->
+                            scope.launch(Dispatchers.IO) {
+                                try { supervisor.restoreDeferred() }
+                                catch (e: Exception) { }
+                            }
                     }
                 }
             }
             val filter = android.content.IntentFilter().apply {
                 addAction(android.content.Intent.ACTION_SCREEN_OFF)
                 addAction(android.content.Intent.ACTION_SCREEN_ON)
+                addAction(android.content.Intent.ACTION_POWER_CONNECTED)
             }
             context.applicationContext.registerReceiver(receiver, filter)
             screenReceiver = receiver
@@ -1468,6 +1599,17 @@ class AgtRuntime private constructor(private val context: Context) {
                 .map { it.agentId }
                 .toSet()
         }
+        supervisor.screenOnProvider = { screenOn() }
+        supervisor.chargingProvider = {
+            try {
+                val bm = context.getSystemService(
+                    android.os.BatteryManager::class.java
+                )
+                bm?.isCharging == true
+            } catch (e: Exception) {
+                false
+            }
+        }
         supervisor.restoreAllStaggered()
         // Instance group balancers (item 12): one listener per
         // stored group on its public port. Targets are read
@@ -1558,6 +1700,13 @@ class AgtRuntime private constructor(private val context: Context) {
                 // dashboard page happens to be viewed.
                 try { deviceMetricsReader.sampleBackground() }
                 catch (e: Exception) { }
+                // Dead accept threads are noticed and
+                // healed on this cadence, and the group
+                // balancers reconcile with them.
+                try { dashboardServer.ensureAccepting() } catch (e: Exception) { }
+                try { intakeServer.ensureAccepting() } catch (e: Exception) { }
+                try { groupBalancers.reconcile() } catch (e: Exception) { }
+                try { supervisor.restoreDeferred() } catch (e: Exception) { }
                 delay(CadencePolicy.syncMs(screenOn()))
             }
         }

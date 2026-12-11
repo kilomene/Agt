@@ -162,18 +162,7 @@ object TunnelPlan {
      * so a log append or state update that throws cannot kill
      * the reader or lose the lines after it. */
     fun pumpLines(input: InputStream, onLine: (String) -> Unit) {
-        try {
-            input.bufferedReader().forEachLine { line ->
-                try {
-                    onLine(line)
-                } catch (e: Exception) {
-                    // One bad line update ends nothing. The next
-                    // line still gets handled.
-                }
-            }
-        } catch (e: Exception) {
-            // Stream closed or interrupted: normal end.
-        }
+        com.novainc.agt.linux.BoundedPump.pumpLines(input, onLine = onLine)
     }
 
     /** How long a fresh cloudflared may live without ever
@@ -211,4 +200,220 @@ object TunnelPlan {
     /** Failed edge probes in a row that prove the edge is
      * gone and earn a cloudflared restart. */
     const val PROBE_FAILURE_LIMIT = 3
+
+    /** Parse a persisted protocol word. Anything unknown
+     * reads as the default, so a damaged setting can never
+     * pick a protocol nobody chose. */
+    fun protocolFromWord(word: String?): Protocol = when (word?.trim()?.lowercase()) {
+        "http2" -> Protocol.HTTP2
+        else -> Protocol.QUIC
+    }
+
+    /** The connection index a cloudflared line names, when
+     * it names one. Registered and dropped lines both carry
+     * it in the field shape, and the tracker below keys on
+     * it so one connection dropping out of four is counted
+     * as exactly that. */
+    fun connIndexOf(line: String): Int? =
+        Regex("connIndex=(\\d+)").find(line)?.groupValues?.get(1)?.toIntOrNull()
+
+    /**
+     * Live edge connection count for one cloudflared
+     * generation. The tunnel is connected while the count
+     * stands above zero. One dropped connection out of
+     * several is a detail, never a state change, and a
+     * generic trouble word changes nothing while traffic
+     * still has a road. Only the count reaching zero moves
+     * the state back to starting.
+     */
+    class ConnectionTracker {
+        private val lock = Any()
+        private val indexed = HashSet<Int>()
+        private var anonymous: Int = 0
+        private var drops: Long = 0L
+        private var firstDropAtMs: Long = 0L
+        private var lastReconnectMs: Long = 0L
+
+        data class Verdict(
+            val count: Int,
+            val connected: Boolean,
+            val dropCounted: Boolean,
+            val reconnectMs: Long
+        )
+
+        fun count(): Int = synchronized(lock) { indexed.size + anonymous }
+        fun dropCount(): Long = synchronized(lock) { drops }
+        fun lastReconnectMs(): Long = synchronized(lock) { lastReconnectMs }
+
+        fun onLine(
+            meaning: LineMeaning,
+            line: String,
+            nowMs: Long
+        ): Verdict {
+            synchronized(lock) {
+                var dropCounted = false
+                var reconnectMs = 0L
+                when (meaning) {
+                    LineMeaning.REGISTERED -> {
+                        val wasZero = indexed.isEmpty() && anonymous == 0
+                        val index = connIndexOf(line)
+                        if (index != null) {
+                            indexed.add(index)
+                        } else if (anonymous < MAX_CONNECTIONS) {
+                            anonymous++
+                        }
+                        if (wasZero && firstDropAtMs > 0L) {
+                            reconnectMs = (nowMs - firstDropAtMs).coerceAtLeast(0L)
+                            lastReconnectMs = reconnectMs
+                            firstDropAtMs = 0L
+                        }
+                    }
+                    LineMeaning.DROPPED -> {
+                        val lower = line.lowercase()
+                        val before = indexed.size + anonymous
+                        if (lower.contains("no more connections")) {
+                            indexed.clear()
+                            anonymous = 0
+                        } else {
+                            val index = connIndexOf(line)
+                            if (index != null) {
+                                indexed.remove(index)
+                            } else if (anonymous > 0) {
+                                anonymous--
+                            } else if (indexed.isNotEmpty()) {
+                                indexed.remove(indexed.first())
+                            }
+                        }
+                        val after = indexed.size + anonymous
+                        if (after < before) {
+                            drops++
+                            dropCounted = true
+                            if (after == 0 && firstDropAtMs == 0L) {
+                                firstDropAtMs = nowMs
+                            }
+                        }
+                    }
+                    else -> {
+                    }
+                }
+                val total = indexed.size + anonymous
+                return Verdict(total, total > 0, dropCounted, reconnectMs)
+            }
+        }
+    }
+
+    const val MAX_CONNECTIONS: Int = 8
+
+    /**
+     * Generation identity across start, stop, reader,
+     * watcher, exit waiter and retry. Every start takes the
+     * next number and every worker captures it. A worker
+     * whose number is no longer current writes nothing: no
+     * state, no detail, no log line, no restart. A stale
+     * generation can therefore never resurrect beside its
+     * replacement or overwrite the replacement truth.
+     */
+    class Generation {
+        private val current = java.util.concurrent.atomic.AtomicLong(0L)
+        fun next(): Long = current.incrementAndGet()
+        fun invalidate(): Long = current.incrementAndGet()
+        fun isCurrent(generation: Long): Boolean = current.get() == generation
+        fun current(): Long = current.get()
+    }
+
+    /**
+     * Bounded tunnel log queue. The reader thread only
+     * offers a line and moves on, so a slow disk can never
+     * stall the reader or back up into cloudflared. When
+     * the queue is full the line is dropped and counted,
+     * and the count is readable so the loss stays visible.
+     */
+    class BoundedLogQueue(private val capacity: Int = 256) {
+        private val queue = java.util.concurrent.ArrayBlockingQueue<String>(
+            capacity.coerceAtLeast(1)
+        )
+        private val dropped = java.util.concurrent.atomic.AtomicLong(0L)
+
+        fun offer(line: String): Boolean {
+            val accepted = queue.offer(line)
+            if (!accepted) dropped.incrementAndGet()
+            return accepted
+        }
+
+        fun take(): String = queue.take()
+        fun poll(waitMs: Long): String? =
+            queue.poll(waitMs.coerceAtLeast(0L), java.util.concurrent.TimeUnit.MILLISECONDS)
+        fun droppedCount(): Long = dropped.get()
+        fun size(): Int = queue.size
+    }
+
+    /**
+     * Whether failed edge probes earn a restart. For QUIC
+     * the connection count is the truth and a TCP probe
+     * says nothing about a UDP road, so a tunnel with live
+     * connections is never destroyed on probe evidence
+     * alone. For HTTP2 the TCP probe walks the same road
+     * the tunnel uses, so repeated failure counts even
+     * while the count still stands. With no live
+     * connections either protocol earns a restart once the
+     * failures reach the limit.
+     */
+    fun shouldRestartOnProbe(
+        protocol: Protocol,
+        connectionCount: Int,
+        consecutiveFailures: Int,
+        limit: Int = PROBE_FAILURE_LIMIT
+    ): Boolean {
+        if (consecutiveFailures < limit) return false
+        if (connectionCount <= 0) return true
+        return protocol == Protocol.HTTP2
+    }
+
+    /**
+     * Recovery while starting. A live connection count
+     * restores connected at once, whatever the probe said,
+     * because registered connections are the tunnel truth.
+     * A reachable edge with no connections yet means
+     * cloudflared is still working and the state stays
+     * starting. Repeated probe failure with no connections
+     * and a past registration earns a restart through
+     * shouldRestartOnProbe.
+     */
+    fun recoveredWhileStarting(connectionCount: Int): Boolean =
+        connectionCount > 0
+
+    /**
+     * Per protocol measurement counters: drops seen,
+     * reconnects timed, and the total and slowest reconnect
+     * wait. Persisted as one plain line per protocol so the
+     * choice between QUIC and HTTP2 can one day be made
+     * from evidence on this phone and network. Nothing
+     * here flips the protocol on its own.
+     */
+    data class ProtocolStats(
+        val drops: Long = 0L,
+        val reconnects: Long = 0L,
+        val reconnectTotalMs: Long = 0L,
+        val reconnectSlowestMs: Long = 0L,
+        val lastReconnectMs: Long = 0L
+    ) {
+        fun withDrop(): ProtocolStats = copy(drops = drops + 1L)
+        fun withReconnect(waitMs: Long): ProtocolStats = copy(
+            reconnects = reconnects + 1L,
+            reconnectTotalMs = reconnectTotalMs + waitMs.coerceAtLeast(0L),
+            reconnectSlowestMs = maxOf(reconnectSlowestMs, waitMs.coerceAtLeast(0L)),
+            lastReconnectMs = waitMs.coerceAtLeast(0L)
+        )
+        fun encode(): String =
+            listOf(drops, reconnects, reconnectTotalMs, reconnectSlowestMs, lastReconnectMs)
+                .joinToString(",")
+        companion object {
+            fun decode(text: String?): ProtocolStats {
+                val parts = text?.split(",")?.map { it.trim().toLongOrNull() ?: 0L }
+                    ?: return ProtocolStats()
+                fun at(i: Int): Long = parts.getOrElse(i) { 0L }.coerceAtLeast(0L)
+                return ProtocolStats(at(0), at(1), at(2), at(3), at(4))
+            }
+        }
+    }
 }

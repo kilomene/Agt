@@ -30,6 +30,18 @@ object DashboardPcPages {
     private val ICON_USB = icon(
         """<path d="M9 2v7"/><path d="M15 2v7"/><path d="M6 9h12v3a6 6 0 0 1-12 0V9z"/><path d="M12 18v4"/>"""
     )
+    private val ICON_PC = icon(
+        """<rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>"""
+    )
+    private val ICON_BOLT = icon(
+        """<path d="M13 2L4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/>"""
+    )
+    private val ICON_SHIELD = icon(
+        """<path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/>"""
+    )
+    private val ICON_REFRESH = icon(
+        """<path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v5h-5"/>"""
+    )
     private val ICON_KEY = icon(
         """<circle cx="8" cy="14" r="4.5"/><path d="M11.5 10.5L20 2M16.5 5.5l3 3M13.8 8.2l2.4 2.4"/>"""
     )
@@ -88,6 +100,9 @@ object DashboardPcPages {
     private fun tabs(view: PcPageView): String {
         val items = listOf(
             "home" to ("Overview" to "/pc"),
+            "computers" to ("Computers" to "/pc/computers"),
+            "power" to ("Power" to "/pc/power"),
+            "audit" to ("Audit log" to "/pc/audit"),
             "files" to ("Files" to "/pc/files"),
             "terminal" to ("Terminal" to "/pc/terminal"),
             "programs" to ("Programs" to "/pc/programs"),
@@ -112,6 +127,14 @@ object DashboardPcPages {
     private fun head(view: PcPageView, title: String, sub: String): String =
         """<div class="pc-spread"><div><h1>${esc(title)}</h1><p class="sub">${esc(sub)}</p></div>${pill(view)}</div>${tabs(view)}"""
 
+    private fun headPill(
+        view: PcPageView, title: String, sub: String,
+        pillWords: String, amber: Boolean = false
+    ): String {
+        val dot = if (amber) "pc-dot amber" else "pc-dot"
+        return """<div class="pc-spread"><div><h1>${esc(title)}</h1><p class="sub">${esc(sub)}</p></div><span class="pc-pill"><span class="$dot"></span>${esc(pillWords)}</span></div>${tabs(view)}"""
+    }
+
     private fun errorCard(view: PcPageView): String =
         if (view.error.isEmpty()) {
             ""
@@ -131,6 +154,10 @@ object DashboardPcPages {
         csrf: String = "", notice: String? = null, noticeOk: Boolean = true
     ): String {
         val body = when (view.section) {
+            "computers" -> computers(view, csrf)
+            "power" -> power(view, csrf)
+            "audit" -> audit(view, csrf)
+            "revoke" -> revoke(view, csrf)
             "files" -> files(view, csrf)
             "terminal" -> terminal(view, csrf)
             "programs" -> programs(view, csrf)
@@ -143,6 +170,10 @@ object DashboardPcPages {
         }
         val noticeHtml = DashboardPages.deviceNotice(notice, noticeOk)
         val title = when (view.section) {
+            "computers" -> "Computers"
+            "power" -> "Power"
+            "audit" -> "Audit log"
+            "revoke" -> "Computers"
             "files" -> "PC files"
             "terminal" -> "PC terminal"
             "programs" -> "PC programs"
@@ -547,4 +578,260 @@ object DashboardPcPages {
         return head(view, "Pair the computer", sub) + pending +
             """<div class="pc-grid"><div class="card"><div class="label">On the phone</div><h2 class="pc-card-title">Pair this computer</h2><p class="pc-card-text">Open AGT on PC. It shows an address and a fresh code that dies in five minutes. Type both here exactly as shown.</p>$begin</div><div class="card"><div class="label">What pairing allows</div><div class="kv"><span class="k">Phone drives the node</span><span class="v">Files, terminal, programs, screen</span></div><div class="kv"><span class="k">Powerful actions</span><span class="v">Still ask you first</span></div><div class="kv"><span class="k">Keys</span><span class="v">Made on the spot, never plain</span></div><p class="pc-card-text">The pair holds an encrypted channel from the first second. Unpairing on either screen ends it at once and the keys are wiped.</p></div></div>"""
     }
+
+    private fun stateTag(state: String): String = when (state) {
+        "driving now" ->
+            """<span class="pc-tag ok">DRIVING NOW</span>"""
+        "asleep" -> """<span class="pc-tag warn">ASLEEP</span>"""
+        "revoke asked" ->
+            """<span class="pc-tag warn">REVOKE ASKED</span>"""
+        else -> """<span class="pc-tag now">HOLDING</span>"""
+    }
+
+    private fun computerRow(
+        view: PcPageView, computer: PcComputerView, csrf: String,
+        dimmed: Boolean = false
+    ): String {
+        val nameParam = URLEncoder.encode(computer.name, "UTF-8")
+        val drive = if (computer.selected) {
+            """<span class="pc-card-text">Work goes here</span>"""
+        } else {
+            form(
+                csrf, "computers", "select_computer",
+                hidden("computer", computer.name) +
+                    """<button type="submit" class="mini-btn">Drive this one</button>"""
+            )
+        }
+        val rename = form(
+            csrf, "computers", "rename_computer",
+            hidden("computer", computer.name) +
+                """<label>New name <input type="text" name="name" maxlength="48" placeholder="Name for ${esc(computer.name)}"></label><button type="submit" class="mini-btn">Rename</button>"""
+        )
+        val actions = if (dimmed) {
+            ""
+        } else {
+            """<div class="pc-actions">$drive<a class="mini-btn" href="/pc/power?computer=$nameParam">Power</a><a class="mini-btn" href="/pc/audit?computer=$nameParam">Audit log</a><a class="mini-btn danger" href="/pc/revoke?computer=$nameParam">Revoke</a></div><details class="pc-rename"><summary>Rename ${esc(computer.name)}</summary>$rename</details>"""
+        }
+        return """<div class="pc-row"><span class="pc-ico">$ICON_PC</span><div class="pc-row-body"><div class="pc-row-title">${esc(computer.name)}</div><div class="pc-card-text">${esc(computer.detail)}</div>$actions</div><div class="pc-row-tag">${stateTag(computer.state)}</div></div>"""
+    }
+
+    private fun computers(view: PcPageView, csrf: String): String {
+        val count = view.computers.size
+        val pillWords = when (count) {
+            0 -> "No computer paired"
+            1 -> "1 paired"
+            else -> count.toString() + " paired"
+        }
+        val head = headPill(
+            view, "Computers",
+            "Every computer paired to this phone, each named by you. " +
+                "Work goes to the computer you pick and nowhere else.",
+            pillWords, amber = count == 0
+        )
+        val list = if (view.computers.isEmpty()) {
+            """<div class="card pc-wide"><div class="label">Paired computers</div><h2 class="pc-card-title">No computer paired yet</h2><p class="pc-card-text">Nothing is listed until a real computer is paired, because invented computer data helps no one. Add the first one below.</p></div>"""
+        } else {
+            """<div class="card pc-wide pc-list">""" +
+                view.computers.joinToString("") {
+                    computerRow(view, it, csrf)
+                } + "</div>"
+        }
+        val pending = if (view.pendingState == "pending") {
+            val check = form(
+                csrf, "computers", "pair_status",
+                """<button type="submit" class="btn-link">Check the pair</button>"""
+            )
+            """<div class="card pc-wide"><div class="label">Pairing waiting</div><h2 class="pc-card-title">Confirm on ${esc(view.pendingNodeName.ifEmpty { "the computer" })}</h2><p class="pc-card-text">The claim is showing on that computer. Confirm it there only if it is your phone in your hand, then check here. The code dies in five minutes.</p>$check</div>"""
+        } else {
+            ""
+        }
+        val add = form(
+            csrf, "computers", "pair_begin",
+            """<label>Computer address <input type="text" name="address" placeholder="Address AGT on PC shows"></label><label>Code on the computer <input type="text" name="code" class="pc-code-input" maxlength="12" autocomplete="off" placeholder="Eight characters"></label><button type="submit" class="btn-link">Pair a new computer</button><a class="mini-btn" href="/pc/pairing">How install works</a>"""
+        )
+        return head + errorCard(view) + list + pending +
+            """<h3 class="pc-sec">Add a computer</h3><div class="card pc-wide"><p class="pc-card-text">Install AGT on PC on the computer, open it, and type the code it shows. Confirm on both screens and the pair is made. The new computer stands beside the others, never replacing them.</p>$add</div>"""
+    }
+
+    private fun power(view: PcPageView, csrf: String): String {
+        val chosen = view.chosenName.ifEmpty { view.nodeName }
+        if (view.computers.isEmpty()) {
+            return headPill(
+                view, "Power",
+                "Sleep, restart, shut down and wake, each behind " +
+                    "your approval first.",
+                "No computer paired", amber = true
+            ) + """<div class="card pc-wide"><div class="label">Power</div><div class="val">Pair first</div><div class="metric-cap">Power controls appear when a real computer is paired. Nothing here is invented.</div><p><a href="/pc/computers">Open computers</a></p></div>"""
+        }
+        val road = when (view.linkRoad) {
+            "cord" -> "cord road"
+            "wifi" -> "WiFi road"
+            "loopback" -> "this device road"
+            else -> "no road yet"
+        }
+        val pillWords = if (view.error.isEmpty()) {
+            "Awake, " + road
+        } else {
+            "Not answering, " + road
+        }
+        val head = headPill(
+            view, "Power, " + chosen,
+            "Sleep, restart and shut down act on this computer. Wake " +
+                "sends a packet to another computer on the network. " +
+                "Every one stops for your approval first, one " +
+                "approval one action.",
+            pillWords, amber = view.error.isNotEmpty()
+        )
+        val approvalCard = view.powerApproval?.let { held ->
+            val decide = form(
+                csrf, "power", "power_decide",
+                hidden("approvalId", held.approvalId) +
+                    hidden("computer", held.computer) +
+                    """<button type="submit" name="approve" value="yes" class="btn-link">Approve, run it once</button><button type="submit" name="approve" value="no" class="mini-btn danger">Refuse, nothing runs</button>"""
+            )
+            """<div class="card pc-wide pc-approval"><div class="label">Your word needed</div><h2 class="pc-card-title">${esc(held.title)}</h2><p class="pc-card-text">${esc(held.consequence)}</p><div class="kv"><span class="k">Computer</span><span class="v">${esc(held.computer)}</span></div><div class="kv"><span class="k">If you refuse</span><span class="v">Nothing runs</span></div>$decide</div>"""
+        } ?: ""
+        fun powerButton(action: String, label: String, danger: Boolean): String =
+            form(
+                csrf, "power", "power_ask",
+                hidden("computer", chosen) +
+                    hidden("powerAction", action) +
+                    """<button type="submit" class="mini-btn${if (danger) " danger" else ""} pc-power-btn">$label</button>"""
+            )
+        val thisTitle = listOf(chosen, view.chosenOs)
+            .filter { it.isNotEmpty() }.joinToString(", ")
+        val thisCard = """<div class="card"><div class="label">This computer</div><h2 class="pc-card-title">${esc(thisTitle)}</h2><div class="kv"><span class="k">Node state</span><span class="v">${esc(view.nodeState.ifEmpty { "Not reported" })}</span></div><div class="kv"><span class="k">Start with the system</span><span class="v">${esc(view.autostartWords.ifEmpty { "Not reported" })}</span></div><div class="kv"><span class="k">Version</span><span class="v">${esc(view.chosenVersion.ifEmpty { "Not reported" })}</span></div><div class="pc-actions">${powerButton("sleep", "Sleep", false)}${powerButton("restart", "Restart", false)}${powerButton("shutdown", "Shut down", true)}</div><p class="pc-card-text">Each button asks for your approval in plain words before anything lands.</p></div>"""
+        val others = view.computers.filter {
+            !it.name.equals(chosen, ignoreCase = true)
+        }
+        val wakeBody = if (others.isEmpty()) {
+            val manual = form(
+                csrf, "power", "power_ask",
+                hidden("computer", chosen) +
+                    hidden("powerAction", "wake") +
+                    """<label>Hardware address to wake <input type="text" name="macAddress" placeholder="3C:7A:9F:10:22:8B"></label><button type="submit" class="mini-btn">Send wake packet</button>"""
+            )
+            """<p class="pc-card-text">No other paired computer stands in the list yet. A wake packet can still go to a hardware address you type here, sent from ${esc(chosen)}.</p>$manual"""
+        } else {
+            others.joinToString("") { other ->
+                val wakeForm = if (other.macAddress.isNotEmpty()) {
+                    form(
+                        csrf, "power", "power_ask",
+                        hidden("computer", chosen) +
+                            hidden("powerAction", "wake") +
+                            hidden("wakeComputer", other.name) +
+                            hidden("macAddress", other.macAddress) +
+                            """<button type="submit" class="mini-btn">Send wake packet</button>"""
+                    )
+                } else {
+                    form(
+                        csrf, "power", "power_ask",
+                        hidden("computer", chosen) +
+                            hidden("powerAction", "wake") +
+                            hidden("wakeComputer", other.name) +
+                            """<label>Hardware address <input type="text" name="macAddress" placeholder="3C:7A:9F:10:22:8B"></label><button type="submit" class="mini-btn">Send wake packet</button>"""
+                    )
+                }
+                """<h2 class="pc-card-title">${esc(other.name)}</h2><div class="kv"><span class="k">Wake address</span><span class="v">${esc(other.macAddress.ifEmpty { "None stored yet" })}</span></div><div class="kv"><span class="k">Last seen</span><span class="v">${esc(other.lastWord)}</span></div>$wakeForm"""
+            }
+        }
+        val wakeCard = """<div class="card"><div class="label">Wake another computer</div>$wakeBody<p class="pc-card-text">It wakes only if its network card allows wake over the network and it has power. The words say so honestly either way.</p></div>"""
+        val updateCard = """<div class="card pc-wide"><div class="label">Start and updates</div><h2 class="pc-card-title">Always there, always current</h2><div class="kv"><span class="k">Automatic updates</span><span class="v">${esc(view.updateWords.ifEmpty { "Not reported by this computer" })}</span></div><div class="kv"><span class="k">Older versions</span><span class="v">Refused, always</span></div><div class="kv"><span class="k">Rollback</span><span class="v">Old program kept beside the new one</span></div></div>"""
+        return head + errorCard(view) + approvalCard +
+            """<div class="pc-grid">$thisCard$wakeCard</div>""" + updateCard
+    }
+
+    private fun auditIcon(action: String): String = when {
+        action.startsWith("power.") -> ICON_BOLT
+        action.startsWith("files.") -> ICON_FILES
+        action.startsWith("terminal.") -> ICON_TERM
+        action.startsWith("approval.") -> ICON_SHIELD
+        action.startsWith("update.") -> ICON_REFRESH
+        action.startsWith("pair.") -> ICON_KEY
+        else -> ICON_PC
+    }
+
+    private fun audit(view: PcPageView, csrf: String): String {
+        val chosen = view.chosenName.ifEmpty { view.nodeName }
+        if (view.computers.isEmpty()) {
+            return headPill(
+                view, "Audit log",
+                "Every action on the chosen computer, when it " +
+                    "happened, and the approval it ran under.",
+                "No computer paired", amber = true
+            ) + """<div class="card pc-wide"><div class="label">Audit log</div><div class="val">Pair first</div><div class="metric-cap">The log is read through the pair from a real computer. Nothing here is invented.</div><p><a href="/pc/computers">Open computers</a></p></div>"""
+        }
+        val pillWords = if (view.chainSound) {
+            "Chain sound"
+        } else {
+            "Chain broken"
+        }
+        val head = headPill(
+            view, "Audit log, " + chosen,
+            "Every action on this computer, when it happened, and " +
+                "the approval it ran under. No secrets, no file " +
+                "contents, no passwords are ever written here.",
+            pillWords, amber = !view.chainSound || view.error.isNotEmpty()
+        )
+        val chainCard = if (view.chainWords.isEmpty()) {
+            ""
+        } else {
+            """<div class="card pc-wide"><p class="pc-card-text pc-chain">${esc(view.chainWords)}</p></div>"""
+        }
+        val rows = if (view.auditRecords.isEmpty()) {
+            if (view.error.isEmpty()) {
+                """<div class="card pc-wide"><div class="empty">No actions are recorded on ${esc(chosen)} yet. Actions through the pair will stand here with the approval each ran under.</div></div>"""
+            } else {
+                ""
+            }
+        } else {
+            """<div class="card pc-wide pc-list">""" +
+                view.auditRecords.joinToString("") { record ->
+                    val tag = when (record.outcome) {
+                        "refused" ->
+                            """<span class="pc-tag warn">REFUSED</span>"""
+                        "failed" ->
+                            """<span class="pc-tag warn">FAILED</span>"""
+                        else -> """<span class="pc-tag ok">DONE</span>"""
+                    }
+                    """<div class="pc-row"><span class="pc-ico">${auditIcon(record.action)}</span><div class="pc-row-body"><div class="pc-row-title">${esc(record.action)}</div><div class="pc-card-text">${esc(record.detail)}</div></div><div class="pc-row-tag">$tag</div></div>"""
+                } + "</div>"
+        }
+        return head + errorCard(view) + chainCard +
+            """<h3 class="pc-sec">Recent actions</h3>""" + rows
+    }
+
+    private fun revoke(view: PcPageView, csrf: String): String {
+        val target = view.revokeName.ifEmpty { view.chosenName }
+        val head = headPill(
+            view, "Computers",
+            "Every computer paired to this phone, each named by you.",
+            "Revoke waiting on your word", amber = true
+        )
+        if (view.computers.isEmpty() ||
+            view.computers.none {
+                it.name.equals(target, ignoreCase = true)
+            }
+        ) {
+            return head + errorCard(view) +
+                """<div class="card pc-wide"><div class="label">Emergency revoke</div><div class="val">No such paired computer</div><div class="metric-cap">Nothing was wiped and nothing was sent. Pick a computer from the list.</div><p><a href="/pc/computers">Open computers</a></p></div>"""
+        }
+        val dimmed = """<div class="card pc-wide pc-list pc-dim">""" +
+            view.computers.joinToString("") { computer ->
+                val shown = if (computer.name.equals(target, true)) {
+                    computer.copy(state = "revoke asked")
+                } else {
+                    computer
+                }
+                computerRow(view, shown, csrf, dimmed = true)
+            } + "</div>"
+        val form = form(
+            csrf, "computers", "revoke_computer",
+            hidden("computer", target) + hidden("confirm", "yes") +
+                """<button type="submit" class="mini-btn danger pc-power-btn">Revoke now, wipe keys</button><a class="mini-btn" href="/pc/computers">Keep the pair</a>"""
+        )
+        val card = """<div class="pc-revoke"><div class="label">Emergency revoke</div><h2 class="pc-revoke-title">Revoke ${esc(target)} now?</h2><p class="pc-card-text">The pair dies at once. Keys wipe on this phone immediately, even if the computer cannot be reached. If it can be reached, its keys wipe in the same moment and the old pair is refused from then on.</p><div class="pc-revoke-rows"><div class="kv"><span class="k">Computer</span><span class="v">${esc(target)}</span></div><div class="kv"><span class="k">Phone keys</span><span class="v">Wiped at once</span></div><div class="kv"><span class="k">Computer keys</span><span class="v">Wiped on contact, lease bound meanwhile</span></div></div><p class="pc-card-text">If the computer is unreachable, renewals stop and its pair lease lapses within seven days. Then it refuses and wipes the old pair on its own. Pairing again needs a fresh code on that computer screen, confirmed by you.</p>$form</div>"""
+        return head + dimmed + card
+    }
+
 }

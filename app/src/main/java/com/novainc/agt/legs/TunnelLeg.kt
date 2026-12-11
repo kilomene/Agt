@@ -3,6 +3,8 @@ package com.novainc.agt.legs
 import android.content.Context
 import com.novainc.agt.core.AgtConfig
 import com.novainc.agt.core.CadencePolicy
+import com.novainc.agt.linux.BoundedPump
+import com.novainc.agt.linux.ProcessGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -12,33 +14,48 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * The tunnel leg: the same Cloudflare Tunnel and hostname the Termux
- * stack used, so https://termux.novamail.store keeps working. The
- * cloudflared binary ships as libcloudflared.so in jniLibs and is
- * extracted to the native library dir at install (legacy jniLibs
- * packaging in build.gradle.kts makes that a real file). The tunnel
- * token is baked into the build from the CI secret and passed to
- * cloudflared through the environment: zero setup on the phone.
+ * The tunnel leg: the same Cloudflare Tunnel and hostname the
+ * Termux stack used, so the public address keeps working. The
+ * cloudflared binary ships as a native library and runs under
+ * PRoot with prepared resolver files, the bench proven road
+ * described in TunnelPlan. The token is baked into the build
+ * and passed through the environment, never printed.
  *
- * DNS: cloudflared's Go resolver, left to its defaults on Android,
- * asks [::1]:53 for the edge SRV records, and on the owner's phone
- * that stub answers SERVFAIL ("server misbehaving"), so the tunnel
- * never connected even with the internet up. --dns-resolver-addrs
- * (the v1.6.3 approach) fixes only the SRV stage; the region
- * hostnames the SRV records point at still resolve through the
- * same broken stub and die the same way. So cloudflared now runs
- * under PRoot, rooted at the host "/", with two files the leg
- * prepares at every start bound over the system ones: an
- * /etc/hosts pinning region1/region2 to IPs resolved here in
- * Kotlin (which resolves fine through Android netd), and an
- * /etc/resolv.conf carrying the active network's real DNS servers.
- * The mechanism is bench-proven end to end, including two clean
- * 10 minute soak phases on 2026-11-15; see TunnelPlan.
+ * Identity and truth rules for this leg:
+ * Every start takes a new generation number. The reader, the
+ * watcher, the exit waiter and every retry capture it, and a
+ * stale generation writes nothing at all.
+ * State follows the live connection count. Connected stands
+ * while at least one edge connection is registered. One drop
+ * out of several and generic trouble words are detail only.
+ * The count reaching zero is what returns state to starting.
+ * Exit is event driven. A waiter thread blocks on the process
+ * end, so a death in the dark restarts at once instead of
+ * waiting out a stretched watcher delay.
+ * Ending a process is proven. Destroy, wait, forcible
+ * destroy, verify gone, and signal descendants below PRoot
+ * that the proc scan can see for this app uid.
+ * The probe tells the truth per protocol. QUIC truth is the
+ * connection count, with a UDP reachability attempt as a
+ * hint only. A healthy QUIC tunnel is never destroyed on a
+ * TCP probe alone. HTTP2 walks TCP, so its probe counts.
+ * Log writing rides a bounded queue off the reader thread.
  */
-class TunnelLeg(private val context: Context) {
+class TunnelLeg(
+    private val context: Context,
+    private val protocolProvider: () -> TunnelPlan.Protocol = {
+        TunnelPlan.DEFAULT_PROTOCOL
+    },
+    private val onDrop: ((TunnelPlan.Protocol) -> Unit)? = null,
+    private val onReconnect: ((TunnelPlan.Protocol, Long) -> Unit)? = null
+) {
     enum class State { OFF, STARTING, CONNECTED, ERROR, NOT_CONFIGURED }
 
     private val _state = MutableStateFlow(State.OFF)
@@ -47,61 +64,80 @@ class TunnelLeg(private val context: Context) {
     private val _detail = MutableStateFlow("")
     val detail: StateFlow<String> = _detail
 
-    /** Last measured TCP connect time to the Cloudflare edge, in
-     * milliseconds. Null until a real measurement lands. */
+    /** Last measured edge reachability time in milliseconds.
+     * Null until a real measurement lands. */
     private val _latencyMs = MutableStateFlow<Long?>(null)
     val latencyMs: StateFlow<Long?> = _latencyMs
 
+    private val _connectionCount = MutableStateFlow(0)
+    val connectionCount: StateFlow<Int> = _connectionCount
+
+    private val generation = TunnelPlan.Generation()
+
+    @Volatile
     private var process: Process? = null
+
+    @Volatile
     private var watcher: Job? = null
 
-    /** Set by stop(), cleared by start(). The launch-failure retry
-     * checks it before resurrecting anything: a leg the owner (or
-     * stopAll) stopped on purpose stays stopped. */
     @Volatile
     private var stopped: Boolean = true
 
-    /** When the current cloudflared process started, so the watcher
-     * can tell a hung start (alive but never registered) from a
-     * slow one. */
-    @Volatile
-    private var procStartMs: Long = 0L
-
-    /** Whether the current cloudflared process has registered a
-     * connection at least once, and when it first did. Both reset
-     * when a new process starts. The hung start guard reads this:
-     * a process that registered once is never a hung start, even
-     * if state later reads STARTING. */
-    @Volatile
-    private var everRegistered: Boolean = false
-
-    @Volatile
-    private var registeredAtMs: Long = 0L
-
-    /** The last cloudflared output lines, oldest first. Kept so a
-     * failure is diagnosable in the tunnel's own words (and rides
-     * telemetry to Phoenix), never just a bare exit code. The
-     * buffer holds about 40 lines so a full startup sequence,
-     * including cloudflared's own Settings line naming the
-     * resolver addresses it was handed, survives to telemetry. */
-    private val recentLines = ArrayDeque<String>()
-
-    /** Restart delay after a cloudflared exit: one second
-     * first, doubling to a bounded cap, resets the moment
-     * a connection registers. A dead tunnel must come back
-     * fast and keep retrying forever without thrashing. */
     @Volatile
     private var restartBackoffMs = TunnelPlan.RESTART_FIRST_MS
 
-    /** Consecutive failed edge probes while connected. */
     @Volatile
     private var probeFailures = 0
 
-    /** The tunnel log on the phone: every cloudflared line
-     * and every exit reason, rotated at a bounded size, so
-     * a drop is diagnosable after the fact in the tunnel's
-     * own words instead of vanishing with the process. */
+    @Volatile
+    private var activeProtocol: TunnelPlan.Protocol = TunnelPlan.DEFAULT_PROTOCOL
+
+    private val recentLines = ArrayDeque<String>()
+    private val logQueue = TunnelPlan.BoundedLogQueue(capacity = 256)
+
+    @Volatile
+    private var logWriterStarted: Boolean = false
+
+    fun recentOutput(): List<String> =
+        synchronized(recentLines) { recentLines.toList() }
+
+    fun droppedLogLines(): Long = logQueue.droppedCount()
+
+    fun currentGeneration(): Long = generation.current()
+
+    /** The live cloudflared pid for CPU counters, or zero
+     * when no process stands. */
+    fun processPid(): Long {
+        val proc = process ?: return 0L
+        return if (proc.isAlive) ProcessGuard.pidOf(proc) else 0L
+    }
+
+    /** Queue one tunnel log line. The reader never touches
+     * the disk, so a slow write can never stall it. */
     private fun appendTunnelLog(line: String) {
+        ensureLogWriter()
+        logQueue.offer(line)
+    }
+
+    private fun ensureLogWriter() {
+        synchronized(this) {
+            if (logWriterStarted) return
+            logWriterStarted = true
+        }
+        BoundedPump.guardedThread("agt-tunnel-log") {
+            while (true) {
+                val line = try {
+                    logQueue.take()
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+                writeTunnelLogLine(line)
+            }
+        }
+    }
+
+    private fun writeTunnelLogLine(line: String) {
         try {
             val file = File(tunnelDir, "tunnel.log")
             if (file.isFile && file.length() > 256_000L) {
@@ -125,8 +161,6 @@ class TunnelLeg(private val context: Context) {
     } catch (e: Exception) {
         true
     }
-
-    fun recentOutput(): List<String> = synchronized(recentLines) { recentLines.toList() }
 
     fun binary(): File = File(context.applicationInfo.nativeLibraryDir, "libcloudflared.so")
 
@@ -210,15 +244,20 @@ class TunnelLeg(private val context: Context) {
         return hostsFile to resolvFile
     }
 
+
     fun start(scope: CoroutineScope, token: String) {
+        val gen = generation.next()
         stopped = false
-        stop()
-        // stop() sets the stopped flag; this start is live, so
-        // clear it again for the retry guard below.
-        stopped = false
+        watcher?.cancel()
+        watcher = null
+        val old = process
+        process = null
+        if (old != null) destroyProven(old)
+        if (!generation.isCurrent(gen)) return
         if (token.isBlank()) {
             _state.value = State.NOT_CONFIGURED
-            _detail.value = "This build carries no tunnel token. CI bakes it from the repo secret."
+            _detail.value =
+                "This build carries no tunnel token. CI bakes it from the repo secret."
             return
         }
         val bin = binary()
@@ -233,182 +272,363 @@ class TunnelLeg(private val context: Context) {
             _detail.value = "proot binary missing from the app install"
             return
         }
+        val protocol = try {
+            protocolProvider()
+        } catch (e: Exception) {
+            TunnelPlan.DEFAULT_PROTOCOL
+        }
+        activeProtocol = protocol
+        _connectionCount.value = 0
+        probeFailures = 0
         _state.value = State.STARTING
         _detail.value = "Starting tunnel to ${AgtConfig.TUNNEL_HOSTNAME}"
         scope.launch(Dispatchers.IO) {
-            try {
-                val (hostsFile, resolvFile) = prepareResolverFiles()
-                val cmd = TunnelPlan.prootCommand(
-                    prootBin.absolutePath,
-                    hostsFile.absolutePath,
-                    resolvFile.absolutePath,
-                    bin.absolutePath,
-                    dnsResolverAddrs()
-                )
-                val pb = ProcessBuilder(cmd)
-                pb.environment()["TUNNEL_TOKEN"] = token
-                pb.environment()["PROOT_TMP_DIR"] = prootTmpDir.absolutePath
-                pb.environment()["HOME"] = tunnelDir.absolutePath
-                pb.redirectErrorStream(true)
-                val proc = pb.start()
-                process = proc
-                val procStart = System.currentTimeMillis()
-                procStartMs = procStart
-                everRegistered = false
-                registeredAtMs = 0L
-                val reader = Thread {
-                    // pumpLines treats a stream close under a
-                    // blocked reader as the normal end of the
-                    // process lifetime. Destroying cloudflared
-                    // can never throw out of this thread and
-                    // kill the app.
-                    TunnelPlan.pumpLines(proc.inputStream) { line ->
-                        synchronized(recentLines) {
-                            recentLines.addLast(line)
-                            while (recentLines.size > 40) recentLines.removeFirst()
-                        }
-                        appendTunnelLog(line)
-                        when (TunnelPlan.classifyLine(line)) {
-                            TunnelPlan.LineMeaning.REGISTERED -> {
-                                if (!everRegistered) {
-                                    registeredAtMs = System.currentTimeMillis()
+            launchGeneration(scope, token, gen, protocol, bin, prootBin)
+        }
+    }
+
+    private fun launchGeneration(
+        scope: CoroutineScope,
+        token: String,
+        gen: Long,
+        protocol: TunnelPlan.Protocol,
+        bin: File,
+        prootBin: File
+    ) {
+        try {
+            val (hostsFile, resolvFile) = prepareResolverFiles()
+            if (!generation.isCurrent(gen) || stopped) return
+            val cmd = TunnelPlan.prootCommand(
+                prootBin.absolutePath,
+                hostsFile.absolutePath,
+                resolvFile.absolutePath,
+                bin.absolutePath,
+                dnsResolverAddrs(),
+                protocol
+            )
+            val pb = ProcessBuilder(cmd)
+            pb.environment()["TUNNEL_TOKEN"] = token
+            pb.environment()["PROOT_TMP_DIR"] = prootTmpDir.absolutePath
+            pb.environment()["HOME"] = tunnelDir.absolutePath
+            pb.redirectErrorStream(true)
+            val proc = pb.start()
+            if (!generation.isCurrent(gen) || stopped) {
+                destroyProven(proc)
+                return
+            }
+            process = proc
+            val procStartMs = System.currentTimeMillis()
+            val tracker = TunnelPlan.ConnectionTracker()
+            val everRegistered = AtomicBoolean(false)
+            val exitHandled = AtomicBoolean(false)
+
+            BoundedPump.guardedThread("agt-tunnel-reader") {
+                TunnelPlan.pumpLines(proc.inputStream) { line ->
+                    if (!generation.isCurrent(gen)) return@pumpLines
+                    synchronized(recentLines) {
+                        recentLines.addLast(line)
+                        while (recentLines.size > 40) recentLines.removeFirst()
+                    }
+                    appendTunnelLog(line)
+                    val meaning = TunnelPlan.classifyLine(line)
+                    val verdict = tracker.onLine(
+                        meaning, line, System.currentTimeMillis()
+                    )
+                    if (!generation.isCurrent(gen)) return@pumpLines
+                    _connectionCount.value = verdict.count
+                    when (meaning) {
+                        TunnelPlan.LineMeaning.REGISTERED -> {
+                            everRegistered.set(true)
+                            restartBackoffMs = TunnelPlan.RESTART_FIRST_MS
+                            probeFailures = 0
+                            _state.value = State.CONNECTED
+                            _detail.value =
+                                "Connected as ${AgtConfig.TUNNEL_HOSTNAME}"
+                            if (verdict.reconnectMs > 0L) {
+                                try {
+                                    onReconnect?.invoke(protocol, verdict.reconnectMs)
+                                } catch (e: Exception) {
                                 }
-                                everRegistered = true
-                                restartBackoffMs = TunnelPlan.RESTART_FIRST_MS
-                                probeFailures = 0
+                            }
+                        }
+                        TunnelPlan.LineMeaning.DROPPED -> {
+                            if (verdict.dropCounted) {
+                                try {
+                                    onDrop?.invoke(protocol)
+                                } catch (e: Exception) {
+                                }
+                            }
+                            if (verdict.connected) {
+                                // One road closed, others still
+                                // carry traffic. State stands.
                                 _state.value = State.CONNECTED
-                                _detail.value = "Connected as ${AgtConfig.TUNNEL_HOSTNAME}"
-                            }
-                            TunnelPlan.LineMeaning.DROPPED -> {
-                                // Tunnel truth: a dropped edge
-                                // leaves CONNECTED at once.
-                                // cloudflared retries inside
-                                // the process, so the honest
-                                // state is STARTING again.
-                                if (_state.value == State.CONNECTED) {
-                                    _state.value = State.STARTING
-                                }
+                                _detail.value =
+                                    "One tunnel connection dropped, " +
+                                        "${verdict.count} still connected"
+                            } else {
+                                _state.value = State.STARTING
                                 _detail.value = line.take(200)
                             }
-                            TunnelPlan.LineMeaning.TROUBLE -> {
-                                if (_state.value == State.CONNECTED) {
-                                    _state.value = State.STARTING
-                                }
+                        }
+                        TunnelPlan.LineMeaning.TROUBLE -> {
+                            if (verdict.connected) {
+                                // Generic trouble words never
+                                // wedge a working tunnel. The
+                                // line is in the log and the
+                                // recent lines; state and
+                                // detail keep telling the
+                                // connected truth.
+                            } else {
+                                _state.value = State.STARTING
                                 _detail.value = line.take(200)
                             }
-                            TunnelPlan.LineMeaning.ORIGIN_ERROR -> {
-                                // A local origin port with nothing
-                                // listening is not tunnel trouble.
-                                // State and detail stay untouched.
-                                // The line is already in the recent
-                                // lines and the tunnel log above.
-                            }
-                            TunnelPlan.LineMeaning.OTHER -> { }
+                        }
+                        TunnelPlan.LineMeaning.ORIGIN_ERROR -> {
+                            // A local origin with nothing
+                            // listening proves the edge carried
+                            // traffic. State stays untouched.
+                        }
+                        TunnelPlan.LineMeaning.OTHER -> {
                         }
                     }
-                }.apply { isDaemon = true; start() }
-                watcher = scope.launch {
-                    while (isActive) {
-                        delay(CadencePolicy.tunnelProbeMs(screenOn()))
-                        if (TunnelPlan.shouldRestartHungStart(
-                                procAlive = proc.isAlive,
-                                connected = _state.value == State.CONNECTED,
-                                everRegistered = everRegistered || registeredAtMs > 0L,
-                                procStartMs = procStart,
-                                nowMs = System.currentTimeMillis()
-                            )
-                        ) {
-                            // Hung start: cloudflared is alive but
-                            // never registered a connection in 90s.
-                            // A process that registered even once
-                            // never reaches this branch. Kill it
-                            // and let the next iteration exit
-                            // branch restart it on the normal
-                            // backoff, instead of watching a zombie
-                            // forever.
-                            _detail.value = "cloudflared alive but never connected in 90s; restarting it"
-                            try { proc.destroy() } catch (e: Exception) { }
-                            continue
-                        }
-                        if (proc.isAlive && _state.value == State.CONNECTED) {
-                            // Real latency: time a TCP connect to the
-                            // Cloudflare edge endpoint cloudflared uses.
-                            try {
-                                val t0 = System.currentTimeMillis()
-                                java.net.Socket().use { s ->
-                                    s.connect(java.net.InetSocketAddress("region1.v2.argotunnel.com", 7844), 3000)
-                                }
-                                _latencyMs.value = System.currentTimeMillis() - t0
-                                probeFailures = 0
-                            } catch (e: Exception) {
-                                // A failed probe counts toward
-                                // the restart decision; it is
-                                // never ignored while the state
-                                // claims CONNECTED.
-                                probeFailures += 1
-                                if (probeFailures >= TunnelPlan.PROBE_FAILURE_LIMIT) {
-                                    probeFailures = 0
-                                    _state.value = State.STARTING
-                                    _detail.value =
-                                        "edge probe failed ${TunnelPlan.PROBE_FAILURE_LIMIT} times; restarting cloudflared"
-                                    appendTunnelLog(_detail.value)
-                                    try { proc.destroy() } catch (e2: Exception) { }
-                                    continue
-                                }
-                            }
-                        }
-                        if (!proc.isAlive) {
-                            _state.value = State.ERROR
-                            val lastLine = synchronized(recentLines) { recentLines.lastOrNull() } ?: ""
-                            _detail.value = "cloudflared exited (code ${proc.exitValue()}); restarting" +
-                                if (lastLine.isNotEmpty()) ". Last output: ${lastLine.take(140)}" else ""
-                            appendTunnelLog(_detail.value)
-                            val waitMs = restartBackoffMs
-                            restartBackoffMs = TunnelPlan.nextBackoffMs(restartBackoffMs)
-                            delay(waitMs)
-                            if (isActive) start(scope, token)
-                            break
-                        }
-                    }
-                }
-                try {
-                    reader.join()
-                } catch (e: Exception) {
-                    // An interrupted wait for the reader is a
-                    // normal end here. It must not fall into the
-                    // launch failure path below and resurrect a
-                    // second tunnel beside the live one.
-                }
-            } catch (e: Exception) {
-                _state.value = State.ERROR
-                _detail.value = e.message ?: "tunnel failed to start"
-                // A launch failure used to be final: the leg sat
-                // in ERROR until something external restarted it.
-                // Retry on the same doubling backoff as the exit
-                // path, forever, unless the leg was stopped on
-                // purpose meanwhile.
-                val waitMs = restartBackoffMs
-                restartBackoffMs = TunnelPlan.nextBackoffMs(restartBackoffMs)
-                scope.launch {
-                    delay(waitMs)
-                    if (!stopped) start(scope, token)
                 }
             }
+
+            // Event driven exit waiting. This thread blocks
+            // on the process end, so death is noticed the
+            // moment it happens even with the screen dark
+            // and watcher delays stretched by the system.
+            BoundedPump.guardedThread("agt-tunnel-exit") {
+                try {
+                    proc.waitFor()
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                } catch (e: Exception) {
+                }
+                onProcessExit(scope, token, gen, proc, exitHandled)
+            }
+
+            watcher = scope.launch {
+                while (isActive && generation.isCurrent(gen) && !stopped) {
+                    val probeMs = CadencePolicy.tunnelProbeMs(screenOn())
+                    val waitMs = if (!everRegistered.get()) {
+                        val untilHung = procStartMs +
+                            TunnelPlan.HUNG_START_LIMIT_MS + 1L -
+                            System.currentTimeMillis()
+                        minOf(probeMs, untilHung.coerceAtLeast(250L))
+                    } else {
+                        probeMs
+                    }
+                    delay(waitMs)
+                    if (!isActive || !generation.isCurrent(gen) || stopped) break
+                    if (!proc.isAlive) {
+                        onProcessExit(scope, token, gen, proc, exitHandled)
+                        break
+                    }
+                    if (TunnelPlan.shouldRestartHungStart(
+                            procAlive = proc.isAlive,
+                            connected = _state.value == State.CONNECTED,
+                            everRegistered = everRegistered.get(),
+                            procStartMs = procStartMs,
+                            nowMs = System.currentTimeMillis()
+                        )
+                    ) {
+                        _detail.value =
+                            "cloudflared alive but never connected in 90s; restarting it"
+                        appendTunnelLog(_detail.value)
+                        destroyProven(proc)
+                        continue
+                    }
+                    // The probe runs while starting as well
+                    // as while connected. Recovery is read
+                    // from the connection count first, so a
+                    // tunnel that registered again while the
+                    // state read starting returns to
+                    // connected without waiting for a fresh
+                    // line.
+                    if (TunnelPlan.recoveredWhileStarting(tracker.count()) &&
+                        _state.value == State.STARTING
+                    ) {
+                        _state.value = State.CONNECTED
+                        _detail.value =
+                            "Connected as ${AgtConfig.TUNNEL_HOSTNAME}"
+                        probeFailures = 0
+                    }
+                    val probe = probeEdge(protocol)
+                    if (!generation.isCurrent(gen) || stopped) break
+                    if (probe.reachable) {
+                        probe.latencyMs?.let { _latencyMs.value = it }
+                        probeFailures = 0
+                        if (TunnelPlan.recoveredWhileStarting(tracker.count())) {
+                            _state.value = State.CONNECTED
+                        }
+                    } else if (probe.conclusive) {
+                        probeFailures += 1
+                        if (TunnelPlan.shouldRestartOnProbe(
+                                protocol, tracker.count(), probeFailures
+                            )
+                        ) {
+                            probeFailures = 0
+                            _state.value = State.STARTING
+                            _detail.value =
+                                "edge probe failed " +
+                                    "${TunnelPlan.PROBE_FAILURE_LIMIT} times; " +
+                                    "restarting cloudflared"
+                            appendTunnelLog(_detail.value)
+                            destroyProven(proc)
+                            continue
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            if (!generation.isCurrent(gen) || stopped) return
+            _state.value = State.ERROR
+            _detail.value = e.message ?: "tunnel failed to start"
+            val waitMs = restartBackoffMs
+            restartBackoffMs = TunnelPlan.nextBackoffMs(restartBackoffMs)
+            scope.launch {
+                delay(waitMs)
+                if (generation.isCurrent(gen) && !stopped) start(scope, token)
+            }
+        }
+    }
+
+    /** One exit, handled once per generation, whichever
+     * road notices first. The restart is scheduled on the
+     * doubling backoff and rechecks generation and stopped
+     * before it fires, so a deliberate stop or a newer
+     * start always wins over a pending restart. */
+    private fun onProcessExit(
+        scope: CoroutineScope,
+        token: String,
+        gen: Long,
+        proc: Process,
+        exitHandled: AtomicBoolean
+    ) {
+        if (!exitHandled.compareAndSet(false, true)) return
+        if (!generation.isCurrent(gen) || stopped) return
+        if (process === proc) process = null
+        _connectionCount.value = 0
+        _state.value = State.ERROR
+        val code = try {
+            proc.exitValue()
+        } catch (e: Exception) {
+            -1
+        }
+        val lastLine = synchronized(recentLines) { recentLines.lastOrNull() } ?: ""
+        _detail.value = "cloudflared exited (code $code); restarting" +
+            if (lastLine.isNotEmpty()) ". Last output: ${lastLine.take(140)}" else ""
+        appendTunnelLog(_detail.value)
+        val waitMs = restartBackoffMs
+        restartBackoffMs = TunnelPlan.nextBackoffMs(restartBackoffMs)
+        scope.launch {
+            delay(waitMs)
+            if (generation.isCurrent(gen) && !stopped) start(scope, token)
+        }
+    }
+
+    private data class ProbeResult(
+        val reachable: Boolean,
+        val conclusive: Boolean,
+        val latencyMs: Long?
+    )
+
+    /**
+     * Edge reachability, truthful per protocol. HTTP2 walks
+     * TCP, so a TCP connect to the edge port is a real
+     * measurement and a real failure. QUIC walks UDP, so
+     * the attempt sends a QUIC long header packet with a
+     * reserved version, which a QUIC server answers with a
+     * version negotiation packet. An answer proves the UDP
+     * road and times it. Silence proves nothing, because a
+     * server may simply drop the packet, so silence is
+     * reported as inconclusive and never counts toward a
+     * restart. The connection count remains the QUIC truth.
+     */
+    private fun probeEdge(protocol: TunnelPlan.Protocol): ProbeResult {
+        return when (protocol) {
+            TunnelPlan.Protocol.HTTP2 -> try {
+                val t0 = System.currentTimeMillis()
+                java.net.Socket().use { s ->
+                    s.connect(
+                        InetSocketAddress(TunnelPlan.REGION1, 7844), 3_000
+                    )
+                }
+                ProbeResult(true, true, System.currentTimeMillis() - t0)
+            } catch (e: Exception) {
+                ProbeResult(false, true, null)
+            }
+            TunnelPlan.Protocol.QUIC -> try {
+                val address = InetAddress.getByName(TunnelPlan.REGION1)
+                DatagramSocket().use { socket ->
+                    socket.soTimeout = 1_200
+                    socket.connect(address, 7844)
+                    val packet = quicVersionProbePacket()
+                    val t0 = System.currentTimeMillis()
+                    socket.send(
+                        DatagramPacket(packet, packet.size, address, 7844)
+                    )
+                    val buffer = ByteArray(2_048)
+                    val reply = DatagramPacket(buffer, buffer.size)
+                    socket.receive(reply)
+                    ProbeResult(
+                        true, true, System.currentTimeMillis() - t0
+                    )
+                }
+            } catch (e: Exception) {
+                // Silence or a local failure is inconclusive
+                // for UDP. It never counts as a failed probe.
+                ProbeResult(false, false, null)
+            }
+        }
+    }
+
+    /** A QUIC long header packet carrying a reserved
+     * version. A QUIC server that receives it answers with
+     * version negotiation, which is exactly the reachability
+     * proof needed and nothing more. */
+    private fun quicVersionProbePacket(): ByteArray {
+        val packet = ByteArray(64)
+        packet[0] = 0xC0.toByte()
+        // Reserved version pattern from the QUIC spec.
+        packet[1] = 0x0A
+        packet[2] = 0x0A
+        packet[3] = 0x0A
+        packet[4] = 0x0A
+        packet[5] = 8
+        val random = java.security.SecureRandom()
+        val dcid = ByteArray(8)
+        random.nextBytes(dcid)
+        System.arraycopy(dcid, 0, packet, 6, 8)
+        packet[14] = 0
+        return packet
+    }
+
+    /** End a tunnel process and prove it, descendants
+     * below PRoot included as far as the proc scan and the
+     * platform kill call allow for this app uid. */
+    private fun destroyProven(proc: Process) {
+        try {
+            ProcessGuard.destroyWithProof(proc) { pid ->
+                try {
+                    android.system.Os.kill(pid.toInt(), 9)
+                } catch (e: Exception) {
+                }
+            }
+        } catch (e: Exception) {
         }
     }
 
     fun stop() {
         stopped = true
+        generation.invalidate()
         watcher?.cancel()
         watcher = null
-        try {
-            process?.destroy()
-            if (process?.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) == false) {
-                process?.destroyForcibly()
-            }
-        } catch (e: Exception) {
-        }
+        val old = process
         process = null
+        if (old != null) destroyProven(old)
+        _connectionCount.value = 0
         if (_state.value != State.NOT_CONFIGURED) {
             _state.value = State.OFF
             _detail.value = ""

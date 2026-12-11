@@ -565,7 +565,7 @@ class RuntimeDashboardActions(
             try {
                 val report = updateWalk()
                 recordUpdateRun(started, nowMs(), report)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 recordUpdateRun(
                     started, nowMs(),
                     UpdateAllReport(

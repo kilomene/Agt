@@ -2,6 +2,7 @@ package com.novainc.agt.linux
 
 import android.content.Context
 import android.system.Os
+import com.novainc.agt.core.AgentQuotas
 import com.novainc.agt.core.AgtConfig
 import com.novainc.agt.core.AgtStore
 import java.io.File
@@ -319,18 +320,56 @@ class NativeLinux(
         pbEnv.putAll(environmentFor(dir, env))
         pb.redirectErrorStream(false)
         val proc = pb.start()
-        val out = StringBuilder()
-        val err = StringBuilder()
-        val tOut = Thread { proc.inputStream.bufferedReader().forEachLine { out.append(it).append('\n') } }
-        val tErr = Thread { proc.errorStream.bufferedReader().forEachLine { err.append(it).append('\n') } }
-        tOut.start(); tErr.start()
-        val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
-        if (!finished) {
-            proc.destroyForcibly()
-            return RunResult(-1, out.toString(), "timed out after ${timeoutSec}s\n" + err)
+        // Both streams ride the bounded guarded pump. A
+        // stream that closes under the reader, an interrupted
+        // read, a line without end and a child printing
+        // without pause are all contained: capped capture,
+        // synchronized snapshots, and no throw can escape
+        // either reader thread into the app.
+        val out = BoundedPump.BoundedTextBuffer()
+        val err = BoundedPump.BoundedTextBuffer()
+        val tOut = BoundedPump.guardedThread("agt-oneshot-out") {
+            BoundedPump.pumpLines(proc.inputStream) { out.appendLine(it) }
         }
-        tOut.join(2000); tErr.join(2000)
-        return RunResult(proc.exitValue(), out.toString(), err.toString())
+        val tErr = BoundedPump.guardedThread("agt-oneshot-err") {
+            BoundedPump.pumpLines(proc.errorStream) { err.appendLine(it) }
+        }
+        val finished = try {
+            proc.waitFor(timeoutSec, TimeUnit.SECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!finished) {
+            // Timeout ends the whole tree and proves it:
+            // destroy, wait, forcible destroy, verify gone,
+            // with descendants below the shell signalled
+            // through the platform kill call.
+            ProcessGuard.destroyWithProof(proc) { pid ->
+                try {
+                    android.system.Os.kill(pid.toInt(), 9)
+                } catch (e: Exception) {
+                }
+            }
+            joinQuietly(tOut, 2_000L)
+            joinQuietly(tErr, 2_000L)
+            return RunResult(
+                -1, out.snapshot(),
+                "timed out after ${timeoutSec}s\n" + err.snapshot()
+            )
+        }
+        joinQuietly(tOut, 2_000L)
+        joinQuietly(tErr, 2_000L)
+        return RunResult(proc.exitValue(), out.snapshot(), err.snapshot())
+    }
+
+    private fun joinQuietly(thread: Thread, waitMs: Long) {
+        try {
+            thread.join(waitMs)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (e: Exception) {
+        }
     }
 
     /** Start a long-running native process for a deployment,
@@ -344,8 +383,13 @@ class NativeLinux(
      * thread that passes every line through the redactor before
      * appending it, so a secret value the process prints (its
      * own env dump, a config echo) never lands in the saved log
-     * (per-agent Vault rule 5). Without a redactor the direct
-     * file redirect is used exactly as before. */
+     * (per agent Vault rule 5). Every child now rides the
+     * same copier, redactor or not: the old direct file
+     * redirect bypassed log rotation entirely, so a child
+     * printing without pause could fill the phone through
+     * its log. The copier is the bounded guarded pump into
+     * a rotating sink, so the cap holds on every road and a
+     * stream close under the reader ends the log quietly. */
     fun startBackground(
         command: String,
         workdir: File,
@@ -366,31 +410,19 @@ class NativeLinux(
         if (!env.containsKey("HOME") && !usesAgentWorkspace(ownerAgentId)) {
             pbEnv["HOME"] = workdir.absolutePath
         }
-        if (redact == null) {
-            pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
-            pb.redirectError(ProcessBuilder.Redirect.appendTo(logFile))
-            return pb.start()
-        }
         pb.redirectErrorStream(true)
         pb.redirectOutput(ProcessBuilder.Redirect.PIPE)
         val proc = pb.start()
-        val copier = Thread {
+        val sink = RotatingLogSink(logFile, AgentQuotas.maxLogBytes)
+        BoundedPump.guardedThread("agt-log-copier") {
             try {
-                proc.inputStream.bufferedReader().use { reader ->
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        logFile.appendText(redact(line) + "\n")
-                    }
+                BoundedPump.pumpLines(proc.inputStream) { line ->
+                    sink.writeLine(redact?.invoke(line) ?: line)
                 }
-            } catch (e: Exception) {
-                // The process died or the stream closed: the log
-                // simply ends, exactly as a direct redirect's
-                // would.
+            } finally {
+                sink.close()
             }
         }
-        copier.isDaemon = true
-        copier.name = "agt-log-copier"
-        copier.start()
         return proc
     }
 

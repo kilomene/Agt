@@ -147,4 +147,132 @@ class DashboardPcPagesTest {
         assertTrue(screen.contains("Send mouse"))
         assertTrue(screen.contains("Send keys"))
     }
+
+    private fun ring(section: String): PcPageView =
+        PcPageView.unpaired(section).copy(
+            paired = true,
+            nodeName = "Study PC",
+            linkRoad = "cord",
+            nodeState = "Ready, waiting for work",
+            computers = listOf(
+                PcComputerView(
+                    "one", "Study PC",
+                    "Windows, cord road, version 1.1.0, " +
+                        "last word just now, sample",
+                    "driving now", true, "3C:7A:9F:10:22:8B",
+                    "last word just now"
+                ),
+                PcComputerView(
+                    "two", "Borrowed laptop",
+                    "Windows, WiFi road, version 1.1.0, " +
+                        "last word 12 minutes ago, sample",
+                    "holding", false, "",
+                    "last word 12 minutes ago"
+                ),
+                PcComputerView(
+                    "three", "Office desktop",
+                    "Windows, asleep, wake address stored, " +
+                        "last word yesterday, sample",
+                    "asleep", false, "3C:7A:9F:10:22:8B",
+                    "last word yesterday"
+                )
+            ),
+            chosenName = "Study PC",
+            chosenOs = "Windows",
+            chosenVersion = "1.1.0",
+            autostartWords = "On, sits in the tray",
+            updateWords = "On, signature and hash checked",
+            auditRecords = listOf(
+                PcAuditView(
+                    "power.sleep",
+                    "Today 09:41, Study PC, done, approval a91f, sample",
+                    "done"
+                ),
+                PcAuditView(
+                    "approval.refused",
+                    "Today 09:20, screen session refused by your " +
+                        "word, nothing ran, sample",
+                    "refused"
+                )
+            ),
+            chainSound = true,
+            chainWords = "The chain is sound. Every record links " +
+                "to the one before it and matches its hash.",
+            revokeName = "Borrowed laptop"
+        )
+
+    @Test
+    fun computersScreenMatchesApprovedShape() {
+        val page = DashboardPcPages.page(ring("computers"), "dark", csrf = "t")
+        assertTrue(page.contains("Computers"))
+        assertTrue(page.contains("3 paired"))
+        assertTrue(page.contains("Study PC"))
+        assertTrue(page.contains("DRIVING NOW"))
+        assertTrue(page.contains("Borrowed laptop"))
+        assertTrue(page.contains("HOLDING"))
+        assertTrue(page.contains("Office desktop"))
+        assertTrue(page.contains("ASLEEP"))
+        assertTrue(page.contains("Add a computer"))
+        assertTrue(page.contains("Pair a new computer"))
+        assertTrue(page.contains("How install works"))
+        assertTrue(page.contains("Drive this one"))
+        assertTrue(page.contains("Rename"))
+    }
+
+    @Test
+    fun powerScreenMatchesApprovedShape() {
+        val page = DashboardPcPages.page(ring("power"), "dark", csrf = "t")
+        assertTrue(page.contains("Power, Study PC"))
+        assertTrue(page.contains("Awake, cord road"))
+        assertTrue(page.contains("This computer"))
+        assertTrue(page.contains("Sleep"))
+        assertTrue(page.contains("Restart"))
+        assertTrue(page.contains("Shut down"))
+        assertTrue(page.contains("Wake another computer"))
+        assertTrue(page.contains("Send wake packet"))
+        assertTrue(page.contains("Start and updates"))
+        assertTrue(page.contains("one approval one action"))
+    }
+
+    @Test
+    fun auditScreenMatchesApprovedShape() {
+        val page = DashboardPcPages.page(ring("audit"), "dark", csrf = "t")
+        assertTrue(page.contains("Audit log, Study PC"))
+        assertTrue(page.contains("Chain sound"))
+        assertTrue(page.contains("The chain is sound"))
+        assertTrue(page.contains("Recent actions"))
+        assertTrue(page.contains("power.sleep"))
+        assertTrue(page.contains("DONE"))
+        assertTrue(page.contains("REFUSED"))
+        assertTrue(
+            page.contains("No secrets, no file contents, no passwords")
+        )
+    }
+
+    @Test
+    fun revokeScreenMatchesApprovedShape() {
+        val page = DashboardPcPages.page(ring("revoke"), "dark", csrf = "t")
+        assertTrue(page.contains("Emergency revoke"))
+        assertTrue(page.contains("Revoke Borrowed laptop now?"))
+        assertTrue(page.contains("REVOKE ASKED"))
+        assertTrue(page.contains("Phone keys"))
+        assertTrue(page.contains("Wiped at once"))
+        assertTrue(
+            page.contains("Wiped on contact, lease bound meanwhile")
+        )
+        assertTrue(page.contains("within seven days"))
+        assertTrue(page.contains("Revoke now, wipe keys"))
+        assertTrue(page.contains("Keep the pair"))
+    }
+
+    @Test
+    fun emptyRingScreensAreHonest() {
+        for (section in listOf("computers", "power", "audit")) {
+            val page = DashboardPcPages.page(
+                PcPageView.unpaired(section), "dark", csrf = "t"
+            )
+            assertTrue(section, page.contains("No computer paired"))
+            assertFalse(section, page.contains("Study PC"))
+        }
+    }
 }

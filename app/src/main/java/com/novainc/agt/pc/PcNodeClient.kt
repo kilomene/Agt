@@ -1,5 +1,6 @@
 package com.novainc.agt.pc
 
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.io.BufferedInputStream
@@ -53,6 +54,100 @@ data class PcPairInfo(
     val pendingNodeName: String
 )
 
+/** One paired computer as lists may know it. No key
+ * material lives in this record. The state word is judged
+ * from the last successful word and whether this computer
+ * is the one work goes to. */
+data class PcComputerInfo(
+    val id: String,
+    val name: String,
+    val address: String,
+    val linkRoad: String,
+    val version: String,
+    val os: String,
+    val lastWordMs: Long,
+    val selected: Boolean,
+    val macAddresses: List<String>,
+    val state: String
+)
+
+/** Audit chain checking on the phone side, using exactly
+ * the record shape and hash words the node writes, so a
+ * tampered log is caught here even before its own verdict
+ * is trusted. Secrets are scrubbed before anything renders. */
+object PcAudit {
+    const val GENESIS = "agt pc audit genesis"
+
+    data class Verdict(val sound: Boolean, val words: String)
+
+    fun verify(records: JsonArray): Verdict {
+        var prev = GENESIS
+        for (item in records) {
+            if (!item.isJsonObject) {
+                return Verdict(
+                    false,
+                    "The chain is broken. One record could not be read. " +
+                        "Trust nothing after the break until you look."
+                )
+            }
+            val rec = item.asJsonObject
+            val seq = try {
+                rec.get("seq")?.asLong ?: 0L
+            } catch (e: Exception) {
+                0L
+            }
+            if (rec.text("prevHash") != prev) {
+                return Verdict(
+                    false,
+                    "The chain is broken. Record " + seq +
+                        " does not link to the record before it. " +
+                        "A record was removed or changed outside AGT. " +
+                        "Trust nothing after the break until you look."
+                )
+            }
+            val joined = listOf(
+                seq.toString(), rec.text("at"), rec.text("action"),
+                rec.text("target"), rec.text("outcome"),
+                rec.text("approvalId"), rec.text("prevHash")
+            ).joinToString("\n")
+            val sum = MessageDigest.getInstance("SHA-256")
+                .digest(joined.toByteArray(Charsets.UTF_8))
+            val hash = sum.joinToString("") { "%02x".format(it) }
+            if (hash != rec.text("hash")) {
+                return Verdict(
+                    false,
+                    "The chain is broken. Record " + seq +
+                        " does not match its own hash. " +
+                        "It was changed outside AGT. " +
+                        "Trust nothing after the break until you look."
+                )
+            }
+            prev = rec.text("hash")
+        }
+        return Verdict(
+            true,
+            "The chain is sound. Every record links to the one " +
+                "before it and matches its hash."
+        )
+    }
+
+    /** Cut anything that looks like a secret out of one
+     * audit field before it renders. The node never writes
+     * secrets, and this stands guard anyway. */
+    fun scrub(text: String): String {
+        var out = text
+        val patterns = listOf(
+            Regex("(?i)(password|passwd|token|secret|api key|private key|authorization)\\s*[:=]\\s*\\S+"),
+            Regex("(?i)\\bbearer\\s+\\S+"),
+            Regex("\\b[A-Za-z0-9+/]{40,}={0,2}\\b")
+        )
+        for (pattern in patterns) {
+            out = pattern.replace(out, "cut for safety")
+        }
+        return out.take(240)
+    }
+}
+
 /**
  * The phone side of AGT on PC.
  *
@@ -100,22 +195,24 @@ class PcNodeClient(
         val phonePublicKey: ByteArray,
         val phonePrivateKey: ByteArray,
         val linkRoad: String,
-        val claimId: String
-    )
+        val claimId: String,
+        val nodeId: String = "",
+        val version: String = "",
+        val os: String = "",
+        val macAddresses: List<String> = emptyList(),
+        val lastWordMs: Long = 0L
+    ) {
+        val id: String
+            get() = nodeId.ifEmpty { nodeName.lowercase() + "@" + address }
+    }
+
+    private val registryFile = File(dir, "computers.json")
 
     private fun readStored(file: File): Stored? {
         if (!file.isFile) return null
         return try {
             val obj = JsonParser.parseString(file.readText()).asJsonObject
-            Stored(
-                address = obj.text("address"),
-                nodeName = obj.text("nodeName"),
-                nodePublicKey = decode64(obj.text("nodePublicKey")),
-                phonePublicKey = decode64(obj.text("phonePublicKey")),
-                phonePrivateKey = decode64(obj.text("phonePrivateKey")),
-                linkRoad = obj.text("linkRoad").ifEmpty { "wifi" },
-                claimId = obj.text("claimId")
-            ).takeIf {
+            storedFrom(obj).takeIf {
                 it.address.isNotEmpty() && it.nodePublicKey.size == 65 &&
                     it.phonePublicKey.size == 65 &&
                     it.phonePrivateKey.isNotEmpty()
@@ -125,9 +222,36 @@ class PcNodeClient(
         }
     }
 
-    private fun writeStored(file: File, stored: Stored) {
-        dir.mkdirs()
-        val obj = JsonObject().apply {
+    private fun storedFrom(obj: JsonObject): Stored {
+        val macs = mutableListOf<String>()
+        val macArray = obj.get("macAddresses")
+        if (macArray != null && macArray.isJsonArray) {
+            for (item in macArray.asJsonArray) {
+                if (item.isJsonPrimitive) macs += item.asString
+            }
+        }
+        return Stored(
+            address = obj.text("address"),
+            nodeName = obj.text("nodeName"),
+            nodePublicKey = decode64(obj.text("nodePublicKey")),
+            phonePublicKey = decode64(obj.text("phonePublicKey")),
+            phonePrivateKey = decode64(obj.text("phonePrivateKey")),
+            linkRoad = obj.text("linkRoad").ifEmpty { "wifi" },
+            claimId = obj.text("claimId"),
+            nodeId = obj.text("nodeId"),
+            version = obj.text("version"),
+            os = obj.text("os"),
+            macAddresses = macs,
+            lastWordMs = try {
+                obj.get("lastWordMs")?.asLong ?: 0L
+            } catch (e: Exception) {
+                0L
+            }
+        )
+    }
+
+    private fun storedJson(stored: Stored): JsonObject =
+        JsonObject().apply {
             addProperty("address", stored.address)
             addProperty("nodeName", stored.nodeName)
             addProperty("nodePublicKey", encode64(stored.nodePublicKey))
@@ -135,7 +259,18 @@ class PcNodeClient(
             addProperty("phonePrivateKey", encode64(stored.phonePrivateKey))
             addProperty("linkRoad", stored.linkRoad)
             addProperty("claimId", stored.claimId)
+            addProperty("nodeId", stored.nodeId)
+            addProperty("version", stored.version)
+            addProperty("os", stored.os)
+            val macs = JsonArray()
+            for (mac in stored.macAddresses) macs.add(mac)
+            add("macAddresses", macs)
+            addProperty("lastWordMs", stored.lastWordMs)
         }
+
+    private fun writeStored(file: File, stored: Stored) {
+        dir.mkdirs()
+        val obj = storedJson(stored)
         val tmp = File(dir, file.name + ".tmp")
         tmp.writeText(obj.toString())
         try {
@@ -158,8 +293,151 @@ class PcNodeClient(
         }
     }
 
+    // ---- many computers registry ----
+
+    /** Every paired computer, oldest pair first. The
+     * registry file holds them all. A lone pair file from
+     * an older build reads as the one computer it always
+     * was, so upgrading never loses a pair. */
+    private fun readRegistry(): Pair<List<Stored>, String> {
+        if (registryFile.isFile) {
+            try {
+                val obj = JsonParser.parseString(
+                    registryFile.readText()
+                ).asJsonObject
+                val list = mutableListOf<Stored>()
+                val array = obj.get("computers")
+                if (array != null && array.isJsonArray) {
+                    for (item in array.asJsonArray) {
+                        if (!item.isJsonObject) continue
+                        val stored = try {
+                            storedFrom(item.asJsonObject)
+                        } catch (e: Exception) {
+                            null
+                        }
+                        if (stored != null &&
+                            stored.address.isNotEmpty() &&
+                            stored.nodePublicKey.size == 65 &&
+                            stored.phonePublicKey.size == 65 &&
+                            stored.phonePrivateKey.isNotEmpty()
+                        ) {
+                            list += stored
+                        }
+                    }
+                }
+                val selected = obj.text("selected")
+                return list to selected.ifEmpty {
+                    list.firstOrNull()?.id ?: ""
+                }
+            } catch (e: Exception) {
+                // A broken registry falls back to the pair
+                // mirror below rather than claiming no pair.
+            }
+        }
+        val legacy = readStored(pairFile)
+        return if (legacy != null) {
+            listOf(legacy) to legacy.id
+        } else {
+            emptyList<Stored>() to ""
+        }
+    }
+
+    /** Write the registry and mirror the chosen computer
+     * into the old pair file, so an older build still
+     * finds the pair it expects. Owner only, like keys. */
+    @Synchronized
+    private fun writeRegistry(list: List<Stored>, selectedId: String) {
+        dir.mkdirs()
+        val selected = list.firstOrNull { it.id == selectedId }
+            ?: list.firstOrNull()
+        val obj = JsonObject().apply {
+            addProperty("selected", selected?.id ?: "")
+            val array = JsonArray()
+            for (stored in list) array.add(storedJson(stored))
+            add("computers", array)
+        }
+        val tmp = File(dir, registryFile.name + ".tmp")
+        tmp.writeText(obj.toString())
+        ownerOnly(tmp)
+        if (!tmp.renameTo(registryFile)) {
+            registryFile.writeText(obj.toString())
+            tmp.delete()
+        }
+        ownerOnly(registryFile)
+        if (selected != null) {
+            writeStored(pairFile, selected)
+        } else {
+            pairFile.delete()
+            registryFile.delete()
+        }
+    }
+
+    private fun ownerOnly(file: File) {
+        try {
+            file.setReadable(false, false)
+            file.setReadable(true, true)
+            file.setWritable(false, false)
+            file.setWritable(true, true)
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun selectedStored(): Stored? {
+        val (list, selectedId) = readRegistry()
+        return list.firstOrNull { it.id == selectedId }
+            ?: list.firstOrNull()
+    }
+
+    /** Resolve one computer by exact name or id. An
+     * unknown name sends nothing, ever. */
+    private fun resolve(computer: String): Stored {
+        val (list, _) = readRegistry()
+        val wanted = computer.trim()
+        return list.firstOrNull { it.id == wanted }
+            ?: list.firstOrNull {
+                it.nodeName.equals(wanted, ignoreCase = true)
+            }
+            ?: throw PcNodeException(
+                "unknown_computer",
+                "No paired computer is named " + wanted +
+                    ". Nothing was sent. Pick a computer from the list."
+            )
+    }
+
+    private fun stateWord(stored: Stored, selected: Boolean): String {
+        val age = System.currentTimeMillis() - stored.lastWordMs
+        return when {
+            selected && stored.lastWordMs > 0 && age < 10 * 60_000L ->
+                "driving now"
+            stored.lastWordMs > 0 && age < 6 * 60 * 60_000L -> "holding"
+            stored.lastWordMs > 0 -> "asleep"
+            selected -> "driving now"
+            else -> "holding"
+        }
+    }
+
+    fun computers(): List<PcComputerInfo> {
+        val (list, selectedId) = readRegistry()
+        return list.map { stored ->
+            val selected = stored.id == selectedId ||
+                (selectedId.isEmpty() && stored === list.firstOrNull())
+            PcComputerInfo(
+                id = stored.id,
+                name = stored.nodeName,
+                address = stored.address,
+                linkRoad = stored.linkRoad,
+                version = stored.version,
+                os = stored.os,
+                lastWordMs = stored.lastWordMs,
+                selected = selected,
+                macAddresses = stored.macAddresses,
+                state = stateWord(stored, selected)
+            )
+        }
+    }
+
     fun info(): PcPairInfo {
-        val pair = readStored(pairFile)
+        val pair = selectedStored()
         val pending = readStored(pendingFile)
         return PcPairInfo(
             paired = pair != null,
@@ -169,6 +447,129 @@ class PcNodeClient(
             pendingState = if (pending != null) "pending" else "",
             pendingNodeName = pending?.nodeName ?: ""
         )
+    }
+
+    /** Pick which computer work goes to. The pick is
+     * stored, and every later call without a name routes
+     * to this computer and nowhere else. */
+    @Synchronized
+    fun selectComputer(computer: String): PcComputerInfo {
+        val target = resolve(computer)
+        val (list, _) = readRegistry()
+        writeRegistry(list, target.id)
+        return computers().first { it.id == target.id }
+    }
+
+    /** Rename one computer on the computer itself, then
+     * here. A name another paired computer already holds
+     * is refused before anything is sent. */
+    @Synchronized
+    fun renameComputer(computer: String, newName: String): JsonObject {
+        val clean = newName.trim()
+        if (clean.isEmpty() || clean.length > 48) {
+            throw PcNodeException(
+                "bad_name",
+                "Give the computer a short name, up to 48 characters."
+            )
+        }
+        val target = resolve(computer)
+        val (list, selectedId) = readRegistry()
+        if (list.any {
+                it.id != target.id &&
+                    it.nodeName.equals(clean, ignoreCase = true)
+            }
+        ) {
+            throw PcNodeException(
+                "name_taken",
+                "Another paired computer already stands as " + clean +
+                    ". Nothing was sent. Pick a different name."
+            )
+        }
+        val answer = rpcOn(
+            target, "computer.rename",
+            JsonObject().apply { addProperty("name", clean) }
+        )
+        val landed = answer.text("computerName").ifEmpty { clean }
+        val updated = list.map {
+            if (it.id == target.id) {
+                it.copy(
+                    nodeName = landed,
+                    nodeId = answer.text("nodeId").ifEmpty { it.nodeId },
+                    lastWordMs = System.currentTimeMillis()
+                )
+            } else {
+                it
+            }
+        }
+        writeRegistry(updated, selectedId)
+        return JsonObject().apply {
+            addProperty("done", true)
+            addProperty("computerName", landed)
+            addProperty(
+                "words",
+                answer.text("words").ifEmpty {
+                    "This computer now stands in the list as " + landed + "."
+                }
+            )
+        }
+    }
+
+    /** Emergency revoke for one named computer. The word
+     * goes to the computer when it can be reached, and
+     * the phone keys wipe at once either way. When the
+     * computer is unreachable the seven day pair lease is
+     * the honest bound, and the words say so. */
+    @Synchronized
+    fun revokeComputer(computer: String): JsonObject {
+        val target = resolve(computer)
+        var reached = false
+        var nodeWords = ""
+        try {
+            val answer = rpcOn(target, "pair.revoke", JsonObject())
+            reached = true
+            nodeWords = answer.text("words")
+        } catch (e: Exception) {
+            reached = false
+        }
+        val (list, selectedId) = readRegistry()
+        val remaining = list.filter { it.id != target.id }
+        val nextSelected = if (selectedId == target.id) {
+            remaining.firstOrNull()?.id ?: ""
+        } else {
+            selectedId
+        }
+        writeRegistry(remaining, nextSelected)
+        if (readStored(pendingFile)?.nodeId == target.nodeId &&
+            target.nodeId.isNotEmpty()
+        ) {
+            pendingFile.delete()
+        }
+        return JsonObject().apply {
+            addProperty("revoked", true)
+            addProperty("computer", target.nodeName)
+            addProperty("nodeReached", reached)
+            addProperty("phoneKeysWiped", true)
+            addProperty(
+                "words",
+                if (reached) {
+                    nodeWords.ifEmpty {
+                        "Revoked. Keys are wiped on this phone and on " +
+                            target.nodeName +
+                            ", and the old pair is refused from now on."
+                    }
+                } else {
+                    "Revoked on this phone. Keys here are wiped at once, " +
+                        "so this phone can no longer drive " +
+                        target.nodeName +
+                        ". That computer could not be reached, so its " +
+                        "pair lease is the bound: renewals have stopped " +
+                        "and within seven days it refuses and wipes the " +
+                        "old pair on its own. Pairing again needs a " +
+                        "fresh code on that computer screen, confirmed " +
+                        "by you."
+                }
+            )
+        }
     }
 
     // ---- pairing ----
@@ -189,6 +590,16 @@ class PcNodeClient(
         val target = parseAddress(address)
         val offer = httpJson(target, "GET", "/pair/offer", null)
         val nodeName = offer.text("nodeName").ifEmpty { "Paired computer" }
+        val offerNodeId = offer.text("nodeId")
+        if (offerNodeId.isNotEmpty() &&
+            readRegistry().first.any { it.nodeId == offerNodeId }
+        ) {
+            throw PcNodeException(
+                "already_paired",
+                nodeName + " is already paired to this phone. " +
+                    "It stands in the computers list. Nothing was sent."
+            )
+        }
         val nodePublicKey = try {
             decode64(offer.text("nodePublicKey"))
         } catch (e: Exception) {
@@ -226,11 +637,12 @@ class PcNodeClient(
             phonePublicKey = keys.second,
             phonePrivateKey = keys.first,
             linkRoad = target.road,
-            claimId = claimId
+            claimId = claimId,
+            nodeId = offerNodeId,
+            version = offer.text("version")
         )
         if (state == "confirmed") {
-            writeStored(pairFile, stored)
-            pendingFile.delete()
+            promotePair(stored)
         } else {
             writeStored(pendingFile, stored)
         }
@@ -251,7 +663,7 @@ class PcNodeClient(
     fun pairStatus(): JsonObject {
         val pending = readStored(pendingFile)
         if (pending == null) {
-            val pair = readStored(pairFile)
+            val pair = selectedStored()
             return JsonObject().apply {
                 addProperty("state", if (pair != null) "confirmed" else "unpaired")
                 addProperty("paired", pair != null)
@@ -266,10 +678,7 @@ class PcNodeClient(
         val state = answer.text("state").ifEmpty { answer.text("status") }
             .ifEmpty { "pending" }
         when (state) {
-            "confirmed" -> {
-                writeStored(pairFile, pending)
-                pendingFile.delete()
-            }
+            "confirmed" -> promotePair(pending)
             "refused", "expired" -> pendingFile.delete()
         }
         return JsonObject().apply {
@@ -281,20 +690,141 @@ class PcNodeClient(
         }
     }
 
+    /** A confirmed pair joins the registry beside the
+     * others, never replacing them, and becomes the
+     * computer work goes to. A display name another
+     * computer already holds gains a number here, and
+     * renaming settles it properly. */
+    @Synchronized
+    private fun promotePair(stored: Stored) {
+        val (list, _) = readRegistry()
+        val others = list.filter {
+            stored.nodeId.isEmpty() || it.nodeId != stored.nodeId
+        }
+        var display = stored.nodeName
+        if (others.any {
+                it.nodeName.equals(display, ignoreCase = true)
+            }
+        ) {
+            var count = 2
+            while (others.any {
+                    it.nodeName.equals(
+                        display + " " + count, ignoreCase = true
+                    )
+                }
+            ) {
+                count += 1
+            }
+            display = display + " " + count
+        }
+        val landed = stored.copy(
+            nodeName = display,
+            lastWordMs = System.currentTimeMillis()
+        )
+        writeRegistry(others + landed, landed.id)
+        pendingFile.delete()
+        try {
+            syncStatus(landed.nodeName)
+        } catch (e: Exception) {
+            // The pair stands. Readings fill in on the
+            // next successful word.
+        }
+    }
+
+    /** Read status from one named computer and store
+     * what the list shows: version, system, wake
+     * addresses, road and the time of this word. */
+    fun syncStatus(computer: String): JsonObject {
+        val target = resolve(computer)
+        val status = rpcOn(target, "status", JsonObject())
+        storeStatus(target.id, status)
+        return status
+    }
+
+    @Synchronized
+    private fun storeStatus(id: String, status: JsonObject) {
+        val macs = mutableListOf<String>()
+        val macArray = status.get("macAddresses")
+        if (macArray != null && macArray.isJsonArray) {
+            for (item in macArray.asJsonArray) {
+                if (item.isJsonObject) {
+                    val mac = item.asJsonObject.text("mac")
+                    if (mac.isNotEmpty()) macs += mac
+                } else if (item.isJsonPrimitive) {
+                    macs += item.asString
+                }
+            }
+        }
+        val linkNode = status.get("link")
+        val link = if (linkNode != null && linkNode.isJsonObject) {
+            linkNode.asJsonObject.text("road").lowercase()
+        } else {
+            status.text("link").lowercase()
+        }
+        val (list, selectedId) = readRegistry()
+        val updated = list.map { stored ->
+            if (stored.id != id) {
+                stored
+            } else {
+                stored.copy(
+                    nodeId = status.text("nodeId")
+                        .ifEmpty { stored.nodeId },
+                    version = status.text("version")
+                        .ifEmpty { stored.version },
+                    os = status.text("os").ifEmpty { stored.os },
+                    macAddresses = macs.ifEmpty { stored.macAddresses },
+                    linkRoad = when {
+                        link.contains("cord") -> "cord"
+                        link.contains("wifi") -> "wifi"
+                        link.contains("loopback") -> "loopback"
+                        else -> stored.linkRoad
+                    },
+                    lastWordMs = System.currentTimeMillis()
+                )
+            }
+        }
+        writeRegistry(updated, selectedId)
+    }
+
+    @Synchronized
+    private fun touchLastWord(id: String) {
+        val (list, selectedId) = readRegistry()
+        if (list.none { it.id == id }) return
+        writeRegistry(
+            list.map {
+                if (it.id == id) {
+                    it.copy(lastWordMs = System.currentTimeMillis())
+                } else {
+                    it
+                }
+            },
+            selectedId
+        )
+    }
+
     /** Point the standing pair at a new address, the cord
      * out road: same keys, same pair, new road word. The
      * node is asked for status first so a wrong address is
      * named before anything is stored. */
     @Synchronized
-    fun updateAddress(address: String): JsonObject {
-        val pair = readStored(pairFile) ?: throw PcNodeException(
-            "not_paired",
-            "No computer is paired yet. Pair first, then the address can move."
-        )
+    fun updateAddress(address: String, computer: String = ""): JsonObject {
+        val pair = if (computer.isBlank()) {
+            selectedStored() ?: throw PcNodeException(
+                "not_paired",
+                "No computer is paired yet. Pair first, then the address can move."
+            )
+        } else {
+            resolve(computer)
+        }
         val target = parseAddress(address)
         val moved = pair.copy(address = target.display, linkRoad = target.road)
         val status = rpcOn(moved, "status", JsonObject())
-        writeStored(pairFile, moved)
+        val (list, selectedId) = readRegistry()
+        writeRegistry(
+            list.map { if (it.id == pair.id) moved else it },
+            selectedId
+        )
+        storeStatus(pair.id, status)
         return JsonObject().apply {
             addProperty("address", target.display)
             addProperty("linkRoad", target.road)
@@ -306,7 +836,7 @@ class PcNodeClient(
      * reached, and the local keys are wiped either way. */
     @Synchronized
     fun unpair(): JsonObject {
-        val pair = readStored(pairFile)
+        val pair = selectedStored()
         var nodeReached = false
         var nodeNote = ""
         if (pair != null) {
@@ -321,7 +851,18 @@ class PcNodeClient(
                     "The phone keys are wiped, so this phone can no longer drive it."
             }
         }
-        pairFile.delete()
+        if (pair != null) {
+            val (list, selectedId) = readRegistry()
+            val remaining = list.filter { it.id != pair.id }
+            writeRegistry(
+                remaining,
+                if (selectedId == pair.id) {
+                    remaining.firstOrNull()?.id ?: ""
+                } else {
+                    selectedId
+                }
+            )
+        }
         pendingFile.delete()
         return JsonObject().apply {
             addProperty("unpaired", true)
@@ -337,11 +878,33 @@ class PcNodeClient(
      * the owner throws [PcApprovalRequired] with the whole
      * approval record. */
     fun rpc(method: String, params: JsonObject): JsonObject {
-        val pair = readStored(pairFile) ?: throw PcNodeException(
+        val pair = selectedStored() ?: throw PcNodeException(
             "not_paired",
             "No computer is paired yet. Open the PC section and pair first."
         )
-        return rpcOn(pair, method, params)
+        val answer = rpcOn(pair, method, params)
+        if (method == "status") {
+            storeStatus(pair.id, answer)
+        } else {
+            touchLastWord(pair.id)
+        }
+        return answer
+    }
+
+    /** One encrypted call to a named computer. An unknown
+     * name is refused before any socket opens, so work
+     * can never land on the wrong computer. */
+    fun rpcTo(
+        computer: String, method: String, params: JsonObject
+    ): JsonObject {
+        val pair = resolve(computer)
+        val answer = rpcOn(pair, method, params)
+        if (method == "status") {
+            storeStatus(pair.id, answer)
+        } else {
+            touchLastWord(pair.id)
+        }
+        return answer
     }
 
     private fun rpcOn(

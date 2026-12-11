@@ -40,4 +40,26 @@ class ProcessIdentityTest {
         assertTrue(ProcessSupervisor.identityVerified(record(0, 1_000L), 4242))
         assertTrue(ProcessSupervisor.identityVerified(record(4242, 1_000L), 0))
     }
+
+    @org.junit.Test
+    fun backoffResetsOnlyAfterStableRun() {
+        org.junit.Assert.assertEquals(
+            2_000L, ProcessSupervisor.nextBackoffMs(1_000L)
+        )
+        org.junit.Assert.assertEquals(
+            ProcessSupervisor.RESTART_CAP_MS,
+            ProcessSupervisor.nextBackoffMs(ProcessSupervisor.RESTART_CAP_MS)
+        )
+        assertFalse(ProcessSupervisor.shouldResetBackoff(1_000L))
+        assertFalse(
+            ProcessSupervisor.shouldResetBackoff(
+                ProcessSupervisor.STABLE_RUN_MS - 1L
+            )
+        )
+        assertTrue(
+            ProcessSupervisor.shouldResetBackoff(
+                ProcessSupervisor.STABLE_RUN_MS
+            )
+        )
+    }
 }

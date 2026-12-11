@@ -252,4 +252,54 @@ class DeskSupervisorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun wedgedDeskIsRestartedByPeriodicHealth() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val starter = FakeStarter()
+        val healthy = java.util.concurrent.atomic.AtomicBoolean(true)
+        val root = File(tmp.root, "desk-wedged-" + System.nanoTime())
+        val supervisor = DeskSupervisor(
+            deskRoot = root,
+            installer = okInstaller(root),
+            firstStartSetup = DeskSupervisor.FirstStartSetup { _, _ -> true },
+            processStarter = starter,
+            healthProbe = { healthy.get() },
+            setupVerifier = { true },
+            dataLinker = { _, _ -> },
+            supervisorScope = scope,
+            monitorDelayMs = 20,
+            initialBackoffMs = 10,
+            maxBackoffMs = 20,
+            healthTimeoutMs = 1_000,
+            healthPollMs = 5,
+            healthEveryCycles = 1,
+            healthFailureLimit = 3,
+            stableRunMs = 60_000
+        )
+        try {
+            supervisor.start()
+            waitUntil("desk running") {
+                starter.count() >= 1 &&
+                    supervisor.state.value == DeskSupervisor.State.RUNNING
+            }
+            // Alive but wedged: health turns false while
+            // the process stays alive. The periodic probe
+            // must notice, move state truthfully and
+            // restart the desk. The replacement starts
+            // healthy again so the restart can land.
+            healthy.set(false)
+            waitUntil("wedged desk destroyed") {
+                starter.last().destroys.get() >= 1
+            }
+            healthy.set(true)
+            waitUntil("desk restarted after wedge") {
+                starter.count() >= 2 &&
+                    supervisor.state.value == DeskSupervisor.State.RUNNING
+            }
+        } finally {
+            supervisor.stop()
+            scope.cancel()
+        }
+    }
 }

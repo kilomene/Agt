@@ -66,6 +66,20 @@ class ProcessSupervisor(
      */
     var admittedAgentIds: (() -> Set<String>)? = null
 
+    /** Screen and charging truth for the restore budget,
+     * wired by the runtime. Defaults preserve the old
+     * restore everything behaviour until wired. */
+    var screenOnProvider: () -> Boolean = { true }
+    var chargingProvider: () -> Boolean = { false }
+
+    /** Heavy deployments whose restore waits for screen
+     * light or charging. Held by id, restored by
+     * restoreDeferred when the budget allows. */
+    private val deferredRestoreIds =
+        java.util.Collections.synchronizedSet(HashSet<String>())
+
+    fun deferredRestoreCount(): Int = deferredRestoreIds.size
+
     /** What one deployment's process actually did, kept by the
      * supervisor (in memory; an app restart starts the account fresh
      * and every status is re-earned). countedStart is the startedAt of
@@ -77,6 +91,11 @@ class ProcessSupervisor(
         var countedStart: Long = 0L
         var promotedStart: Long = 0L
         var awaitingRecovery: Boolean = false
+        // Restart backoff lives here, across watcher
+        // recreations. It used to live in the watcher
+        // coroutine and reset at every spawn, so a crash
+        // loop restarted at full pace forever.
+        var backoffMs: Long = RESTART_FIRST_MS
     }
 
     private val health = ConcurrentHashMap<String, DepHealth>()
@@ -90,6 +109,43 @@ class ProcessSupervisor(
 
         /** Consecutive fast exits that make a deployment crash-looping. */
         const val CRASH_LOOP_FAST_EXITS = 3
+
+        const val RESTART_FIRST_MS = 1_000L
+        const val RESTART_CAP_MS = 30_000L
+
+        /** A run this long earns a backoff reset. Spawn
+         * alone earns nothing. */
+        const val STABLE_RUN_MS = 60_000L
+
+        fun nextBackoffMs(currentMs: Long): Long =
+            (currentMs * 2).coerceIn(RESTART_FIRST_MS, RESTART_CAP_MS)
+
+        fun shouldResetBackoff(livedMs: Long): Boolean =
+            livedMs >= STABLE_RUN_MS
+
+        /** Heavy means a browser or desktop class load:
+         * the deployments whose resurrection in the dark
+         * can eat the whole screen off CPU budget alone.
+         * Read from name, kind and command, the same words
+         * the RAM reliever classifies browsers by. */
+        fun isHeavy(deployment: Deployment): Boolean {
+            val text = (deployment.name + " " + deployment.kind + " " +
+                deployment.command).lowercase()
+            return text.contains("chrom") || text.contains("browser") ||
+                text.contains("playwright") || text.contains("puppeteer") ||
+                text.contains("selenium") || text.contains("xfce") ||
+                text.contains("electron")
+        }
+
+        /** The restore budget decision. Light deployments
+         * restore always. Heavy deployments restore with
+         * the screen lit or the phone charging, and wait
+         * in the dark on battery. */
+        fun shouldDeferRestore(
+            deployment: Deployment,
+            screenOn: Boolean,
+            charging: Boolean
+        ): Boolean = isHeavy(deployment) && !screenOn && !charging
 
         /**
          * The process identity check run before any signal
@@ -398,7 +454,6 @@ class ProcessSupervisor(
     private fun watch(deployment: Deployment) {
         watchers[deployment.id]?.cancel()
         watchers[deployment.id] = scope.launch {
-            var backoffMs = 1000L
             while (isActive) {
                 delay(5000)
                 val proc = running[deployment.id] ?: break
@@ -429,6 +484,11 @@ class ProcessSupervisor(
                                 "${deployment.name} restarted and is running again."
                             )
                         }
+                    }
+                    if (startedAt != 0L &&
+                        shouldResetBackoff(System.currentTimeMillis() - startedAt)
+                    ) {
+                        h.backoffMs = RESTART_FIRST_MS
                     }
                     continue
                 }
@@ -463,13 +523,15 @@ class ProcessSupervisor(
                         "Deployment down: ${deployment.name}",
                         "${deployment.name} exited with code $exit. Restarting it now."
                     )
-                    appendLog(deployment.id, "[agt] restarting in ${backoffMs / 1000}s\n")
-                    delay(backoffMs)
-                    backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
+                    appendLog(deployment.id, "[agt] restarting in ${h.backoffMs / 1000}s\n")
+                    delay(h.backoffMs)
+                    h.backoffMs = nextBackoffMs(h.backoffMs)
                     val old = store.loadProcesses().firstOrNull { it.deploymentId == deployment.id }
                     val record = start(deployment)
                     upsertProcess(record.copy(restarts = (old?.restarts ?: 0) + 1))
-                    backoffMs = 1000L
+                    // No reset at spawn. The new watcher
+                    // resets only after the stable run
+                    // window in the alive branch above.
                 } else {
                     onEvent?.invoke(
                         "Deployment stopped: ${deployment.name}",
@@ -521,8 +583,67 @@ class ProcessSupervisor(
         return out
     }
 
-    fun restoreAll() {
+    /** Split the eligible set by the restore budget.
+     * Deferred heavy deployments are remembered and
+     * logged in plain words; nothing is dropped. */
+    private fun restoreNowSet(): List<Deployment> {
+        val lit = try { screenOnProvider() } catch (e: Exception) { true }
+        val charging = try { chargingProvider() } catch (e: Exception) { false }
+        val now = mutableListOf<Deployment>()
         for (d in restoreEligible()) {
+            if (shouldDeferRestore(d, lit, charging)) {
+                if (deferredRestoreIds.add(d.id)) {
+                    appendLog(
+                        d.id,
+                        "[agt] restore waiting: heavy deployment held " +
+                            "while the screen is off and the phone is " +
+                            "not charging. It starts when the screen " +
+                            "lights or charging begins.\n"
+                    )
+                }
+            } else {
+                deferredRestoreIds.remove(d.id)
+                now.add(d)
+            }
+        }
+        return now
+    }
+
+    /** Restore whatever the budget deferred, when the
+     * screen is lit or charging has begun. Called on the
+     * screen and power events and on the sync cadence, so
+     * a missed event still heals. Returns how many
+     * started. */
+    fun restoreDeferred(): Int {
+        if (deferredRestoreIds.isEmpty()) return 0
+        val lit = try { screenOnProvider() } catch (e: Exception) { true }
+        val charging = try { chargingProvider() } catch (e: Exception) { false }
+        if (!lit && !charging) return 0
+        var started = 0
+        for (d in restoreEligible()) {
+            if (d.id !in deferredRestoreIds) continue
+            if (isRunning(d.id)) {
+                deferredRestoreIds.remove(d.id)
+                continue
+            }
+            try {
+                appendLog(
+                    d.id,
+                    "[agt] restore waiting over: starting now that " +
+                        "the screen is lit or charging has begun.\n"
+                )
+                start(d)
+                deferredRestoreIds.remove(d.id)
+                started++
+            } catch (e: Exception) {
+                appendLog(d.id, "[agt] restore failed: ${e.message}\n")
+            }
+        }
+        return started
+    }
+
+    fun restoreAll() {
+        for (d in restoreNowSet()) {
             try {
                 start(d)
             } catch (e: Exception) {
@@ -539,7 +660,7 @@ class ProcessSupervisor(
      * No deployment is dropped; each start is attempted
      * and failures log exactly as restoreAll logs them. */
     fun restoreAllStaggered(staggerMs: Long = 2_000L) {
-        val eligible = restoreEligible()
+        val eligible = restoreNowSet()
         if (eligible.isEmpty()) return
         scope.launch {
             for ((index, d) in eligible.withIndex()) {

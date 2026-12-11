@@ -82,6 +82,15 @@ interface DashboardTerminal {
     fun transcriptSince(sessionKey: String, offset: Int): TerminalChunk =
         TerminalChunk("", 0, running = false, resync = offset != 0)
 
+    /** The transcript past [offset], waiting properly for
+     * fresh output up to [waitMs] when none is waiting yet.
+     * The production seam waits on the shell transcript
+     * change signal, so the long poll wakes the moment
+     * output lands instead of checking on a timer. */
+    fun awaitTranscript(
+        sessionKey: String, offset: Int, waitMs: Long
+    ): TerminalChunk = transcriptSince(sessionKey, offset)
+
     /** Whether a shell is live for the session right now,
      * without starting one. */
     fun isRunning(sessionKey: String): Boolean = false
@@ -212,16 +221,18 @@ class SessionTerminals(
             val deadline = System.currentTimeMillis() + commandWaitMs
             var exitCode: Int? = null
             while (System.currentTimeMillis() < deadline) {
+                val version = entry.session.transcriptVersion()
                 val match = answered.find(entry.session.snapshot())
                 if (match != null) {
                     exitCode = match.groupValues[1].toIntOrNull()
                     break
                 }
-                try {
-                    Thread.sleep(POLL_MS)
-                } catch (e: InterruptedException) {
-                    break
-                }
+                // Proper wait on the transcript change
+                // signal. Output wakes this at once; the
+                // deadline still bounds the whole wait.
+                val left = deadline - System.currentTimeMillis()
+                if (left <= 0L) break
+                entry.session.awaitTranscriptChange(version, left)
             }
             entry.lastUsedAt = nowMs()
             return if (exitCode != null) {
@@ -283,6 +294,23 @@ class SessionTerminals(
                 running = true, resync = false
             )
         }
+    }
+
+    override fun awaitTranscript(
+        sessionKey: String, offset: Int, waitMs: Long
+    ): TerminalChunk {
+        val entry = entries[sessionKey]
+            ?: return TerminalChunk("", 0, running = false, resync = offset != 0)
+        val version = entry.session.transcriptVersion()
+        var chunk = transcriptSince(sessionKey, offset)
+        if (chunk.text.isNotEmpty() || chunk.resync || !chunk.running) {
+            return chunk
+        }
+        if (waitMs > 0L) {
+            entry.session.awaitTranscriptChange(version, waitMs)
+            chunk = transcriptSince(sessionKey, offset)
+        }
+        return chunk
     }
 
     override fun isRunning(sessionKey: String): Boolean =

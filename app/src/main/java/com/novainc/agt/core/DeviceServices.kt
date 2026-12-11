@@ -1142,9 +1142,30 @@ class DeviceServices(
                 addProperty("freeBytes", snapshot?.sdCard?.freeBytes ?: 0L)
             })
             add("pc", JsonObject().apply {
+                // Counts and state words only. Computer names
+                // never ride telemetry, so a name the owner
+                // chose can never leak through this road.
                 val info = try { pc.info() } catch (e: Exception) { null }
+                val computers = try {
+                    pc.computers()
+                } catch (e: Exception) {
+                    emptyList()
+                }
                 addProperty("paired", info?.paired ?: false)
                 addProperty("linkRoad", info?.linkRoad ?: "none")
+                addProperty("computers", computers.size)
+                addProperty(
+                    "driving",
+                    computers.count { it.state == "driving now" }
+                )
+                addProperty(
+                    "holding",
+                    computers.count { it.state == "holding" }
+                )
+                addProperty(
+                    "asleep",
+                    computers.count { it.state == "asleep" }
+                )
             })
             add("ram", JsonObject().apply {
                 addProperty("autoEnabled", settings.autoEnabled)

@@ -7,6 +7,8 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
+import com.novainc.agt.core.AcceptGuard
+import com.novainc.agt.core.BoundedConnectionPool
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -81,8 +83,38 @@ class LoadBalancer(
     @Volatile
     private var acceptThread: Thread? = null
 
+    @Volatile
+    private var pool: BoundedConnectionPool? = null
+
     val isListening: Boolean
-        get() = server?.isClosed == false
+        get() = server?.isClosed == false && acceptThread?.isAlive == true
+
+    /** Supervisor check: a listener whose accept thread
+     * died is raised again on the same socket, and a
+     * server that is down is started. Called on the sync
+     * cadence so a dead accept road is noticed and healed
+     * instead of leaving a port that answers nothing. */
+    @Synchronized
+    fun ensureAccepting(): Boolean {
+        val socket = server
+        if (socket != null && !socket.isClosed) {
+            if (acceptThread?.isAlive == true) return true
+            log("balancer accept thread died; raising it again")
+            raiseAcceptThread(socket)
+            return acceptThread?.isAlive == true
+        }
+        return start()
+    }
+
+    private fun raiseAcceptThread(socket: ServerSocket) {
+        if (pool == null) {
+            pool = BoundedConnectionPool("agt-balancer", 16, 32)
+        }
+        val thread = Thread({ acceptLoop(socket) }, "agt-balancer")
+        thread.isDaemon = true
+        acceptThread = thread
+        thread.start()
+    }
 
     /** The port the listener is actually bound to (the public
      * port, unless the balancer was built on port 0 in a test,
@@ -113,10 +145,7 @@ class LoadBalancer(
             return false
         }
         server = socket
-        val thread = Thread({ acceptLoop(socket) }, "agt-balancer-$groupName")
-        thread.isDaemon = true
-        acceptThread = thread
-        thread.start()
+        raiseAcceptThread(socket)
         return true
     }
 
@@ -126,6 +155,8 @@ class LoadBalancer(
         val socket = server
         server = null
         acceptThread = null
+        pool?.shutdown()
+        pool = null
         if (socket != null) {
             try { socket.close() } catch (ignored: Exception) { }
         }
@@ -136,21 +167,25 @@ class LoadBalancer(
     }
 
     private fun acceptLoop(socket: ServerSocket) {
+        var failures = 0
         while (!socket.isClosed) {
             val client = try {
                 socket.accept()
             } catch (e: Exception) {
-                // A closed listener ends the loop; any other
-                // accept failure is transient and the loop
-                // carries on while the socket lives.
                 if (socket.isClosed) return
+                failures++
+                // Bounded backoff, never a tight spin
+                // against a failing listener.
+                AcceptGuard.sleepBackoff(failures)
                 continue
             }
-            val thread = Thread(
-                { handle(client) }, "agt-balancer-$groupName-conn"
-            )
-            thread.isDaemon = true
-            thread.start()
+            failures = 0
+            val accepted = pool?.submit { handle(client) } ?: false
+            if (!accepted) {
+                // Pool and queue full: a clean refusal
+                // now, never unbounded connection threads.
+                try { client.close() } catch (ignored: Exception) { }
+            }
         }
     }
 
@@ -254,8 +289,19 @@ class LoadBalancer(
         t2.isDaemon = true
         t1.start()
         t2.start()
-        t1.join()
-        t2.join()
+        // A join interrupted by shutdown must not throw out
+        // of the connection thread. The sockets close in
+        // the caller finally either way.
+        for (t in listOf(t1, t2)) {
+            try {
+                t.join()
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                closeQuietly(a)
+                closeQuietly(b)
+            } catch (e: Exception) {
+            }
+        }
     }
 
     private fun closeQuietly(socket: Socket) {
@@ -310,7 +356,14 @@ class GroupBalancers(
             }
         }
         for (g in groups) {
-            if (g.id in live) continue
+            val existing = live[g.id]
+            if (existing != null) {
+                // A live listener with a dead accept
+                // thread is healed here, on the reconcile
+                // cadence, instead of answering nothing.
+                try { existing.balancer.ensureAccepting() } catch (e: Exception) { }
+                continue
+            }
             if (!InstanceGroups.isValidPort(g.publicPort)) continue
             val balancer = LoadBalancer(
                 groupName = g.name,
