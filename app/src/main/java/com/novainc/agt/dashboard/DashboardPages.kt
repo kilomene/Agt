@@ -154,6 +154,9 @@ object DashboardPages {
     private val ICON_PADS = icon(
         """<circle cx="5" cy="5" r="0.8"/><circle cx="12" cy="5" r="0.8"/><circle cx="19" cy="5" r="0.8"/><circle cx="5" cy="12" r="0.8"/><circle cx="12" cy="12" r="0.8"/><circle cx="19" cy="12" r="0.8"/><circle cx="5" cy="19" r="0.8"/><circle cx="12" cy="19" r="0.8"/><circle cx="19" cy="19" r="0.8"/>"""
     )
+    private val ICON_PC = icon(
+        """<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/>"""
+    )
     private val ICON_SLIDERS = icon(
         """<path d="M3 7h9M18 7h3M3 17h3M12 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>"""
     )
@@ -424,6 +427,50 @@ h1{font-size:21px}
 .device-page .tool-row input[type=text]{flex:1;min-width:0}
 .device-page .settings-form label{flex:1 1 100%}
 }
+
+.device-page .pc-spread{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.device-page .pc-spread>div{flex:1;min-width:260px}
+.device-page .pc-spread .sub{max-width:760px}
+.device-page .pc-pill{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:999px;padding:5px 13px;font-size:13px;color:var(--text);background:var(--surface);white-space:nowrap;margin-top:4px}
+.device-page .pc-dot{width:9px;height:9px;border-radius:50%;background:var(--emerald);box-shadow:0 0 10px rgba(52,211,153,.55);flex:0 0 9px}
+.device-page .pc-dot.amber{background:var(--amber);box-shadow:0 0 10px rgba(245,181,68,.55)}
+.device-page .pc-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 18px}
+.device-page .pc-tabs a{padding:7px 13px;border-radius:999px;border:1px solid var(--border);color:var(--dim);font-size:13.5px;font-weight:600}
+.device-page .pc-tabs a.on{color:var(--gold-soft);border-color:var(--gold);background:var(--surface)}
+.device-page .pc-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:18px}
+.device-page .pc-grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:18px;margin-bottom:18px}
+.device-page .pc-grid .card,.device-page .pc-grid3 .card{max-width:none}
+.device-page .pc-wide{margin-bottom:18px;max-width:none}
+.device-page .pc-card-title{font-size:19px;font-weight:750;margin:4px 0 8px}
+.device-page .pc-card-text{color:var(--dim);font-size:14.5px;line-height:1.55;margin:0 0 10px}
+.device-page .pc-sec{font-size:19px;font-weight:750;margin:26px 0 14px}
+.device-page .pc-ico{width:40px;height:40px;border-radius:11px;background:var(--bg);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;color:var(--gold-soft)}
+.device-page .pc-kv-gap{margin-top:10px}
+.device-page .pc-term{background:var(--pre);border:1px solid var(--border);border-radius:13px;padding:16px 18px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13.5px;line-height:1.7;white-space:pre-wrap;word-break:break-word;margin:10px 0}
+.device-page .pc-term b{color:var(--gold-soft);font-weight:600}
+.device-page .pc-green{color:var(--emerald)}
+.device-page .pc-form{display:block;margin-top:12px}
+.device-page .pc-form label{display:block;margin-bottom:10px}
+.device-page .pc-form input[type=text],.device-page .pc-form input[type=number],.device-page .pc-form textarea{width:100%;margin-top:5px}
+.device-page .pc-code-input{font-size:24px;letter-spacing:.22em;text-align:center;font-weight:800;color:var(--gold-soft)}
+.device-page .pc-inline{display:inline-flex;flex-wrap:wrap;gap:8px;align-items:center}
+.device-page .pc-screen{width:100%;height:auto;border:1px solid var(--border);border-radius:13px;display:block;margin:10px 0}
+.device-page .pc-steps .pc-step{display:flex;gap:16px;padding:16px 4px;border-bottom:1px solid var(--border)}
+.device-page .pc-steps .pc-step:last-child{border-bottom:none}
+.device-page .pc-mark{width:34px;height:34px;flex:0 0 34px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:1px solid var(--border);color:var(--dim);background:var(--bg);font-weight:750;font-size:14px}
+.device-page .pc-mark.done{background:rgba(52,211,153,.14);border-color:var(--emerald);color:var(--emerald)}
+.device-page .pc-mark.now{border-color:var(--gold);color:var(--gold-soft)}
+.device-page .pc-mark.failed{border-color:var(--danger);color:var(--danger)}
+.device-page .pc-step-body{flex:1;min-width:0}
+.device-page .pc-step-title{font-weight:750;font-size:16px;margin-bottom:4px}
+.device-page .pc-tag{font-size:12px;font-weight:750;letter-spacing:.08em;padding:4px 11px;border-radius:999px;border:1px solid var(--border);color:var(--dim);white-space:nowrap}
+.device-page .pc-tag.ok{color:var(--emerald);border-color:var(--emerald)}
+.device-page .pc-tag.now{color:var(--gold-soft);border-color:var(--gold)}
+.device-page .pc-tag.warn{color:var(--amber);border-color:var(--amber)}
+@media (max-width:760px){
+.device-page .pc-grid,.device-page .pc-grid3{grid-template-columns:1fr}
+.device-page .pc-step-tag{display:none}
+}
 @media (prefers-reduced-motion:reduce){
 *,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:.01ms!important;transition-delay:0s!important;scroll-behavior:auto!important}
 }
@@ -586,6 +633,7 @@ initPage();
                 item("usb", "/usb", ICON_STORAGE, "USB") +
                 item("sd", "/sd", ICON_STORAGE, "SD card") +
                 item("ram", "/ram", ICON_GAUGE, "RAM reliever") +
+                item("pc", "/pc", ICON_PC, "PC") +
                 item("databases", "/databases", ICON_BOX, "Databases") +
                 item("domains", "/domains", ICON_SEARCH, "Domains") +
                 """<div class="nav-group">System</div>""" +

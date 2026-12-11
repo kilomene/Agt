@@ -1215,7 +1215,13 @@ class JobEngine(
             "usb_list", "usb_permission", "usb_files", "usb_copy",
             "sd_list", "sd_files", "sd_search", "sd_biggest", "sd_copy",
             "sd_mkdir", "sd_rename", "sd_delete",
-            "ram_free", "ram_state", "ram_wake", "ram_protect" -> {
+            "ram_free", "ram_state", "ram_wake", "ram_protect",
+            "pc_status", "pc_pair_begin", "pc_pair_status",
+            "pc_files_list", "pc_files_read", "pc_files_write",
+            "pc_files_search", "pc_files_delete", "pc_terminal",
+            "pc_programs", "pc_program_stop", "pc_usb", "pc_tools",
+            "pc_root_status", "pc_root_begin", "pc_root_step",
+            "pc_approvals", "pc_approval_decide", "pc_unpair" -> {
                 if (AgentTrust.storedRole(signer) != AgentKey.ROLE_MAIN) {
                     fail("device jobs are main only")
                 } else {
@@ -1281,6 +1287,25 @@ class JobEngine(
             "ram_state" -> "ram state listed"
             "ram_wake" -> "deployment waking"
             "ram_protect" -> "protection updated"
+            "pc_status" -> "paired computer status read"
+            "pc_pair_begin" -> "computer pairing begun"
+            "pc_pair_status" -> "computer pairing checked"
+            "pc_files_list" -> "computer files listed"
+            "pc_files_read" -> "computer file read"
+            "pc_files_write" -> "computer file written"
+            "pc_files_search" -> "computer files searched"
+            "pc_files_delete" -> "computer file deleted"
+            "pc_terminal" -> "computer terminal ran"
+            "pc_programs" -> "computer programs listed"
+            "pc_program_stop" -> "computer program stop sent"
+            "pc_usb" -> "computer usb devices listed"
+            "pc_tools" -> "computer tools checked"
+            "pc_root_status" -> "root ceremony status read"
+            "pc_root_begin" -> "root ceremony begun"
+            "pc_root_step" -> "root ceremony step sent"
+            "pc_approvals" -> "computer approvals listed"
+            "pc_approval_decide" -> "computer approval decided"
+            "pc_unpair" -> "computer unpaired"
             "update_all" -> "update all: " +
                 "${result.get("updated")?.asInt ?: 0} updated, " +
                 "${result.get("alreadyCurrent")?.asInt ?: 0} current, " +

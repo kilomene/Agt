@@ -195,6 +195,12 @@ interface DashboardData {
     fun ramPage(): RamPageView = RamPageView(0, 0, emptyList(), emptyList(), true, 30, null, null)
 
     fun deviceSignature(): String = ""
+
+    /** The PC section page for one section word, shaped
+     * from the paired node when one is paired. The default
+     * answers the honest unpaired page. */
+    fun pcPage(section: String, query: Map<String, String>): PcPageView =
+        PcPageView.unpaired(section)
 }
 
 /**
@@ -244,7 +250,9 @@ class RuntimeDashboardData(
     private val ramPageReader: () -> RamPageView = {
         RamPageView(0, 0, emptyList(), emptyList(), true, 30, null, null)
     },
-    private val deviceSignatureReader: () -> String = { "" }
+    private val deviceSignatureReader: () -> String = { "" },
+    private val pcPageReader: (String, Map<String, String>) -> PcPageView =
+        { section, _ -> PcPageView.unpaired(section) }
 ) : DashboardData {
 
     override fun usbPage(volumeId: String, path: String): UsbPageView =
@@ -262,6 +270,13 @@ class RuntimeDashboardData(
 
     override fun deviceSignature(): String =
         try { deviceSignatureReader() } catch (e: Exception) { "" }
+
+    override fun pcPage(
+        section: String, query: Map<String, String>
+    ): PcPageView =
+        try { pcPageReader(section, query) } catch (e: Exception) {
+            PcPageView.unpaired(section)
+        }
 
 
     /** The metrics reader's answer, guarded the way every

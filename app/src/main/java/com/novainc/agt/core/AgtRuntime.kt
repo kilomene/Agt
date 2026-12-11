@@ -305,7 +305,10 @@ class AgtRuntime private constructor(private val context: Context) {
                 deviceServices.sdPage(volume, path, query, biggest)
             },
             ramPageReader = { deviceServices.ramPage() },
-            deviceSignatureReader = { deviceServices.deviceSignature() }
+            deviceSignatureReader = { deviceServices.deviceSignature() },
+            pcPageReader = { section, query ->
+                deviceServices.pcPage(section, query)
+            }
         )
     /** The dashboard's actions (dashboard redesign,
      * sections build): the same engine paths the job plane
@@ -441,6 +444,9 @@ class AgtRuntime private constructor(private val context: Context) {
             },
             deviceDownloadReadyPath = { volume, path, zip ->
                 deviceServices.deviceDownloadReady(volume, path, zip)
+            },
+            pcActionPath = { op, fields ->
+                deviceServices.pcAction(op, fields)
             }
         )
     /** The dashboard's device metrics reader (dashboard

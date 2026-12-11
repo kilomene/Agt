@@ -306,6 +306,12 @@ interface DashboardActions {
     fun deviceDownloadReady(
         volumeId: String, path: String, zip: Boolean
     ): ActionResult = ActionResult(true, "Ready.")
+
+    /** One PC section action against the paired node,
+     * behind the same owner gate and CSRF proof as every
+     * other state changing post. */
+    fun pcAction(op: String, fields: Map<String, String>): ActionResult =
+        ActionResult(false, "PC actions are not wired on this server.")
 }
 
 /** The unwired seam: every action refuses plainly. The
@@ -380,8 +386,15 @@ class RuntimeDashboardActions(
     private val deviceDownloadPath: (String, String, Boolean, java.io.OutputStream) -> ActionResult =
         { _, _, _, _ -> ActionResult(false, "Downloads are not wired.") },
     private val deviceDownloadReadyPath: (String, String, Boolean) -> ActionResult =
-        { _, _, _ -> ActionResult(true, "Ready.") }
+        { _, _, _ -> ActionResult(true, "Ready.") },
+    private val pcActionPath: (String, Map<String, String>) -> ActionResult =
+        { _, _ -> ActionResult(false, "PC actions are not wired.") }
 ) : DashboardActions {
+
+    override fun pcAction(op: String, fields: Map<String, String>): ActionResult =
+        try { pcActionPath(op, fields) } catch (e: Exception) {
+            ActionResult(false, e.message ?: "The PC action failed.")
+        }
 
     override fun deviceAction(op: String, fields: Map<String, String>): ActionResult =
         try { deviceActionPath(op, fields) } catch (e: Exception) {

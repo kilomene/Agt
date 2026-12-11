@@ -15,7 +15,10 @@ import com.novainc.agt.dashboard.SdPageView
 import com.novainc.agt.dashboard.UsbDeviceView
 import com.novainc.agt.dashboard.UsbPageView
 import com.novainc.agt.dashboard.VolumeEntryView
+import com.novainc.agt.dashboard.PcPageView
 import com.novainc.agt.dashboard.VolumeView
+import com.novainc.agt.pc.PcNodeClient
+import com.novainc.agt.pc.PcService
 import com.novainc.agt.linux.ProcessSupervisor
 import com.novainc.agt.ram.ActionOutcome
 import com.novainc.agt.ram.CoreHealthProvider
@@ -77,6 +80,23 @@ class DeviceServices(
     private val appContext = context.applicationContext
     private val filesDir = appContext.filesDir
     val usb = UsbCore(appContext, File(filesDir, "agt/downloads"))
+
+    /** The paired computer door. Keys live in the app
+     * private folder and never leave it in plain words.
+     * The phone name the computer sees names this device
+     * model only. */
+    val pc = PcService(
+        PcNodeClient(
+            File(filesDir, "agt/pc"),
+            "AGT on " + (android.os.Build.MODEL ?: "this phone")
+        )
+    )
+
+    fun pcPage(section: String, query: Map<String, String>): PcPageView =
+        pc.page(section, query)
+
+    fun pcAction(op: String, fields: Map<String, String>): ActionResult =
+        pc.action(op, fields)
 
     private val ramDir = File(filesDir, "agt/ram").apply { mkdirs() }
     private val protectedStore = FileProtectedMarkStore(File(ramDir, "protected.txt"))
@@ -893,6 +913,7 @@ class DeviceServices(
      * before this is ever called. Payloads are validated
      * here and every answer is bounded. */
     fun deviceJob(kind: String, payload: JsonObject): JsonObject {
+        if (kind in PcService.JOB_KINDS) return pc.job(kind, payload)
         return try {
             when (kind) {
                 "usb_list" -> {
@@ -1119,6 +1140,11 @@ class DeviceServices(
             add("sd", JsonObject().apply {
                 addProperty("present", snapshot?.sdCard != null)
                 addProperty("freeBytes", snapshot?.sdCard?.freeBytes ?: 0L)
+            })
+            add("pc", JsonObject().apply {
+                val info = try { pc.info() } catch (e: Exception) { null }
+                addProperty("paired", info?.paired ?: false)
+                addProperty("linkRoad", info?.linkRoad ?: "none")
             })
             add("ram", JsonObject().apply {
                 addProperty("autoEnabled", settings.autoEnabled)

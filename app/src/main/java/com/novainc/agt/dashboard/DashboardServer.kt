@@ -983,6 +983,15 @@ class DashboardServer(
                 Response(200, DashboardDevicePages.ram(
                     data.ramPage(), theme, pageLayout(), csrf = csrf))
             } else { redirect("/signin") }
+            "/pc", "/pc/files", "/pc/terminal", "/pc/programs",
+            "/pc/screen", "/pc/usb", "/pc/root", "/pc/approvals",
+            "/pc/pairing" -> if (authed) {
+                val section = request.path.removePrefix("/pc/")
+                    .ifEmpty { "home" }
+                Response(200, DashboardPcPages.page(
+                    data.pcPage(section, request.query),
+                    theme, pageLayout(), csrf = csrf))
+            } else { redirect("/signin") }
             "/settings" -> if (authed) {
                 settingsPage(session!!, theme, null, true, csrf)
             } else {
@@ -1335,6 +1344,25 @@ class DashboardServer(
                         viewTheme, pageLayout(), csrf = csrf,
                         notice = result.message, noticeOk = result.ok))
                 }
+            }
+            "/pc/action" -> {
+                val result = actions.pcAction(
+                    request.form["op"] ?: "", request.form)
+                val section = request.form["section"]
+                    ?.takeIf {
+                        it in setOf(
+                            "home", "files", "terminal", "programs",
+                            "screen", "usb", "root", "approvals",
+                            "pairing"
+                        )
+                    } ?: "home"
+                val query = mutableMapOf<String, String>()
+                request.form["folder"]?.takeIf { it.isNotEmpty() }
+                    ?.let { query["path"] = it }
+                Response(200, DashboardPcPages.page(
+                    data.pcPage(section, query),
+                    theme, pageLayout(), csrf = csrf,
+                    notice = result.message, noticeOk = result.ok))
             }
             "/deployments/action" -> {
                 val result = actions.deploymentAction(
@@ -1694,7 +1722,10 @@ class DashboardServer(
                 "/", "/setup", "/deployments", "/deployments/new", "/logs", "/timeline", "/terminal", "/signin",
                 "/addons", "/registry", "/agents", "/installations", "/updates",
                 "/macros", "/resources", "/storage", "/extension", "/settings",
-                "/databases", "/domains", "/usb", "/sd", "/ram", "/dock"
+                "/databases", "/domains", "/usb", "/sd", "/ram", "/dock",
+                "/pc", "/pc/files", "/pc/terminal", "/pc/programs",
+                "/pc/screen", "/pc/usb", "/pc/root", "/pc/approvals",
+                "/pc/pairing"
             )
     }
 }
