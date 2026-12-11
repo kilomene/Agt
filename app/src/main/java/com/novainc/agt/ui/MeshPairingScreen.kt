@@ -845,11 +845,13 @@ private fun QrCameraView(
             TextureView(ctx).also { view ->
                 view.surfaceTextureListener = controller
                 if (view.isAvailable) {
-                    controller.onSurfaceTextureAvailable(
-                        view.surfaceTexture,
-                        view.width,
-                        view.height
-                    )
+                    view.surfaceTexture?.let { texture ->
+                        controller.onSurfaceTextureAvailable(
+                            texture,
+                            view.width,
+                            view.height
+                        )
+                    }
                 }
             }
         },
