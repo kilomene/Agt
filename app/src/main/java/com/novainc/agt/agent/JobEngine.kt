@@ -73,7 +73,8 @@ class JobEngine(
     private val macros: MacroService,
     private val installProgress: InstallProgressStore,
     private val updates: UpdateAllService,
-    private val candidates: AddonCandidatesStore
+    private val candidates: AddonCandidatesStore,
+    private val deviceJobs: ((String, JsonObject) -> JsonObject)? = null
 ) {
     private val gson = Gson()
     private var loop: Job? = null
@@ -1211,6 +1212,17 @@ class JobEngine(
                 // the same list the update all walk reads.
                 AddonCandidates.resultJson(candidates.read())
             }
+            "usb_list", "usb_permission", "usb_files", "usb_copy",
+            "sd_list", "sd_files", "sd_search", "sd_biggest", "sd_copy",
+            "sd_mkdir", "sd_rename", "sd_delete",
+            "ram_free", "ram_state", "ram_wake", "ram_protect" -> {
+                if (AgentTrust.storedRole(signer) != AgentKey.ROLE_MAIN) {
+                    fail("device jobs are main only")
+                } else {
+                    deviceJobs?.invoke(kind, payload)
+                        ?: fail("device services are not wired")
+                }
+            }
             else -> fail("unknown job kind $kind")
         }
     }
@@ -1256,6 +1268,19 @@ class JobEngine(
             "addon_candidates_set" -> "add-on candidates set: " +
                 "${result.get("count")?.asInt ?: 0}"
             "addon_candidates_list" -> "add-on candidates listed"
+            "usb_list" -> "usb devices listed"
+            "usb_permission" -> "usb permission asked"
+            "usb_files", "sd_list", "sd_files" -> "storage files listed"
+            "usb_copy", "sd_copy" -> "file copied"
+            "sd_search" -> "card searched"
+            "sd_biggest" -> "biggest card files listed"
+            "sd_mkdir" -> "folder created on card"
+            "sd_rename" -> "card entry renamed"
+            "sd_delete" -> "card entry deleted"
+            "ram_free" -> "ram relief ran"
+            "ram_state" -> "ram state listed"
+            "ram_wake" -> "deployment waking"
+            "ram_protect" -> "protection updated"
             "update_all" -> "update all: " +
                 "${result.get("updated")?.asInt ?: 0} updated, " +
                 "${result.get("alreadyCurrent")?.asInt ?: 0} current, " +

@@ -180,6 +180,13 @@ data class ProcessRecord(
     val command: String,
     val pid: Long = 0,
     val startedAt: Long = System.currentTimeMillis(),
+    // Kernel start identity of the recorded pid, read from
+    // the proc stat file at spawn. The RAM reliever matches
+    // pid plus this value before it ever sheds a deployment,
+    // so a reused pid can never be taken for the recorded
+    // process. Zero means the record predates this field or
+    // the read failed, and the reliever treats that as doubt.
+    val startTicks: Long = 0,
     val restarts: Int = 0,
     // Records written before the status was derived from uptime have
     // no honest default to inherit: a record that does not say is

@@ -135,6 +135,47 @@ class AgtRuntime private constructor(private val context: Context) {
         baseEnv = { linux.environment() },
         progress = installProgressStore
     )
+    /** USB, SD card and RAM reliever services. Core health
+     * reads the tunnel state and probes the dashboard,
+     * intake and desk doors on loopback, so the reliever
+     * can prove the core is standing before and after
+     * every shed and abort the moment it is not. */
+    val deviceServices = DeviceServices(
+        context.applicationContext, store, supervisor,
+        coreHealth = {
+            fun door(port: Int): com.novainc.agt.ram.LegHealth = try {
+                java.net.Socket().use { socket ->
+                    socket.connect(
+                        java.net.InetSocketAddress("127.0.0.1", port), 300
+                    )
+                }
+                com.novainc.agt.ram.LegHealth.HEALTHY
+            } catch (e: Exception) {
+                com.novainc.agt.ram.LegHealth.UNHEALTHY
+            }
+            com.novainc.agt.ram.CoreHealthSnapshot(
+                serviceAlive = com.novainc.agt.ram.LegHealth.HEALTHY,
+                tunnelSane = when (tunnel.state.value) {
+                    TunnelLeg.State.CONNECTED, TunnelLeg.State.STARTING ->
+                        com.novainc.agt.ram.LegHealth.HEALTHY
+                    else -> com.novainc.agt.ram.LegHealth.UNHEALTHY
+                },
+                dashboardLoopback = door(AgtConfig.DASHBOARD_PORT),
+                intakeLoopback = door(AgtConfig.INTAKE_PORT),
+                deskHealthy = door(18090),
+                firebaseHealthy = when (firebase.state.value) {
+                    FirebaseLeg.State.CONNECTED,
+                    FirebaseLeg.State.NOT_CONFIGURED ->
+                        com.novainc.agt.ram.LegHealth.HEALTHY
+                    else -> com.novainc.agt.ram.LegHealth.UNHEALTHY
+                },
+                serviceShellAlive = com.novainc.agt.ram.LegHealth.HEALTHY
+            )
+        }
+    )
+    private var ramJob: Job? = null
+    private var screenReceiver: android.content.BroadcastReceiver? = null
+
     /** The web dashboard (deploy platform, items 15 to 17):
      * its settings store (the password chain's output, the
      * theme choice, the live sessions, all in
@@ -258,7 +299,13 @@ class AgtRuntime private constructor(private val context: Context) {
             tunnelState = { tunnel.state.value.name },
             tunnelHostname = { AgtConfig.TUNNEL_HOSTNAME },
             firebaseState = { firebase.state.value.name },
-            deskState = { deskSupervisor.state.value.name }
+            deskState = { deskSupervisor.state.value.name },
+            usbPageReader = { volume, path -> deviceServices.usbPage(volume, path) },
+            sdPageReader = { volume, path, query, biggest ->
+                deviceServices.sdPage(volume, path, query, biggest)
+            },
+            ramPageReader = { deviceServices.ramPage() },
+            deviceSignatureReader = { deviceServices.deviceSignature() }
         )
     /** The dashboard's actions (dashboard redesign,
      * sections build): the same engine paths the job plane
@@ -384,6 +431,16 @@ class AgtRuntime private constructor(private val context: Context) {
                             "deployment log."
                     }
                 }
+            },
+            deviceActionPath = { op, fields -> deviceServices.deviceAction(op, fields) },
+            deviceUploadPath = { volume, dir, name, input, length ->
+                deviceServices.deviceUpload(volume, dir, name, input, length)
+            },
+            deviceDownloadPath = { volume, path, zip, output ->
+                deviceServices.deviceDownload(volume, path, zip, output)
+            },
+            deviceDownloadReadyPath = { volume, path, zip ->
+                deviceServices.deviceDownloadReady(volume, path, zip)
             }
         )
     /** The dashboard's device metrics reader (dashboard
@@ -531,7 +588,8 @@ class AgtRuntime private constructor(private val context: Context) {
     val jobEngine = JobEngine(
         store, desk, linux, supervisor, deployEngine, identity, vault, addons,
         groupService, runtimeManager, dashboardStore, macroService,
-        installProgressStore, updateAll, addonCandidatesStore
+        installProgressStore, updateAll, addonCandidatesStore,
+        deviceJobs = { kind, payload -> deviceServices.deviceJob(kind, payload) }
     )
 
     /** The live candidate ports for one group's balancer, in
@@ -982,6 +1040,8 @@ class AgtRuntime private constructor(private val context: Context) {
                 addProperty("lastExitReason", ExitWatch.lastReasonName(context))
             }
             addProperty("running", store.loadDeployments().count { supervisor.displayStatus(it) == "running" })
+            try { add("devices", deviceServices.telemetrySummary()) }
+            catch (e: Exception) { }
         }
     }
 
@@ -1285,6 +1345,78 @@ class AgtRuntime private constructor(private val context: Context) {
      * the roads back in stand before the heavy restore
      * work begins; deployment restore staggers after. */
     fun startAll() {
+        try { deviceServices.start() } catch (e: Exception) { }
+        try {
+            val receiver = object : android.content.BroadcastReceiver() {
+                override fun onReceive(
+                    ctx: android.content.Context?,
+                    intent: android.content.Intent?
+                ) {
+                    when (intent?.action) {
+                        android.content.Intent.ACTION_SCREEN_OFF ->
+                            deviceServices.noteScreenOff(true)
+                        android.content.Intent.ACTION_SCREEN_ON ->
+                            deviceServices.noteScreenOff(false)
+                    }
+                }
+            }
+            val filter = android.content.IntentFilter().apply {
+                addAction(android.content.Intent.ACTION_SCREEN_OFF)
+                addAction(android.content.Intent.ACTION_SCREEN_ON)
+            }
+            context.applicationContext.registerReceiver(receiver, filter)
+            screenReceiver = receiver
+        } catch (e: Exception) { }
+        try {
+            context.applicationContext.registerComponentCallbacks(
+                object : android.content.ComponentCallbacks2 {
+                    override fun onTrimMemory(level: Int) {
+                        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                            scope.launch(Dispatchers.IO) {
+                                try {
+                                    deviceServices.relieve(
+                                        com.novainc.agt.ram.ReliefTrigger.MEMORY_PRESSURE,
+                                        trimLevel = level
+                                    )
+                                } catch (e: Exception) { }
+                            }
+                        }
+                    }
+
+                    override fun onLowMemory() {
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                deviceServices.relieve(
+                                    com.novainc.agt.ram.ReliefTrigger.MEMORY_PRESSURE,
+                                    trimLevel = android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+                                )
+                            } catch (e: Exception) { }
+                        }
+                    }
+
+                    override fun onConfigurationChanged(
+                        newConfig: android.content.res.Configuration
+                    ) {
+                    }
+                }
+            )
+        } catch (e: Exception) { }
+        ramJob?.cancel()
+        ramJob = scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(
+                    com.novainc.agt.ram.RamCadence.checkIntervalMs(screenOn())
+                )
+                try {
+                    val trigger = if (screenOn()) {
+                        com.novainc.agt.ram.ReliefTrigger.PERIODIC_IDLE
+                    } else {
+                        com.novainc.agt.ram.ReliefTrigger.SCREEN_OFF
+                    }
+                    deviceServices.relieve(trigger)
+                } catch (e: Exception) { }
+            }
+        }
         try { dashboardServer.start() } catch (e: Exception) { }
         try { intakeServer.start() } catch (e: Exception) { }
         tunnel.start(scope, AgtConfig.TUNNEL_TOKEN)
@@ -1497,6 +1629,14 @@ class AgtRuntime private constructor(private val context: Context) {
     }
 
     fun stopAll() {
+        ramJob?.cancel()
+        try {
+            screenReceiver?.let {
+                context.applicationContext.unregisterReceiver(it)
+            }
+        } catch (e: Exception) { }
+        screenReceiver = null
+        try { deviceServices.stop() } catch (e: Exception) { }
         featurePollJob?.cancel()
         syncJob?.cancel()
         triggersJob?.cancel()

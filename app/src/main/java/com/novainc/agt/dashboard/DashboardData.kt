@@ -182,6 +182,19 @@ interface DashboardData {
      * reports. A data source with no legs wired answers an
      * empty list and the Overview renders no row. */
     fun connections(): List<ConnectionView> = emptyList()
+
+    fun usbPage(volumeId: String, path: String): UsbPageView = UsbPageView(
+        false, emptyList(), emptyList(),
+        PcLinkView("Not connected to a computer", "No cable state is wired.", false, false, null),
+        AccessView("Unknown", "", "", "")
+    )
+
+    fun sdPage(volumeId: String, path: String, query: String, biggest: Boolean): SdPageView =
+        SdPageView(null, emptyList(), AccessView("Unknown", "", "", ""))
+
+    fun ramPage(): RamPageView = RamPageView(0, 0, emptyList(), emptyList(), true, 30, null, null)
+
+    fun deviceSignature(): String = ""
 }
 
 /**
@@ -220,8 +233,36 @@ class RuntimeDashboardData(
     private val tunnelState: () -> String = { "" },
     private val tunnelHostname: () -> String = { "" },
     private val firebaseState: () -> String = { "" },
-    private val deskState: () -> String = { "" }
+    private val deskState: () -> String = { "" },
+    private val usbPageReader: (String, String) -> UsbPageView = { _, _ ->
+        UsbPageView(false, emptyList(), emptyList(),
+            PcLinkView("Not connected to a computer", "", false, false, null),
+            AccessView("Unknown", "", "", ""))
+    },
+    private val sdPageReader: (String, String, String, Boolean) -> SdPageView =
+        { _, _, _, _ -> SdPageView(null, emptyList(), AccessView("Unknown", "", "", "")) },
+    private val ramPageReader: () -> RamPageView = {
+        RamPageView(0, 0, emptyList(), emptyList(), true, 30, null, null)
+    },
+    private val deviceSignatureReader: () -> String = { "" }
 ) : DashboardData {
+
+    override fun usbPage(volumeId: String, path: String): UsbPageView =
+        try { usbPageReader(volumeId, path) } catch (e: Exception) {
+            super.usbPage(volumeId, path)
+        }
+
+    override fun sdPage(volumeId: String, path: String, query: String, biggest: Boolean): SdPageView =
+        try { sdPageReader(volumeId, path, query, biggest) } catch (e: Exception) {
+            super.sdPage(volumeId, path, query, biggest)
+        }
+
+    override fun ramPage(): RamPageView =
+        try { ramPageReader() } catch (e: Exception) { super.ramPage() }
+
+    override fun deviceSignature(): String =
+        try { deviceSignatureReader() } catch (e: Exception) { "" }
+
 
     /** The metrics reader's answer, guarded the way every
      * other read here is: a reader that throws answers the

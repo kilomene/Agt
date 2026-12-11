@@ -286,6 +286,26 @@ interface DashboardActions {
 
     /** True while an update all walk is running. */
     fun updateAllRunning(): Boolean
+
+    fun deviceAction(op: String, fields: Map<String, String>): ActionResult =
+        ActionResult(false, "Device actions are not wired on this server.")
+
+    fun deviceUpload(
+        volumeId: String, dir: String, name: String,
+        input: java.io.InputStream, length: Long
+    ): ActionResult = ActionResult(false, "Uploads are not wired on this server.")
+
+    fun deviceDownload(
+        volumeId: String, path: String, zip: Boolean,
+        output: java.io.OutputStream
+    ): ActionResult = ActionResult(false, "Downloads are not wired on this server.")
+
+    /** Checked before download headers go out, so a missing
+     * file answers with a named refusal instead of an empty
+     * download. */
+    fun deviceDownloadReady(
+        volumeId: String, path: String, zip: Boolean
+    ): ActionResult = ActionResult(true, "Ready.")
 }
 
 /** The unwired seam: every action refuses plainly. The
@@ -352,8 +372,48 @@ class RuntimeDashboardActions(
         values: Map<String, String>
     ) -> Unit = { _, _, _ -> },
     private val profileEnv: (String) -> Map<String, String>? = { null },
-    private val runtimeNote: (Deployment) -> String = { "" }
+    private val runtimeNote: (Deployment) -> String = { "" },
+    private val deviceActionPath: (String, Map<String, String>) -> ActionResult =
+        { _, _ -> ActionResult(false, "Device actions are not wired.") },
+    private val deviceUploadPath: (String, String, String, java.io.InputStream, Long) -> ActionResult =
+        { _, _, _, _, _ -> ActionResult(false, "Uploads are not wired.") },
+    private val deviceDownloadPath: (String, String, Boolean, java.io.OutputStream) -> ActionResult =
+        { _, _, _, _ -> ActionResult(false, "Downloads are not wired.") },
+    private val deviceDownloadReadyPath: (String, String, Boolean) -> ActionResult =
+        { _, _, _ -> ActionResult(true, "Ready.") }
 ) : DashboardActions {
+
+    override fun deviceAction(op: String, fields: Map<String, String>): ActionResult =
+        try { deviceActionPath(op, fields) } catch (e: Exception) {
+            ActionResult(false, e.message ?: "The device action failed.")
+        }
+
+    override fun deviceUpload(
+        volumeId: String, dir: String, name: String,
+        input: java.io.InputStream, length: Long
+    ): ActionResult = try {
+        deviceUploadPath(volumeId, dir, name, input, length)
+    } catch (e: Exception) {
+        ActionResult(false, e.message ?: "The upload failed.")
+    }
+
+    override fun deviceDownload(
+        volumeId: String, path: String, zip: Boolean,
+        output: java.io.OutputStream
+    ): ActionResult = try {
+        deviceDownloadPath(volumeId, path, zip, output)
+    } catch (e: Exception) {
+        ActionResult(false, e.message ?: "The download failed.")
+    }
+
+    override fun deviceDownloadReady(
+        volumeId: String, path: String, zip: Boolean
+    ): ActionResult = try {
+        deviceDownloadReadyPath(volumeId, path, zip)
+    } catch (e: Exception) {
+        ActionResult(false, e.message ?: "The download failed.")
+    }
+
 
     private val updateRunning = AtomicBoolean(false)
 

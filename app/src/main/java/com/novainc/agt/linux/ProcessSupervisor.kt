@@ -196,12 +196,14 @@ class ProcessSupervisor(
             },
             ownerAgentId = owner.ifEmpty { null }
         )
+        val spawnedPid = pidOf(proc)
         val record = ProcessRecord(
             id = deployment.id,
             deploymentId = deployment.id,
             name = deployment.name,
             command = deployment.command,
-            pid = pidOf(proc),
+            pid = spawnedPid,
+            startTicks = startTicksOf(spawnedPid),
             startedAt = System.currentTimeMillis(),
             restarts = 0,
             owner = owner,
@@ -310,6 +312,24 @@ class ProcessSupervisor(
 
     fun isRunning(deploymentId: String): Boolean =
         running[deploymentId]?.isAlive == true
+
+    /** Kernel start identity for a pid, field 22 of the proc
+     * stat file. Zero when the process is gone or the read
+     * fails. The RAM reliever compares this against the
+     * value recorded at spawn before shedding anything. */
+    fun startTicksOf(pid: Long): Long {
+        if (pid <= 0) return 0L
+        return try {
+            val text = java.io.File("/proc/$pid/stat").readText()
+            val afterName = text.substringAfterLast(')')
+            val fields = afterName.trim().split(Regex("\\s+"))
+            // Field 3 is the first token after the name, so
+            // field 22 sits at index 19 of this list.
+            fields.getOrNull(19)?.toLongOrNull() ?: 0L
+        } catch (e: Exception) {
+            0L
+        }
+    }
 
     /** The host pid of a child process. The Android SDK does not expose
      * Process.pid(), so read it from the runtime implementation

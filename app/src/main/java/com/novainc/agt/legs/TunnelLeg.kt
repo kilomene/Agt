@@ -67,6 +67,17 @@ class TunnelLeg(private val context: Context) {
     @Volatile
     private var procStartMs: Long = 0L
 
+    /** Whether the current cloudflared process has registered a
+     * connection at least once, and when it first did. Both reset
+     * when a new process starts. The hung start guard reads this:
+     * a process that registered once is never a hung start, even
+     * if state later reads STARTING. */
+    @Volatile
+    private var everRegistered: Boolean = false
+
+    @Volatile
+    private var registeredAtMs: Long = 0L
+
     /** The last cloudflared output lines, oldest first. Kept so a
      * failure is diagnosable in the tunnel's own words (and rides
      * telemetry to Phoenix), never just a bare exit code. The
@@ -241,9 +252,17 @@ class TunnelLeg(private val context: Context) {
                 pb.redirectErrorStream(true)
                 val proc = pb.start()
                 process = proc
-                procStartMs = System.currentTimeMillis()
+                val procStart = System.currentTimeMillis()
+                procStartMs = procStart
+                everRegistered = false
+                registeredAtMs = 0L
                 val reader = Thread {
-                    proc.inputStream.bufferedReader().forEachLine { line ->
+                    // pumpLines treats a stream close under a
+                    // blocked reader as the normal end of the
+                    // process lifetime. Destroying cloudflared
+                    // can never throw out of this thread and
+                    // kill the app.
+                    TunnelPlan.pumpLines(proc.inputStream) { line ->
                         synchronized(recentLines) {
                             recentLines.addLast(line)
                             while (recentLines.size > 40) recentLines.removeFirst()
@@ -251,6 +270,10 @@ class TunnelLeg(private val context: Context) {
                         appendTunnelLog(line)
                         when (TunnelPlan.classifyLine(line)) {
                             TunnelPlan.LineMeaning.REGISTERED -> {
+                                if (!everRegistered) {
+                                    registeredAtMs = System.currentTimeMillis()
+                                }
+                                everRegistered = true
                                 restartBackoffMs = TunnelPlan.RESTART_FIRST_MS
                                 probeFailures = 0
                                 _state.value = State.CONNECTED
@@ -273,6 +296,13 @@ class TunnelLeg(private val context: Context) {
                                 }
                                 _detail.value = line.take(200)
                             }
+                            TunnelPlan.LineMeaning.ORIGIN_ERROR -> {
+                                // A local origin port with nothing
+                                // listening is not tunnel trouble.
+                                // State and detail stay untouched.
+                                // The line is already in the recent
+                                // lines and the tunnel log above.
+                            }
                             TunnelPlan.LineMeaning.OTHER -> { }
                         }
                     }
@@ -280,14 +310,20 @@ class TunnelLeg(private val context: Context) {
                 watcher = scope.launch {
                     while (isActive) {
                         delay(CadencePolicy.tunnelProbeMs(screenOn()))
-                        if (proc.isAlive && _state.value != State.CONNECTED &&
-                            procStartMs > 0L &&
-                            System.currentTimeMillis() - procStartMs > 90_000L
+                        if (TunnelPlan.shouldRestartHungStart(
+                                procAlive = proc.isAlive,
+                                connected = _state.value == State.CONNECTED,
+                                everRegistered = everRegistered || registeredAtMs > 0L,
+                                procStartMs = procStart,
+                                nowMs = System.currentTimeMillis()
+                            )
                         ) {
                             // Hung start: cloudflared is alive but
                             // never registered a connection in 90s.
-                            // Kill it and let the next iteration's
-                            // exit branch restart it on the normal
+                            // A process that registered even once
+                            // never reaches this branch. Kill it
+                            // and let the next iteration exit
+                            // branch restart it on the normal
                             // backoff, instead of watching a zombie
                             // forever.
                             _detail.value = "cloudflared alive but never connected in 90s; restarting it"
@@ -335,7 +371,14 @@ class TunnelLeg(private val context: Context) {
                         }
                     }
                 }
-                reader.join()
+                try {
+                    reader.join()
+                } catch (e: Exception) {
+                    // An interrupted wait for the reader is a
+                    // normal end here. It must not fall into the
+                    // launch failure path below and resurrect a
+                    // second tunnel beside the live one.
+                }
             } catch (e: Exception) {
                 _state.value = State.ERROR
                 _detail.value = e.message ?: "tunnel failed to start"

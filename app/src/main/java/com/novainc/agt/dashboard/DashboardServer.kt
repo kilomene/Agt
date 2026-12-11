@@ -243,7 +243,9 @@ class DashboardServer(
          * may legitimately repeat (the Settings widget
          * checkboxes). [form] keeps the last value per key,
          * as every existing reader expects. */
-        val formValues: Map<String, List<String>> = emptyMap()
+        val formValues: Map<String, List<String>> = emptyMap(),
+        val bodyStream: InputStream? = null,
+        val bodyLength: Long = 0
     ) {
         fun cookie(name: String): String? {
             val header = headers["cookie"] ?: return null
@@ -267,7 +269,9 @@ class DashboardServer(
          * (sign in sets the session and CSRF cookies and
          * clears the anonymous one), and a header map cannot
          * hold the same header three times. */
-        val cookies: List<String> = emptyList()
+        val cookies: List<String> = emptyList(),
+        val stream: ((java.io.OutputStream) -> Unit)? = null,
+        val streamName: String? = null
     )
 
     private fun serve(client: Socket) {
@@ -318,6 +322,13 @@ class DashboardServer(
         }
         var form = emptyMap<String, String>()
         var formValues = emptyMap<String, List<String>>()
+        val pathOnly = target.substringBefore('?').ifEmpty { "/" }
+        if (method == "PUT" && pathOnly == "/api/storage/upload") {
+            val length = headers["content-length"]?.toLongOrNull() ?: -1L
+            if (length < 0) return null
+            val query = parseForm(target.substringAfter('?', ""))
+            return Request(method, pathOnly, headers, form, query, formValues, buffered, length)
+        }
         if (method == "POST") {
             val length = headers["content-length"]?.toIntOrNull() ?: 0
             if (length < 0 || length > MAX_BODY_BYTES) return null
@@ -388,6 +399,25 @@ class DashboardServer(
     }
 
     private fun writeResponse(client: Socket, response: Response) {
+        if (response.stream != null) {
+            val head = StringBuilder()
+            head.append("HTTP/1.1 ").append(response.status).append(' ')
+                .append(reasonFor(response.status)).append("\r\n")
+            head.append("Content-Type: ").append(response.contentType).append("\r\n")
+            head.append("Connection: close\r\n")
+            head.append("X-Content-Type-Options: nosniff\r\n")
+            response.streamName?.let {
+                head.append("Content-Disposition: attachment; filename*=UTF-8''")
+                    .append(java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20"))
+                    .append("\r\n")
+            }
+            head.append("\r\n")
+            val out = client.getOutputStream()
+            out.write(head.toString().toByteArray(Charsets.UTF_8))
+            response.stream.invoke(out)
+            out.flush()
+            return
+        }
         val body = response.body.toByteArray(Charsets.UTF_8)
         val head = StringBuilder()
         head.append("HTTP/1.1 ").append(response.status).append(' ')
@@ -481,7 +511,7 @@ class DashboardServer(
         // different host than the request's own Host header
         // is not this dashboard's browser talking, whatever
         // it asks for.
-        if (request.method == "POST" && request.path != "/signin" &&
+        if ((request.method == "POST" || request.method == "PUT") && request.path != "/signin" &&
             !originAllowed(request)
         ) {
             return Response(403, DashboardPages.forbidden(theme, pageLayout()))
@@ -507,6 +537,7 @@ class DashboardServer(
         return when (request.method) {
             "GET" -> routeGet(request, theme)
             "POST" -> routePost(request, theme, source)
+            "PUT" -> routeUpload(request, theme)
             else -> Response(405, DashboardPages.notFound(theme, authed = false, layout = pageLayout()))
         }
     }
@@ -718,6 +749,31 @@ class DashboardServer(
             }
             return terminalPoll(request, session)
         }
+        if (request.path == "/api/devices") {
+            if (session == null) return json(401, "{\"error\":\"signed out\"}")
+            val sig = data.deviceSignature().replace("\\", "").replace("\"", "")
+            return json(200, "{\"signature\":\"" + sig + "\"}")
+        }
+        if (request.path == "/api/storage/download") {
+            if (session == null) return redirect("/signin")
+            val volume = request.query["volume"] ?: ""
+            val path = request.query["path"] ?: ""
+            val zip = request.query["zip"] == "1"
+            val ready = actions.deviceDownloadReady(volume, path, zip)
+            if (!ready.ok) {
+                return Response(
+                    404, ready.message,
+                    contentType = "text/plain; charset=utf-8"
+                )
+            }
+            val name = path.substringAfterLast('/').ifEmpty { "download" } +
+                if (zip) ".zip" else ""
+            return Response(
+                200, "", contentType = "application/octet-stream",
+                stream = { out -> actions.deviceDownload(volume, path, zip, out) },
+                streamName = name
+            )
+        }
         // The token the pages embed in their forms: the
         // request's CSRF cookie value, and only when its hash
         // matches the session record (see csrfTokenFor).
@@ -912,6 +968,21 @@ class DashboardServer(
             } else {
                 redirect("/signin")
             }
+            "/usb" -> if (authed) {
+                Response(200, DashboardDevicePages.usb(
+                    data.usbPage(request.query["volume"] ?: "", request.query["path"] ?: ""),
+                    theme, pageLayout(), csrf = csrf))
+            } else { redirect("/signin") }
+            "/sd" -> if (authed) {
+                Response(200, DashboardDevicePages.sd(
+                    data.sdPage(request.query["volume"] ?: "", request.query["path"] ?: "",
+                        request.query["q"] ?: "", request.query["biggest"] == "1"),
+                    theme, pageLayout(), csrf = csrf))
+            } else { redirect("/signin") }
+            "/ram" -> if (authed) {
+                Response(200, DashboardDevicePages.ram(
+                    data.ramPage(), theme, pageLayout(), csrf = csrf))
+            } else { redirect("/signin") }
             "/settings" -> if (authed) {
                 settingsPage(session!!, theme, null, true, csrf)
             } else {
@@ -1097,6 +1168,20 @@ class DashboardServer(
         )
     }
 
+    private fun routeUpload(request: Request, theme: String): Response {
+        val session = currentSession(request) ?: return json(401, "{\"error\":\"signed out\"}")
+        if (!csrfAccepted(request, session)) {
+            return Response(403, DashboardPages.forbidden(theme, pageLayout()))
+        }
+        val input = request.bodyStream ?: return json(400, "{\"error\":\"no body\"}")
+        val result = actions.deviceUpload(
+            request.query["volume"] ?: "", request.query["dir"] ?: "",
+            request.query["name"] ?: "", input, request.bodyLength
+        )
+        return Response(if (result.ok) 200 else 400, result.message,
+            contentType = "text/plain; charset=utf-8")
+    }
+
     private fun routePost(request: Request, theme: String, source: String): Response {
         if (request.path == "/signin") return signIn(request, theme, source)
         if (request.path == "/signout") {
@@ -1231,6 +1316,25 @@ class DashboardServer(
                         theme, pageLayout(), csrf = csrf
                     )
                 )
+            }
+            "/devices/action" -> {
+                val result = actions.deviceAction(
+                    request.form["op"] ?: "", request.form)
+                val back = request.headers["referer"]?.let { localPath(it) } ?: "/usb"
+                val viewTheme = theme
+                when (back) {
+                    "/sd" -> Response(200, DashboardDevicePages.sd(
+                        data.sdPage(request.form["volume"] ?: "", "", "", false),
+                        viewTheme, pageLayout(), csrf = csrf,
+                        notice = result.message, noticeOk = result.ok))
+                    "/ram" -> Response(200, DashboardDevicePages.ram(
+                        data.ramPage(), viewTheme, pageLayout(), csrf = csrf,
+                        notice = result.message, noticeOk = result.ok))
+                    else -> Response(200, DashboardDevicePages.usb(
+                        data.usbPage(request.form["volume"] ?: "", ""),
+                        viewTheme, pageLayout(), csrf = csrf,
+                        notice = result.message, noticeOk = result.ok))
+                }
             }
             "/deployments/action" -> {
                 val result = actions.deploymentAction(
@@ -1492,7 +1596,7 @@ class DashboardServer(
         request: Request, session: DashboardSessionRecord
     ): Boolean {
         if (session.csrfHash.isEmpty()) return false
-        val presented = request.form[CSRF_FIELD] ?: return false
+        val presented = request.form[CSRF_FIELD] ?: request.headers["x-agt-csrf"] ?: return false
         if (presented.isEmpty()) return false
         return tokensEqual(PasswordChain.hashToken(presented), session.csrfHash)
     }
@@ -1590,7 +1694,7 @@ class DashboardServer(
                 "/", "/setup", "/deployments", "/deployments/new", "/logs", "/timeline", "/terminal", "/signin",
                 "/addons", "/registry", "/agents", "/installations", "/updates",
                 "/macros", "/resources", "/storage", "/extension", "/settings",
-                "/databases", "/domains"
+                "/databases", "/domains", "/usb", "/sd", "/ram", "/dock"
             )
     }
 }

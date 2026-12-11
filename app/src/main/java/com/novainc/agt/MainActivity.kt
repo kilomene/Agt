@@ -136,6 +136,32 @@ class MainActivity : ComponentActivity() {
     val deepLinks = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
     private fun captureDeepLink(intent: android.content.Intent?) {
+        if (intent?.action ==
+            android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED
+        ) {
+            try {
+                val device = if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(
+                        android.hardware.usb.UsbManager.EXTRA_DEVICE,
+                        android.hardware.usb.UsbDevice::class.java
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra<android.hardware.usb.UsbDevice>(
+                        android.hardware.usb.UsbManager.EXTRA_DEVICE
+                    )
+                }
+                val runtime = AgtRuntime.get(this)
+                runtime.deviceServices.start()
+                if (device != null) {
+                    runtime.deviceServices.usb.host
+                        .requestPermission(device.deviceName)
+                }
+                HeartbeatLog.append(this, "usb attach opened the app")
+            } catch (e: Exception) {
+            }
+            return
+        }
         val data = intent?.data ?: return
         if (data.scheme == "agt" && data.host == "screen") {
             deepLinks.value = data.pathSegments.firstOrNull() ?: data.lastPathSegment
