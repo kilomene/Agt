@@ -90,8 +90,69 @@ class AgtRuntime private constructor(private val context: Context) {
         onDrop = { protocol -> recordTunnelDrop(protocol) },
         onReconnect = { protocol, waitMs ->
             recordTunnelReconnect(protocol, waitMs)
-        }
+        },
+        hostnameProvider = { nodeHostname() }
     )
+
+    /** This node family dashboard hostname once activation has
+     * issued one, else the shared legacy hostname the live
+     * phone has always answered as. */
+    fun nodeHostname(): String =
+        store.loadSettings().nodeTunnelHostname
+            ?.takeIf { com.novainc.agt.activation.NodeActivation.isNodeHostname(it) }
+            ?: AgtConfig.TUNNEL_HOSTNAME
+
+    /** The tunnel credential to run: this node own tunnel once
+     * activation has issued one, else the baked shared tunnel.
+     * The shared tunnel stays as the fallback road so the live
+     * phone never loses its address during the switch. */
+    fun tunnelToken(): String =
+        store.loadSettings().nodeTunnelToken
+            ?.takeIf { it.isNotBlank() }
+            ?: AgtConfig.TUNNEL_TOKEN
+
+    /** Node self activation. Dormant in a build with no issuer
+     * public key. Once the key is baked, this loop registers
+     * the node, lands its Firebase key, its own tunnel and its
+     * family dashboard hostname, and renews the key for the
+     * life of the node with nobody else in the road. */
+    val activation by lazy { com.novainc.agt.activation.NodeActivationClient(
+        store = store,
+        identity = identity,
+        deviceId = { deviceId() },
+        onBundle = { answer -> applyActivationBundle(answer) }
+    ) }
+
+    /** Store one verified activation bundle and light the legs
+     * with it in the same moment. The invite and the bootstrap
+     * code are cleared here so no standing shared secret
+     * survives activation on the phone. The tunnel restarts
+     * only when its credential or hostname actually changed. */
+    private fun applyActivationBundle(
+        answer: com.novainc.agt.activation.NodeActivation.Answer
+    ) {
+        val before = store.loadSettings()
+        store.updateSettings { s ->
+            s.copy(
+                firebaseToken = answer.firebaseToken ?: s.firebaseToken,
+                nodeTunnelToken = answer.tunnelToken ?: s.nodeTunnelToken,
+                nodeTunnelHostname = answer.hostname ?: s.nodeTunnelHostname,
+                nodeFamilyId = answer.familyId ?: s.nodeFamilyId,
+                activationState = "active",
+                activationInvite = null,
+                activationBootstrap = null
+            )
+        }
+        firebase.refreshNow()
+        val tunnelChanged =
+            (answer.tunnelToken != null &&
+                answer.tunnelToken != before.nodeTunnelToken) ||
+                (answer.hostname != null &&
+                    answer.hostname != before.nodeTunnelHostname)
+        if (tunnelChanged) {
+            tunnel.start(scope, tunnelToken())
+        }
+    }
 
     private fun recordTunnelDrop(
         protocol: com.novainc.agt.legs.TunnelPlan.Protocol
@@ -1097,6 +1158,10 @@ class AgtRuntime private constructor(private val context: Context) {
             addProperty("linuxLadder", _linuxLadder.value.take(1800))
             addProperty("appVersion", com.novainc.agt.BuildConfig.VERSION_NAME)
             addProperty("firebaseKeySet", firebase.hasUsableKey())
+            addProperty("activationState", activation.state.value.name)
+            addProperty("activationDetail", activation.detail.value.take(160))
+            addProperty("nodeHostname", nodeHostname())
+            addProperty("nodeFingerprint", activation.fingerprint())
             addProperty("tunnelState", tunnel.state.value.name)
             addProperty("tunnelDetail", tunnel.detail.value.take(160))
             addProperty("tunnelLog", tunnel.recentOutput().joinToString("\n").takeLast(3500))
@@ -1456,9 +1521,9 @@ class AgtRuntime private constructor(private val context: Context) {
         }
     }
 
-    /** Quick action: restart the tunnel leg with the baked token. */
+    /** Quick action: restart the tunnel leg with this node token. */
     fun restartTunnel() {
-        tunnel.start(scope, AgtConfig.TUNNEL_TOKEN)
+        tunnel.start(scope, tunnelToken())
     }
 
     private fun screenOn(): Boolean = try {
@@ -1559,7 +1624,7 @@ class AgtRuntime private constructor(private val context: Context) {
         }
         try { dashboardServer.start() } catch (e: Exception) { }
         try { intakeServer.start() } catch (e: Exception) { }
-        tunnel.start(scope, AgtConfig.TUNNEL_TOKEN)
+        tunnel.start(scope, tunnelToken())
         wireAlerts()
         // Vault migration (design rule 6): any plain interim
         // secret files left by the pre-vault secrets path are
@@ -1672,11 +1737,16 @@ class AgtRuntime private constructor(private val context: Context) {
             }
         }
         firebase.start(scope, deviceId()) { telemetryJson() }
+        try { activation.start(scope) } catch (e: Exception) { }
         featurePollJob?.cancel()
         featurePollJob = scope.launch {
             while (isActive) {
-                delay(CadencePolicy.featurePollMs(screenOn()))
+                // First run fetch first, then the cadence: a fresh
+                // node verifies and adopts any spec already
+                // published for it at once instead of waiting out
+                // the first poll interval on the bundled floor.
                 try { featureFetcher?.poll() } catch (e: Exception) { }
+                delay(CadencePolicy.featurePollMs(screenOn()))
             }
         }
         jobEngine.hostId = deviceId()
@@ -1811,6 +1881,7 @@ class AgtRuntime private constructor(private val context: Context) {
         try { dashboardServer.stop() } catch (e: Exception) { }
         try { intakeServer.stop() } catch (e: Exception) { }
         try { deskSupervisor.stop() } catch (e: Exception) { }
+        try { activation.stop() } catch (e: Exception) { }
         firebase.stop()
         tunnel.stop()
         supervisor.stopAll()

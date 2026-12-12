@@ -185,7 +185,7 @@ class FirebaseLeg(
                 val expiry = if (custom.isBlank()) null else tokenExpiryMs(custom)
                 if (custom.isBlank() || (expiry != null && System.currentTimeMillis() > expiry)) {
                     _state.value = State.NOT_CONFIGURED
-                    _detail.value = "Key on its way from Phoenix. It lands on its own, nothing to set up."
+                    _detail.value = "Waiting for this node Firebase key. Activation issues and renews it on its own."
                     // Waiting for a key follows the same
                     // screen aware cadence. The key itself
                     // still lands instantly through
@@ -315,7 +315,12 @@ class FirebaseLeg(
         val body = JsonObject().apply {
             addProperty("online", true)
             addProperty("lastSeen", System.currentTimeMillis())
-            addProperty("hostname", AgtConfig.TUNNEL_HOSTNAME)
+            addProperty(
+                "hostname",
+                store.loadSettings().nodeTunnelHostname
+                    ?.takeIf { it.isNotBlank() }
+                    ?: AgtConfig.TUNNEL_HOSTNAME
+            )
             add("telemetry", telemetry)
         }
         val req = Request.Builder()

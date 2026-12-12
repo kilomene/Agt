@@ -1,0 +1,248 @@
+package com.novainc.agt.activation
+
+import com.novainc.agt.agent.DeviceIdentity
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Socket free proof of the activation protocol half that runs on
+ * the phone. The canonical byte strings are pinned to the exact
+ * literals the issuer core tests pin, so the two sides cannot
+ * drift apart silently.
+ */
+class NodeActivationTest {
+
+    private val seed = ByteArray(32) { (it + 1).toByte() }
+    private val issuerSeed = ByteArray(32) { (it + 101).toByte() }
+
+    @Test
+    fun hostnameDerivesFromFingerprint() {
+        val fingerprint = "abcdef0123456789".repeat(4)
+        assertEquals("nabcdef012345", NodeActivation.labelForFingerprint(fingerprint))
+        assertEquals(
+            "nabcdef012345-agt.novamail.store",
+            NodeActivation.expectedHostname(fingerprint)
+        )
+        assertTrue(NodeActivation.isNodeHostname("nabcdef012345-agt.novamail.store"))
+        assertFalse(NodeActivation.isNodeHostname("termux.novamail.store"))
+        assertFalse(NodeActivation.isNodeHostname("evil-agt.novamail.store"))
+        assertFalse(NodeActivation.isNodeHostname(null))
+    }
+
+    @Test
+    fun canonicalRequestBytesArePinned() {
+        val request = NodeActivation.Request(
+            kind = "activate",
+            deviceId = "agt-1234abcd",
+            fingerprint = "a".repeat(64),
+            publicKeyB64 = "QUJD",
+            nonce = "nonce-000000000001",
+            issuedAtSec = 1800000000,
+            needTunnelToken = true
+        )
+        assertEquals(
+            listOf(
+                "AGT_NODE_ACTIVATION_1",
+                "activate",
+                "agt-1234abcd",
+                "a".repeat(64),
+                "QUJD",
+                "nonce-000000000001",
+                "1800000000",
+                "1",
+                "-"
+            ).joinToString("\n"),
+            request.canonical()
+        )
+    }
+
+    @Test
+    fun fingerprintMatchesPublicKey() {
+        val publicKey = DeviceIdentity.derivePublicKey(seed)
+        val fingerprint = NodeActivation.fingerprint(publicKey)
+        assertTrue(NodeActivation.isFingerprint(fingerprint))
+        assertEquals(fingerprint, NodeActivation.fingerprint(publicKey.copyOf()))
+    }
+
+    private fun signedAnswer(
+        status: String = "active",
+        hostname: String? = "nabcdef012345-agt.novamail.store",
+        firebaseToken: String? = "firebase-token-value",
+        firebaseExpiresAtSec: Long = 1800003600,
+        tunnelToken: String? = "tunnel-token-value",
+        nonce: String = "nonce-000000000001",
+        deviceId: String = "agt-1234abcd",
+        fingerprint: String = "a".repeat(64)
+    ): NodeActivation.Answer {
+        val unsigned = NodeActivation.Answer(
+            status = status,
+            familyId = "fam_0123456789abcdef",
+            deviceId = deviceId,
+            fingerprint = fingerprint,
+            hostname = hostname,
+            firebaseToken = firebaseToken,
+            firebaseExpiresAtSec = firebaseExpiresAtSec,
+            tunnelToken = tunnelToken,
+            nonce = nonce,
+            issuedAtSec = 1800000000,
+            signatureB64 = ""
+        )
+        val signature = DeviceIdentity.sign(
+            issuerSeed,
+            unsigned.canonical().toByteArray(Charsets.UTF_8)
+        )
+        return unsigned.copy(signatureB64 = NodeActivation.encode64(signature))
+    }
+
+    private fun issuerPublicKeyB64(): String =
+        NodeActivation.encode64(DeviceIdentity.derivePublicKey(issuerSeed))
+
+    @Test
+    fun verifiedAnswerIsAccepted() {
+        val verdict = NodeActivation.verifyAnswer(
+            answer = signedAnswer(),
+            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            ownDeviceId = "agt-1234abcd",
+            ownFingerprint = "a".repeat(64),
+            requestNonce = "nonce-000000000001",
+            nowMs = 1800000000_000
+        )
+        assertTrue(verdict is NodeActivation.Verdict.Accepted)
+    }
+
+    @Test
+    fun swappedTokenFailsVerification() {
+        val answer = signedAnswer().copy(firebaseToken = "swapped-token")
+        val verdict = NodeActivation.verifyAnswer(
+            answer = answer,
+            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            ownDeviceId = "agt-1234abcd",
+            ownFingerprint = "a".repeat(64),
+            requestNonce = "nonce-000000000001",
+            nowMs = 1800000000_000
+        )
+        assertTrue(verdict is NodeActivation.Verdict.Refused)
+        assertEquals(
+            NodeActivation.Refusal.BAD_SIGNATURE,
+            (verdict as NodeActivation.Verdict.Refused).refusal
+        )
+    }
+
+    @Test
+    fun wrongNonceAndWrongNodeAreRefused() {
+        val wrongNonce = NodeActivation.verifyAnswer(
+            answer = signedAnswer(nonce = "nonce-000000000099"),
+            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            ownDeviceId = "agt-1234abcd",
+            ownFingerprint = "a".repeat(64),
+            requestNonce = "nonce-000000000001",
+            nowMs = 1800000000_000
+        )
+        assertEquals(
+            NodeActivation.Refusal.WRONG_NONCE,
+            (wrongNonce as NodeActivation.Verdict.Refused).refusal
+        )
+        val wrongNode = NodeActivation.verifyAnswer(
+            answer = signedAnswer(deviceId = "agt-other999"),
+            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            ownDeviceId = "agt-1234abcd",
+            ownFingerprint = "a".repeat(64),
+            requestNonce = "nonce-000000000001",
+            nowMs = 1800000000_000
+        )
+        assertEquals(
+            NodeActivation.Refusal.WRONG_NODE,
+            (wrongNode as NodeActivation.Verdict.Refused).refusal
+        )
+    }
+
+    @Test
+    fun deadKeyAndBadHostnameAreRefused() {
+        val dead = NodeActivation.verifyAnswer(
+            answer = signedAnswer(firebaseExpiresAtSec = 1799990000),
+            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            ownDeviceId = "agt-1234abcd",
+            ownFingerprint = "a".repeat(64),
+            requestNonce = "nonce-000000000001",
+            nowMs = 1800000000_000
+        )
+        assertEquals(
+            NodeActivation.Refusal.STALE_KEY,
+            (dead as NodeActivation.Verdict.Refused).refusal
+        )
+        val badHost = NodeActivation.verifyAnswer(
+            answer = signedAnswer(hostname = "termux.novamail.store"),
+            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            ownDeviceId = "agt-1234abcd",
+            ownFingerprint = "a".repeat(64),
+            requestNonce = "nonce-000000000001",
+            nowMs = 1800000000_000
+        )
+        assertEquals(
+            NodeActivation.Refusal.BAD_HOSTNAME,
+            (badHost as NodeActivation.Verdict.Refused).refusal
+        )
+    }
+
+    @Test
+    fun pendingAnswerCarriesNoSecretsAndVerifies() {
+        val verdict = NodeActivation.verifyAnswer(
+            answer = signedAnswer(
+                status = "pending",
+                hostname = null,
+                firebaseToken = null,
+                firebaseExpiresAtSec = 0,
+                tunnelToken = null
+            ),
+            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            ownDeviceId = "agt-1234abcd",
+            ownFingerprint = "a".repeat(64),
+            requestNonce = "nonce-000000000001",
+            nowMs = 1800000000_000
+        )
+        assertTrue(verdict is NodeActivation.Verdict.Accepted)
+    }
+
+    @Test
+    fun renewalDecisionHealsMissingAndDamagedKeys() {
+        val now = 1800000000_000
+        assertTrue(NodeActivation.firebaseNeedsRenewal(null, null, now))
+        assertTrue(NodeActivation.firebaseNeedsRenewal("", now + 3600_000, now))
+        assertTrue(NodeActivation.firebaseNeedsRenewal("token", null, now))
+        assertTrue(
+            NodeActivation.firebaseNeedsRenewal("token", now + 10 * 60_000, now)
+        )
+        assertFalse(
+            NodeActivation.firebaseNeedsRenewal("token", now + 50 * 60_000, now)
+        )
+    }
+
+    @Test
+    fun sleepAndBackoffStayBounded() {
+        val now = 1800000000_000
+        val sleep = NodeActivation.activeSleepMs(1800003600, now)
+        assertTrue(sleep in NodeActivation.FAILURE_FIRST_MS..NodeActivation.ACTIVE_CHECK_CAP_MS)
+        assertEquals(
+            NodeActivation.FAILURE_FIRST_MS,
+            NodeActivation.activeSleepMs(1799990000, now)
+        )
+        var backoff = NodeActivation.FAILURE_FIRST_MS
+        repeat(20) { backoff = NodeActivation.nextFailureMs(backoff) }
+        assertEquals(NodeActivation.FAILURE_CAP_MS, backoff)
+    }
+
+    @Test
+    fun tunnelTokenAskedOnlyWhenMissing() {
+        assertTrue(NodeActivation.needsTunnelToken(null, null))
+        assertTrue(
+            NodeActivation.needsTunnelToken("token", "termux.novamail.store")
+        )
+        assertFalse(
+            NodeActivation.needsTunnelToken(
+                "token", "nabcdef012345-agt.novamail.store"
+            )
+        )
+    }
+}

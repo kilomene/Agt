@@ -33,6 +33,19 @@ object AgtConfig {
     // token at the Identity Toolkit endpoint.
     const val FIREBASE_API_KEY = "AIzaSyDk9Ic4pbQglf0kyIBa_oLGmu5iHbnWFFI"
     const val TUNNEL_HOSTNAME = "termux.novamail.store"
+    // Node self activation. The issuer is the always on service
+    // that registers a fresh node, mints its Firebase key, and
+    // provisions its own tunnel and family dashboard hostname,
+    // so no keeper on another machine is in the road. The app
+    // carries the issuer public key only. The Firebase service
+    // account and the Cloudflare API token live in the issuer
+    // alone and never ship in the APK. An empty public key means
+    // the issuer is not deployed for this build yet, and the
+    // activation loop stays dormant while the legacy roads
+    // carry the phone exactly as before. Setting this key is
+    // the deliberate switch that turns self activation on.
+    const val ACTIVATION_BASE_URL = "https://activate.novamail.store"
+    const val ACTIVATION_ISSUER_PUBLIC_KEY = ""
     // The Linux bootstrap ships inside the APK as a single asset:
     // a zip of native bionic binaries cross-compiled for this app's
     // own prefix (bash, busybox, libncurses; see NativeLinux and

@@ -54,7 +54,12 @@ class TunnelLeg(
         TunnelPlan.DEFAULT_PROTOCOL
     },
     private val onDrop: ((TunnelPlan.Protocol) -> Unit)? = null,
-    private val onReconnect: ((TunnelPlan.Protocol, Long) -> Unit)? = null
+    private val onReconnect: ((TunnelPlan.Protocol, Long) -> Unit)? = null,
+    // The hostname this node's tunnel answers as. A node that
+    // activated itself carries its own family dashboard
+    // hostname. Until then the shared legacy hostname stands,
+    // so the live phone keeps its current address untouched.
+    private val hostnameProvider: () -> String = { AgtConfig.TUNNEL_HOSTNAME }
 ) {
     enum class State { OFF, STARTING, CONNECTED, ERROR, NOT_CONFIGURED }
 
@@ -298,7 +303,7 @@ class TunnelLeg(
         _connectionCount.value = 0
         probeFailures = 0
         _state.value = State.STARTING
-        _detail.value = "Starting tunnel to ${AgtConfig.TUNNEL_HOSTNAME}"
+        _detail.value = "Starting tunnel to ${hostnameProvider()}"
         scope.launch(Dispatchers.IO) {
             launchGeneration(scope, token, gen, protocol, bin, prootBin)
         }
@@ -360,7 +365,7 @@ class TunnelLeg(
                             probeFailures = 0
                             _state.value = State.CONNECTED
                             _detail.value =
-                                "Connected as ${AgtConfig.TUNNEL_HOSTNAME}"
+                                "Connected as ${hostnameProvider()}"
                             if (verdict.reconnectMs > 0L) {
                                 try {
                                     onReconnect?.invoke(protocol, verdict.reconnectMs)
@@ -468,7 +473,7 @@ class TunnelLeg(
                     ) {
                         _state.value = State.CONNECTED
                         _detail.value =
-                            "Connected as ${AgtConfig.TUNNEL_HOSTNAME}"
+                            "Connected as ${hostnameProvider()}"
                         probeFailures = 0
                     }
                     val probe = probeEdge(protocol)

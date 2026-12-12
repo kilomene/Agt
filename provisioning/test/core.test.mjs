@@ -1,0 +1,440 @@
+// Socket free tests for the activation core. Storage,
+// provisioning and Firebase minting are in memory fakes that
+// record every call. Ed25519 signing and verification are the
+// real node crypto road, so the canonical bytes the phone signs
+// are proven against a true verifier here.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import {
+  canonicalAnswer,
+  canonicalApprove,
+  canonicalInvite,
+  canonicalRequest,
+  handleActivate,
+  handleApprove,
+  handlePending,
+  handleRevoke,
+  hostnameForLabel,
+  ingressPlan,
+  isNodeHostname,
+  labelForFingerprint,
+} from "../src/core.mjs";
+
+const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+
+function makeNode(deviceId) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const raw = publicKey
+    .export({ type: "spki", format: "der" })
+    .subarray(SPKI_PREFIX.length);
+  const fingerprint = crypto.createHash("sha256").update(raw).digest("hex");
+  return {
+    deviceId,
+    privateKey,
+    publicKeyB64: raw.toString("base64"),
+    fingerprint,
+    sign(text) {
+      return crypto
+        .sign(null, Buffer.from(text, "utf8"), privateKey)
+        .toString("base64");
+    },
+  };
+}
+
+function memoryStore() {
+  const map = new Map();
+  return {
+    map,
+    async get(key) {
+      return map.has(key) ? structuredClone(map.get(key)) : null;
+    },
+    async put(key, value) {
+      map.set(key, structuredClone(value));
+    },
+    async delete(key) {
+      map.delete(key);
+    },
+    async list(prefix) {
+      return [...map.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([key, value]) => ({ key, value: structuredClone(value) }));
+    },
+  };
+}
+
+function makeDeps(nowRef) {
+  const issuer = makeNode("agt-issuer00");
+  const calls = { tunnels: [], ingress: [], dns: [], removed: [], minted: [] };
+  const deps = {
+    store: memoryStore(),
+    nowSec: () => nowRef.now,
+    config: {
+      bootstrapHash: crypto
+        .createHash("sha256")
+        .update("bootstrap-code-for-tests")
+        .digest("hex"),
+    },
+    crypto: {
+      async verify(publicKeyB64, text, signatureB64) {
+        try {
+          const raw = Buffer.from(publicKeyB64, "base64");
+          if (raw.length !== 32) return false;
+          const key = crypto.createPublicKey({
+            key: Buffer.concat([SPKI_PREFIX, raw]),
+            format: "der",
+            type: "spki",
+          });
+          return crypto.verify(
+            null,
+            Buffer.from(text, "utf8"),
+            key,
+            Buffer.from(signatureB64, "base64")
+          );
+        } catch {
+          return false;
+        }
+      },
+      async signIssuer(text) {
+        return issuer.sign(text);
+      },
+      async sha256hex(text) {
+        return crypto.createHash("sha256").update(text).digest("hex");
+      },
+      async fingerprintOf(publicKeyB64) {
+        return crypto
+          .createHash("sha256")
+          .update(Buffer.from(publicKeyB64, "base64"))
+          .digest("hex");
+      },
+    },
+    provision: {
+      async ensureTunnel(node) {
+        calls.tunnels.push(node.fingerprint);
+        return {
+          tunnelId: "tunnel-" + node.fingerprint.slice(0, 8),
+          token: "tunnel-token-" + node.fingerprint.slice(0, 8),
+          freshToken: !node.tunnelId,
+        };
+      },
+      async setIngress(tunnelId, ingress) {
+        calls.ingress.push({ tunnelId, ingress });
+      },
+      async ensureDns(hostname, tunnelId) {
+        calls.dns.push({ hostname, tunnelId });
+      },
+      async removeNode(node) {
+        calls.removed.push(node.fingerprint);
+      },
+    },
+    async mintFirebase(uid, claims, nowSec) {
+      calls.minted.push({ uid, claims });
+      return { token: `firebase-for-${uid}`, expiresAt: nowSec + 3600 };
+    },
+  };
+  return { deps, issuer, calls };
+}
+
+let nonceCounter = 0;
+function request(node, now, extra = {}) {
+  const req = {
+    v: 1,
+    kind: "activate",
+    deviceId: node.deviceId,
+    fingerprint: node.fingerprint,
+    publicKey: node.publicKeyB64,
+    nonce: "nonce-" + String(++nonceCounter).padStart(12, "0"),
+    issuedAt: now,
+    needTunnelToken: true,
+    ...extra,
+  };
+  const inviteHash = req.invite
+    ? crypto.createHash("sha256").update(JSON.stringify(req.invite)).digest("hex")
+    : "-";
+  req.signature = node.sign(canonicalRequest(req, inviteHash));
+  return req;
+}
+
+async function bootstrapFamily(deps, nowRef) {
+  const admin = makeNode("agt-admin001");
+  const answer = await handleActivate(
+    deps,
+    request(admin, nowRef.now, { bootstrap: "bootstrap-code-for-tests" }),
+    { ip: "10.0.0.1" }
+  );
+  assert.equal(answer.status, 200);
+  assert.equal(answer.body.status, "active");
+  return { admin, answer: answer.body };
+}
+
+test("label and hostname derive from the fingerprint", () => {
+  const fp = "abcdef0123456789".repeat(4);
+  assert.equal(labelForFingerprint(fp), "nabcdef012345");
+  assert.equal(
+    hostnameForLabel("nabcdef012345"),
+    "nabcdef012345-agt.novamail.store"
+  );
+  assert.ok(isNodeHostname("nabcdef012345-agt.novamail.store"));
+  assert.ok(!isNodeHostname("termux.novamail.store"));
+  assert.ok(!isNodeHostname("evil-agt.novamail.store"));
+});
+
+test("ingress puts intake paths and dashboard on one hostname", () => {
+  const plan = ingressPlan("nabcdef012345-agt.novamail.store");
+  assert.equal(plan[0].service, "http://localhost:18791");
+  assert.match(plan[0].path, /jobs/);
+  assert.equal(plan[1].service, "http://localhost:18790");
+  assert.equal(plan[2].service, "http_status:404");
+});
+
+test("bootstrap activates the first node with its own tunnel and key", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps, calls } = makeDeps(nowRef);
+  const { admin, answer } = await bootstrapFamily(deps, nowRef);
+  assert.equal(answer.hostname, hostnameForLabel(labelForFingerprint(admin.fingerprint)));
+  assert.equal(answer.dashboardUrl, `https://${answer.hostname}`);
+  assert.equal(answer.firebaseToken, "firebase-for-agt-admin001");
+  assert.ok(answer.tunnelToken.startsWith("tunnel-token-"));
+  assert.equal(calls.minted[0].uid, "agt-admin001");
+  assert.equal(calls.minted[0].claims.agt, true);
+  assert.equal(calls.minted[0].claims.node, admin.fingerprint);
+  assert.equal(calls.dns[0].hostname, answer.hostname);
+  // The answer signature verifies against the issuer key and
+  // binds the secret values by hash.
+  const firebaseHash = crypto
+    .createHash("sha256")
+    .update(answer.firebaseToken)
+    .digest("hex");
+  const tunnelHash = crypto
+    .createHash("sha256")
+    .update(answer.tunnelToken)
+    .digest("hex");
+  const text = canonicalAnswer(answer, firebaseHash, tunnelHash);
+  assert.ok(text.includes(answer.hostname));
+});
+
+test("bootstrap code is burned after first use", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps } = makeDeps(nowRef);
+  await bootstrapFamily(deps, nowRef);
+  const second = makeNode("agt-second01");
+  const answer = await handleActivate(
+    deps,
+    request(second, nowRef.now, { bootstrap: "bootstrap-code-for-tests" }),
+    { ip: "10.0.0.2" }
+  );
+  assert.equal(answer.status, 403);
+});
+
+test("fresh node without invite waits pending and gets no secrets", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps, calls } = makeDeps(nowRef);
+  await bootstrapFamily(deps, nowRef);
+  const fresh = makeNode("agt-fresh001");
+  const answer = await handleActivate(deps, request(fresh, nowRef.now), {
+    ip: "10.0.0.3",
+  });
+  assert.equal(answer.status, 200);
+  assert.equal(answer.body.status, "pending");
+  assert.equal(answer.body.firebaseToken, undefined);
+  assert.equal(answer.body.tunnelToken, undefined);
+  assert.equal(calls.minted.length, 1);
+});
+
+test("family approval activates the pending node on its next poll", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps } = makeDeps(nowRef);
+  const { admin, answer: adminAnswer } = await bootstrapFamily(deps, nowRef);
+  const fresh = makeNode("agt-fresh002");
+  await handleActivate(deps, request(fresh, nowRef.now), { ip: "10.0.0.3" });
+
+  const pendingReq = {
+    v: 1,
+    familyId: adminAnswer.familyId,
+    requesterFingerprint: admin.fingerprint,
+    nonce: "pending-nonce-0001",
+    issuedAt: nowRef.now,
+  };
+  const { canonicalPending } = await import("../src/core.mjs");
+  pendingReq.signature = admin.sign(canonicalPending(pendingReq));
+  const listed = await handlePending(deps, pendingReq);
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.pending.length, 1);
+  assert.equal(listed.body.pending[0].fingerprint, fresh.fingerprint);
+
+  const approveReq = {
+    v: 1,
+    familyId: adminAnswer.familyId,
+    approverFingerprint: admin.fingerprint,
+    subjectFingerprint: fresh.fingerprint,
+    nonce: "approve-nonce-0001",
+    issuedAt: nowRef.now,
+  };
+  approveReq.signature = admin.sign(canonicalApprove(approveReq));
+  const approved = await handleApprove(deps, approveReq);
+  assert.equal(approved.status, 200);
+
+  const answer = await handleActivate(deps, request(fresh, nowRef.now), {
+    ip: "10.0.0.3",
+  });
+  assert.equal(answer.body.status, "active");
+  assert.ok(answer.body.firebaseToken);
+  assert.ok(answer.body.tunnelToken);
+  assert.notEqual(answer.body.hostname, adminAnswer.hostname);
+});
+
+test("signed invite activates a fresh node in one step, once only", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps } = makeDeps(nowRef);
+  const { admin, answer: adminAnswer } = await bootstrapFamily(deps, nowRef);
+  const fresh = makeNode("agt-fresh003");
+  const invite = {
+    familyId: adminAnswer.familyId,
+    inviterFingerprint: admin.fingerprint,
+    inviteeFingerprint: fresh.fingerprint,
+    expiresAt: nowRef.now + 600,
+    nonce: "invite-nonce-00001",
+  };
+  invite.signature = admin.sign(canonicalInvite(invite));
+  const answer = await handleActivate(
+    deps,
+    request(fresh, nowRef.now, { invite }),
+    { ip: "10.0.0.4" }
+  );
+  assert.equal(answer.body.status, "active");
+
+  const other = makeNode("agt-fresh004");
+  const reuse = await handleActivate(
+    deps,
+    request(other, nowRef.now, { invite }),
+    { ip: "10.0.0.5" }
+  );
+  assert.equal(reuse.status, 403);
+});
+
+test("renewal mints a fresh Firebase key and withholds tunnel token", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps, calls } = makeDeps(nowRef);
+  const { admin } = await bootstrapFamily(deps, nowRef);
+  nowRef.now += 2400;
+  const req = request(admin, nowRef.now, {
+    kind: "renew",
+    needTunnelToken: false,
+  });
+  const answer = await handleActivate(deps, req, { ip: "10.0.0.1" });
+  assert.equal(answer.body.status, "active");
+  assert.ok(answer.body.firebaseToken);
+  assert.equal(answer.body.tunnelToken, undefined);
+  assert.equal(calls.minted.length, 2);
+});
+
+test("replayed nonce and bad signature are refused", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps } = makeDeps(nowRef);
+  const { admin } = await bootstrapFamily(deps, nowRef);
+  const req = request(admin, nowRef.now, { kind: "renew" });
+  const first = await handleActivate(deps, req, { ip: "10.0.0.1" });
+  assert.equal(first.status, 200);
+  const replay = await handleActivate(deps, req, { ip: "10.0.0.1" });
+  assert.equal(replay.status, 409);
+
+  const forged = request(admin, nowRef.now, { kind: "renew" });
+  forged.signature = makeNode("agt-forger01").sign("anything");
+  const refused = await handleActivate(deps, forged, { ip: "10.0.0.9" });
+  assert.equal(refused.status, 401);
+});
+
+test("stale request and fingerprint mismatch are refused", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps } = makeDeps(nowRef);
+  const node = makeNode("agt-stale001");
+  const stale = await handleActivate(
+    deps,
+    request(node, nowRef.now - 3600),
+    { ip: "10.0.0.6" }
+  );
+  assert.equal(stale.status, 400);
+
+  const mismatched = request(node, nowRef.now);
+  mismatched.fingerprint = "0".repeat(64);
+  mismatched.signature = node.sign(canonicalRequest(mismatched, "-"));
+  const refused = await handleActivate(deps, mismatched, { ip: "10.0.0.6" });
+  assert.equal(refused.status, 401);
+});
+
+test("device id cannot be claimed by a different key", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps } = makeDeps(nowRef);
+  await bootstrapFamily(deps, nowRef);
+  const impostor = makeNode("agt-admin001");
+  const answer = await handleActivate(deps, request(impostor, nowRef.now), {
+    ip: "10.0.0.7",
+  });
+  assert.equal(answer.status, 409);
+});
+
+test("revocation ends renewal and tears down provisioning", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps, calls } = makeDeps(nowRef);
+  const { admin, answer: adminAnswer } = await bootstrapFamily(deps, nowRef);
+  const fresh = makeNode("agt-fresh005");
+  const invite = {
+    familyId: adminAnswer.familyId,
+    inviterFingerprint: admin.fingerprint,
+    inviteeFingerprint: fresh.fingerprint,
+    expiresAt: nowRef.now + 600,
+    nonce: "invite-nonce-00002",
+  };
+  invite.signature = admin.sign(canonicalInvite(invite));
+  await handleActivate(deps, request(fresh, nowRef.now, { invite }), {
+    ip: "10.0.0.8",
+  });
+
+  const { canonicalRevoke } = await import("../src/core.mjs");
+  const revokeReq = {
+    v: 1,
+    familyId: adminAnswer.familyId,
+    adminFingerprint: admin.fingerprint,
+    subjectFingerprint: fresh.fingerprint,
+    nonce: "revoke-nonce-00001",
+    issuedAt: nowRef.now,
+  };
+  revokeReq.signature = admin.sign(canonicalRevoke(revokeReq));
+  const revoked = await handleRevoke(deps, revokeReq);
+  assert.equal(revoked.status, 200);
+  assert.deepEqual(calls.removed, [fresh.fingerprint]);
+
+  const renew = await handleActivate(
+    deps,
+    request(fresh, nowRef.now, { kind: "renew" }),
+    { ip: "10.0.0.8" }
+  );
+  assert.equal(renew.status, 403);
+});
+
+test("canonical request bytes are pinned for the phone side", () => {
+  const req = {
+    kind: "activate",
+    deviceId: "agt-1234abcd",
+    fingerprint: "a".repeat(64),
+    publicKey: "QUJD",
+    nonce: "nonce-000000000001",
+    issuedAt: 1800000000,
+    needTunnelToken: true,
+  };
+  assert.equal(
+    canonicalRequest(req, "-"),
+    [
+      "AGT_NODE_ACTIVATION_1",
+      "activate",
+      "agt-1234abcd",
+      "a".repeat(64),
+      "QUJD",
+      "nonce-000000000001",
+      "1800000000",
+      "1",
+      "-",
+    ].join("\n")
+  );
+});

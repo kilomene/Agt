@@ -278,7 +278,25 @@ data class AgtSettings(
     // per protocol, persisted so the protocol choice can
     // be judged from evidence. Null until first measured.
     val tunnelStatsQuic: String? = null,
-    val tunnelStatsHttp2: String? = null
+    val tunnelStatsHttp2: String? = null,
+    // Node self activation state. All nullable because settings
+    // files written before activation existed carry none of
+    // these fields, and Gson does not apply Kotlin defaults on
+    // those files. nodeTunnelToken and nodeTunnelHostname are
+    // this node's own tunnel, issued by the activation issuer
+    // and preferred over the shared baked tunnel the moment
+    // they land. nodeFamilyId names the family this node
+    // activated into. activationInvite holds one signed family
+    // invite waiting to be presented, cleared once active.
+    // activationBootstrap holds the one time bootstrap code for
+    // the very first node, cleared the moment activation lands
+    // so no standing shared secret survives on the phone.
+    val nodeTunnelToken: String? = null,
+    val nodeTunnelHostname: String? = null,
+    val nodeFamilyId: String? = null,
+    val activationState: String? = null,
+    val activationInvite: String? = null,
+    val activationBootstrap: String? = null
 )
 
 class AgtStore(context: Context) {

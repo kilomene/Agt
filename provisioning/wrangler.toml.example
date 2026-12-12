@@ -1,0 +1,19 @@
+name = "agt-node-activation"
+main = "src/worker.mjs"
+compatibility_date = "2026-12-01"
+
+# Fill these in at deploy time. Secrets go through
+# wrangler secret put, never into this file. See README.md.
+[vars]
+CF_ACCOUNT_ID = ""
+CF_ZONE_ID = ""
+
+[[kv_namespaces]]
+binding = "REGISTRY"
+id = ""
+
+# Route activate.novamail.store to this Worker in the
+# Cloudflare dashboard, or uncomment and fill the zone id.
+# [[routes]]
+# pattern = "activate.novamail.store"
+# zone_id = ""
