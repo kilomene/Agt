@@ -274,7 +274,8 @@ class PcMultiRoadTest {
             listOf("cord", "wifi", "internet"),
             promoted.roadsAvailable
         )
-        assertTrue(promoted.relayAvailable)
+        assertTrue(promoted.relayConfigured)
+        assertFalse(promoted.relayAvailable)
     }
 
     @Test
@@ -330,6 +331,11 @@ class PcMultiRoadTest {
         val computer = client.computers().single()
         assertEquals("internet", computer.linkRoad)
         assertEquals("192.168.1.50", computer.address)
+        assertTrue(computer.relayConfigured)
+        assertTrue(computer.relayAvailable)
+        assertTrue(computer.lastRelayPollMs > 0)
+        assertTrue(computer.lastRelayResultMs > 0)
+        assertEquals(0, computer.relayQueueDepth)
     }
 
     @Test

@@ -56,7 +56,11 @@ data class PcPairInfo(
     val pendingNodeName: String,
     val addresses: List<PcAddressInfo> = emptyList(),
     val roadsAvailable: List<String> = emptyList(),
-    val relayAvailable: Boolean = false
+    val relayAvailable: Boolean = false,
+    val relayConfigured: Boolean = false,
+    val lastRelayPollMs: Long = 0L,
+    val lastRelayResultMs: Long = 0L,
+    val relayQueueDepth: Int = 0
 )
 
 /** One road address the node named for itself, with the
@@ -83,7 +87,11 @@ data class PcComputerInfo(
     val state: String,
     val addresses: List<PcAddressInfo> = emptyList(),
     val roadsAvailable: List<String> = emptyList(),
-    val relayAvailable: Boolean = false
+    val relayAvailable: Boolean = false,
+    val relayConfigured: Boolean = false,
+    val lastRelayPollMs: Long = 0L,
+    val lastRelayResultMs: Long = 0L,
+    val relayQueueDepth: Int = 0
 )
 
 /** Audit chain checking on the phone side, using exactly
@@ -223,6 +231,8 @@ class PcNodeClient(
     private val relayLock = Object()
     private val relayQueue = mutableListOf<RelayWaiter>()
     private val relaySeenNonces = LinkedHashMap<String, Long>()
+    private val relayLastPollMs = mutableMapOf<String, Long>()
+    private val relayLastResultMs = mutableMapOf<String, Long>()
 
     init {
         dir.mkdirs()
@@ -554,15 +564,28 @@ class PcNodeClient(
             )
     }
 
+    private fun relayPolling(stored: Stored): Boolean {
+        if (stored.nodeId.isEmpty()) return false
+        val lastPoll = synchronized(relayLock) {
+            relayLastPollMs[stored.nodeId] ?: 0L
+        }
+        return lastPoll > 0 &&
+            System.currentTimeMillis() - lastPoll < 45_000L
+    }
+
     private fun stateWord(stored: Stored, selected: Boolean): String {
-        val age = System.currentTimeMillis() - stored.lastWordMs
+        val now = System.currentTimeMillis()
+        val age = now - stored.lastWordMs
+        val polling = relayPolling(stored)
         return when {
+            polling && selected -> "driving now"
+            polling -> "holding"
             selected && stored.lastWordMs > 0 && age < 10 * 60_000L ->
                 "driving now"
-            stored.lastWordMs > 0 && age < 6 * 60 * 60_000L -> "holding"
+            stored.lastWordMs > 0 && age < 10 * 60_000L -> "holding"
             stored.lastWordMs > 0 -> "asleep"
-            selected -> "driving now"
-            else -> "holding"
+            selected -> "asleep"
+            else -> "asleep"
         }
     }
 
@@ -584,7 +607,17 @@ class PcNodeClient(
                 state = stateWord(stored, selected),
                 addresses = stored.addresses,
                 roadsAvailable = roadsOf(stored),
-                relayAvailable = stored.nodeId.isNotEmpty()
+                relayAvailable = relayPolling(stored),
+                relayConfigured = stored.nodeId.isNotEmpty(),
+                lastRelayPollMs = synchronized(relayLock) {
+                    relayLastPollMs[stored.nodeId] ?: 0L
+                },
+                lastRelayResultMs = synchronized(relayLock) {
+                    relayLastResultMs[stored.nodeId] ?: 0L
+                },
+                relayQueueDepth = synchronized(relayLock) {
+                    relayQueue.count { it.nodeId == stored.nodeId }
+                }
             )
         }
     }
@@ -601,7 +634,25 @@ class PcNodeClient(
             pendingNodeName = pending?.nodeName ?: "",
             addresses = pair?.addresses ?: emptyList(),
             roadsAvailable = pair?.let { roadsOf(it) } ?: emptyList(),
-            relayAvailable = pair?.nodeId?.isNotEmpty() ?: false
+            relayAvailable = pair?.let { relayPolling(it) } ?: false,
+            relayConfigured = pair?.nodeId?.isNotEmpty() ?: false,
+            lastRelayPollMs = pair?.let {
+                synchronized(relayLock) {
+                    relayLastPollMs[it.nodeId] ?: 0L
+                }
+            } ?: 0L,
+            lastRelayResultMs = pair?.let {
+                synchronized(relayLock) {
+                    relayLastResultMs[it.nodeId] ?: 0L
+                }
+            } ?: 0L,
+            relayQueueDepth = pair?.let {
+                synchronized(relayLock) {
+                    relayQueue.count { waiter ->
+                        waiter.nodeId == it.nodeId
+                    }
+                }
+            } ?: 0
         )
     }
 
@@ -1429,7 +1480,20 @@ class PcNodeClient(
             relaySeenNonces[seenKey] = now + RELAY_FRESH_MS
         }
         return when (plain.text("action")) {
+            "heartbeat" -> {
+                synchronized(relayLock) {
+                    relayLastPollMs[nodeId] = now
+                }
+                JsonObject().apply {
+                    addProperty("ok", true)
+                    add("job", com.google.gson.JsonNull.INSTANCE)
+                    addProperty("words", "Relay heartbeat received.")
+                }
+            }
             "poll" -> {
+                synchronized(relayLock) {
+                    relayLastPollMs[nodeId] = now
+                }
                 val waiter = synchronized(relayLock) {
                     relayQueue.removeAll { it.deadlineMs <= now }
                     val found = relayQueue.firstOrNull {
@@ -1472,6 +1536,7 @@ class PcNodeClient(
                     refuse()
                 }
                 val waiter = synchronized(relayLock) {
+                    relayLastResultMs[nodeId] = now
                     val found = relayQueue.firstOrNull {
                         it.nodeId == nodeId && it.jobId == jobId
                     }

@@ -335,6 +335,22 @@ class PcService(private val client: PcNodeClient) {
                                 computer.relayAvailable
                             )
                             addProperty(
+                                "relayConfigured",
+                                computer.relayConfigured
+                            )
+                            addProperty(
+                                "lastRelayPollMs",
+                                computer.lastRelayPollMs
+                            )
+                            addProperty(
+                                "lastRelayResultMs",
+                                computer.lastRelayResultMs
+                            )
+                            addProperty(
+                                "relayQueueDepth",
+                                computer.relayQueueDepth
+                            )
+                            addProperty(
                                 "roadsWords", roadsWords(computer)
                             )
                         })
