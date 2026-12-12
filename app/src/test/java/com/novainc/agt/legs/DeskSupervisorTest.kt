@@ -302,4 +302,138 @@ class DeskSupervisorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun freshInstallWaitsForBootstrapInWordsThenStarts() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val starter = FakeStarter()
+        val setupCalls = AtomicInteger(0)
+        val bootstrapReady =
+            java.util.concurrent.atomic.AtomicBoolean(false)
+        val root = File(tmp.root, "desk-fresh-" + System.nanoTime())
+        val supervisor = DeskSupervisor(
+            deskRoot = root,
+            installer = okInstaller(root),
+            firstStartSetup = DeskSupervisor.FirstStartSetup { _, _ ->
+                setupCalls.incrementAndGet()
+                true
+            },
+            processStarter = starter,
+            healthProbe = { true },
+            setupVerifier = { true },
+            dataLinker = { _, _ -> },
+            supervisorScope = scope,
+            monitorDelayMs = 20,
+            initialBackoffMs = 10,
+            maxBackoffMs = 20,
+            healthTimeoutMs = 1_000,
+            healthPollMs = 5,
+            firstStartPrerequisite = {
+                if (bootstrapReady.get()) {
+                    null
+                } else {
+                    "waiting for the built in Linux bootstrap " +
+                        "to install before first desk setup"
+                }
+            }
+        )
+        try {
+            supervisor.start()
+            // The fresh phone race: the desk starts before the
+            // bootstrap install lands. That is a named wait in
+            // STARTING, never a FAILED desk, and neither setup
+            // nor the server is attempted early.
+            waitUntil("desk waiting in words") {
+                supervisor.state.value ==
+                    DeskSupervisor.State.STARTING &&
+                    (supervisor.lastError.value ?: "")
+                        .contains("waiting for the built in Linux")
+            }
+            assertEquals(0, setupCalls.get())
+            assertEquals(0, starter.count())
+            bootstrapReady.set(true)
+            waitUntil("desk running after bootstrap") {
+                starter.count() >= 1 &&
+                    supervisor.state.value ==
+                    DeskSupervisor.State.RUNNING
+            }
+            assertEquals(1, setupCalls.get())
+        } finally {
+            supervisor.stop()
+            scope.cancel()
+        }
+    }
+
+    private fun elfBytes(machine: Int): ByteArray {
+        val bytes = ByteArray(64)
+        bytes[0] = 0x7f
+        bytes[1] = 'E'.code.toByte()
+        bytes[2] = 'L'.code.toByte()
+        bytes[3] = 'F'.code.toByte()
+        bytes[4] = 2
+        bytes[5] = 1
+        bytes[18] = (machine and 0xff).toByte()
+        bytes[19] = ((machine shr 8) and 0xff).toByte()
+        return bytes
+    }
+
+    private fun bundleBytes(machine: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("pocketbase"))
+            zip.write(elfBytes(machine))
+            zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("start.sh"))
+            zip.write("#!/bin/sh\n".toByteArray())
+            zip.closeEntry()
+        }
+        return out.toByteArray()
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(bytes).joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun freshBundleExtractsExecutableAndRepairsExecBit() {
+        val root = File(tmp.root, "desk-bundle-" + System.nanoTime())
+        val bytes = bundleBytes(183)
+        val installer = AssetDeskBundleInstaller(
+            openBundle = { bytes.inputStream() },
+            deskRoot = root,
+            version = "test-v1",
+            sha256 = sha256Hex(bytes)
+        )
+        val dir = installer.ensureBundle()
+        val binary = File(dir, "pocketbase")
+        assertTrue(binary.isFile)
+        assertTrue(binary.canExecute())
+        // A restored files tree can lose the exec bit while the
+        // marker still reads installed: the next ensure repairs
+        // it in place instead of failing the desk start.
+        binary.setExecutable(false, false)
+        assertTrue(!binary.canExecute())
+        installer.ensureBundle()
+        assertTrue(binary.canExecute())
+    }
+
+    @Test
+    fun wrongArchitectureBundleIsRefusedInWords() {
+        val root = File(tmp.root, "desk-wrong-" + System.nanoTime())
+        val bytes = bundleBytes(62)
+        val installer = AssetDeskBundleInstaller(
+            openBundle = { bytes.inputStream() },
+            deskRoot = root,
+            version = "test-v1",
+            sha256 = sha256Hex(bytes)
+        )
+        try {
+            installer.ensureBundle()
+            throw AssertionError("wrong architecture bundle installed")
+        } catch (e: IllegalStateException) {
+            assertTrue(
+                (e.message ?: "").contains("not an AArch64 ELF")
+            )
+        }
+    }
 }

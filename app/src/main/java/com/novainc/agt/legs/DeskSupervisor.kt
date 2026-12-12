@@ -62,7 +62,17 @@ class DeskSupervisor(
     private val healthFailureLimit: Int = 3,
     private val stableRunMs: Long = 60_000L,
     val baseUrl: String = AgtConfig.DESK_BASE_URL,
-    private val credentialsStore: DeskCredentialsStore = DeskCredentialsStore(deskRoot)
+    private val credentialsStore: DeskCredentialsStore = DeskCredentialsStore(deskRoot),
+    /** First start prerequisite: null when ready, else the
+     * waiting reason in words. Only consulted before the setup
+     * marker exists, because only the first start setup needs
+     * the Linux bootstrap shell (it sources the secret file so
+     * the password never rides a command line); the desk server
+     * itself execs directly and needs no shell. On a fresh
+     * phone the desk supervisor starts before the bootstrap
+     * install finishes, and without this gate that race read as
+     * a cryptic desk failure instead of a named wait. */
+    private val firstStartPrerequisite: () -> String? = { null }
 ) {
     enum class State { STOPPED, STARTING, RUNNING, FAILED }
 
@@ -214,6 +224,24 @@ class DeskSupervisor(
                 dataDir.mkdirs()
                 dataLinker(bundleDir, dataDir)
                 if (!setupMarker.exists()) {
+                    val waiting = try {
+                        firstStartPrerequisite()
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (waiting != null) {
+                        // A named wait, not a failure: the
+                        // state stays STARTING, the reason is
+                        // carried in words, and the loop
+                        // re-asks after the initial backoff
+                        // without burning the failure backoff.
+                        _state.value = State.STARTING
+                        _lastError.value = waiting
+                        delay(initialBackoffMs)
+                        continue
+                    }
+                }
+                if (!setupMarker.exists()) {
                     if (!firstStartSetup.run(bundleDir, dataDir)) {
                         throw IllegalStateException("desk first start setup failed")
                     }
@@ -341,13 +369,21 @@ class DeskSupervisor(
                 deskRoot = root,
                 installer = installer,
                 firstStartSetup = NativeDeskFirstStartSetup(linux, credentialsStore),
-                processStarter = NativeDeskProcessStarter(linux),
+                processStarter = NativeDeskProcessStarter(),
                 healthProbe = { rawClient.health() },
                 setupVerifier = { rawClient.verifyCollections() },
                 dataLinker = { bundleDir, dataDir ->
                     linkDataDirWithOs(bundleDir, dataDir)
                 },
-                credentialsStore = credentialsStore
+                credentialsStore = credentialsStore,
+                firstStartPrerequisite = {
+                    if (linux.isInstalled()) {
+                        null
+                    } else {
+                        "waiting for the built in Linux bootstrap " +
+                            "to install before first desk setup"
+                    }
+                }
             )
         }
     }
@@ -439,6 +475,13 @@ class AssetDeskBundleInstaller(
         if (marker.exists() && File(target, "pocketbase").exists()) {
             val recorded = try { marker.readText() } catch (e: Exception) { "" }
             if (recorded.contains(version) && recorded.contains(sha256)) {
+                // Trusted extraction, untrusted exec bit: a
+                // backup restore or a copied files tree can
+                // land the binary without it, and the desk then
+                // fails to start on an install that reads as
+                // complete. Prove the architecture and repair
+                // the bit in place instead of re-extracting.
+                proveDeskBinary(File(target, "pocketbase"))
                 return target
             }
         }
@@ -460,7 +503,10 @@ class AssetDeskBundleInstaller(
                     val entry = zip.nextEntry ?: break
                     val out = File(staging, entry.name)
                     check(
-                        out.canonicalPath.startsWith(staging.canonicalPath)
+                        out.canonicalPath == staging.canonicalPath ||
+                            out.canonicalPath.startsWith(
+                                staging.canonicalPath + File.separator
+                            )
                     ) { "desk bundle entry escapes its root: ${entry.name}" }
                     if (entry.isDirectory) {
                         out.mkdirs()
@@ -480,6 +526,10 @@ class AssetDeskBundleInstaller(
                     zip.closeEntry()
                 }
             }
+            // The bundle pin proves the bytes; this proves the
+            // extracted desk can actually run on this phone
+            // before it is swapped into place as installed.
+            proveDeskBinary(File(staging, "pocketbase"))
             File(staging, MARKER).writeText("$version\n$sha256\n")
             target.deleteRecursively()
             if (!staging.renameTo(target)) {
@@ -490,6 +540,35 @@ class AssetDeskBundleInstaller(
         } catch (e: Exception) {
             staging.deleteRecursively()
             throw e
+        }
+    }
+
+    /** Prove the extracted desk binary: present, non empty,
+     * really AArch64, and executable, repairing the exec bit
+     * when the file is otherwise sound. Anything else throws
+     * in exact words so the supervisor reports the true fault
+     * instead of a bare failed start. */
+    private fun proveDeskBinary(binary: File) {
+        if (!binary.isFile || binary.length() == 0L) {
+            throw IllegalStateException(
+                "pocketbase binary missing from the desk bundle"
+            )
+        }
+        val machine = NativeProvisioning.elfMachine(binary)
+        if (machine != NativeProvisioning.ELF_MACHINE_AARCH64) {
+            throw IllegalStateException(
+                "pocketbase binary in the desk bundle is not an " +
+                    "AArch64 ELF" +
+                    (machine?.let { " (ELF machine $it)" } ?: "")
+            )
+        }
+        if (!binary.canExecute()) {
+            binary.setExecutable(true, false)
+        }
+        if (!binary.canExecute()) {
+            throw IllegalStateException(
+                "pocketbase binary in the desk bundle is not executable"
+            )
         }
     }
 
@@ -525,31 +604,65 @@ class NativeDeskFirstStartSetup(
             ),
             timeoutSec = 30
         )
-        return result.exitCode == 0
+        if (result.exitCode != 0) {
+            // The failure travels in words: exit code plus the
+            // tail of stderr. The secret is sourced by the
+            // shell and never appears in the command string, so
+            // nothing secret can ride this message.
+            val tail = (result.stderr + result.stdout)
+                .replace(Regex("\\s+"), " ").trim().takeLast(300)
+            throw IllegalStateException(
+                "desk first start setup failed (exit " +
+                    "${result.exitCode})" +
+                    if (tail.isNotEmpty()) ": $tail" else ""
+            )
+        }
+        return true
     }
 }
 
 /**
- * The desk server process, started by the stage 1 bundle's own
- * start.sh through the app's native process machinery (the same
- * bash and environment every deployment runs under), logging to
- * the desk log beside its data.
+ * The desk server process, execed directly from the bundle
+ * binary with the start.sh arguments owned by the app
+ * (NativeProvisioning.deskServeCommand), logging to the desk log
+ * beside its data through the same bounded rotating sink every
+ * native process uses. It deliberately does not ride the Linux
+ * bootstrap shell: the desk binary is a static AArch64
+ * executable, and on a fresh phone the bootstrap install is the
+ * one thing still in flight when the desk first starts, so a
+ * bash dependency here turned that ordinary race into a failed
+ * desk. Only the first start setup still uses the shell, to
+ * source the secret file, and the supervisor gates that one
+ * step on the bootstrap being installed.
  */
-class NativeDeskProcessStarter(
-    private val linux: NativeLinux
-) : DeskSupervisor.ProcessStarter {
+class NativeDeskProcessStarter : DeskSupervisor.ProcessStarter {
     override fun start(
         bundleDir: File,
         dataDir: File,
         logFile: File
     ): DeskSupervisor.DeskProcess {
         logFile.parentFile?.mkdirs()
-        val proc = linux.startBackground(
-            "exec bash ./start.sh",
-            bundleDir,
-            mapOf("HOME" to dataDir.absolutePath),
-            logFile
+        dataDir.mkdirs()
+        val pb = ProcessBuilder(
+            NativeProvisioning.deskServeCommand(bundleDir, dataDir)
         )
+        pb.directory(bundleDir)
+        pb.environment()["HOME"] = dataDir.absolutePath
+        pb.redirectErrorStream(true)
+        pb.redirectOutput(ProcessBuilder.Redirect.PIPE)
+        val proc = pb.start()
+        val sink = com.novainc.agt.linux.RotatingLogSink(
+            logFile, com.novainc.agt.core.AgentQuotas.maxLogBytes
+        )
+        com.novainc.agt.linux.BoundedPump.guardedThread("agt-desk-log") {
+            try {
+                com.novainc.agt.linux.BoundedPump.pumpLines(
+                    proc.inputStream
+                ) { line -> sink.writeLine(line) }
+            } finally {
+                sink.close()
+            }
+        }
         return object : DeskSupervisor.DeskProcess {
             override fun pid(): Long =
                 com.novainc.agt.linux.ProcessGuard.pidOf(proc)

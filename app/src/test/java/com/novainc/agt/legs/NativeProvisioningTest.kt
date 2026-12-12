@@ -1,0 +1,159 @@
+package com.novainc.agt.legs
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+/**
+ * Fresh install proof logic, off device and socket free: the
+ * verdicts a fresh phone install depends on, driven with
+ * synthetic ELF headers in a temp native library dir.
+ */
+class NativeProvisioningTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private fun elf(machine: Int): ByteArray {
+        val bytes = ByteArray(64)
+        bytes[0] = 0x7f
+        bytes[1] = 'E'.code.toByte()
+        bytes[2] = 'L'.code.toByte()
+        bytes[3] = 'F'.code.toByte()
+        bytes[4] = 2
+        bytes[5] = 1
+        bytes[18] = (machine and 0xff).toByte()
+        bytes[19] = ((machine shr 8) and 0xff).toByte()
+        return bytes
+    }
+
+    private fun writeBinary(
+        dir: File, name: String, machine: Int, executable: Boolean = true
+    ): File {
+        val file = File(dir, name)
+        file.writeBytes(elf(machine))
+        file.setExecutable(executable, false)
+        return file
+    }
+
+    @Test
+    fun completeArm64InstallProvesOk() {
+        val dir = tmp.newFolder("lib")
+        writeBinary(dir, "libcloudflared.so", 183)
+        writeBinary(dir, "libproot.so", 183)
+        writeBinary(dir, "libagtpty.so", 183, executable = false)
+        val checks = NativeProvisioning.assessNativeLibraryDir(
+            dir, listOf("arm64-v8a", "armeabi-v7a")
+        )
+        assertTrue(NativeProvisioning.allOk(checks))
+        assertTrue(
+            NativeProvisioning.summary(checks)
+                .contains("cloudflared")
+        )
+    }
+
+    @Test
+    fun missingCloudflaredIsNamedExactly() {
+        val dir = tmp.newFolder("lib")
+        writeBinary(dir, "libproot.so", 183)
+        val checks = NativeProvisioning.assessNativeLibraryDir(
+            dir, listOf("arm64-v8a"),
+            NativeProvisioning.TUNNEL_BINARIES
+        )
+        assertFalse(NativeProvisioning.allOk(checks))
+        val cloudflared = checks.first { it.name == "cloudflared" }
+        assertEquals(
+            NativeProvisioning.Problem.MISSING, cloudflared.problem
+        )
+        assertEquals(
+            "cloudflared binary missing from the app install",
+            cloudflared.detail
+        )
+    }
+
+    @Test
+    fun unsupportedPhoneArchitectureIsNotAPackagingFault() {
+        val dir = tmp.newFolder("lib")
+        val checks = NativeProvisioning.assessNativeLibraryDir(
+            dir, listOf("armeabi-v7a"),
+            NativeProvisioning.TUNNEL_BINARIES
+        )
+        assertTrue(checks.all {
+            it.problem == NativeProvisioning.Problem.UNSUPPORTED_ABI
+        })
+        assertTrue(
+            NativeProvisioning.summary(checks)
+                .contains("arm64-v8a native binaries only")
+        )
+    }
+
+    @Test
+    fun wrongArchitectureAndNonExecutableAreDistinct() {
+        val dir = tmp.newFolder("lib")
+        val x86 = writeBinary(dir, "libcloudflared.so", 62)
+        val wrong = NativeProvisioning.checkBinary(
+            "cloudflared", x86, listOf("arm64-v8a")
+        )
+        assertEquals(
+            NativeProvisioning.Problem.WRONG_ARCHITECTURE,
+            wrong.problem
+        )
+        val noExec = writeBinary(
+            dir, "libproot.so", 183, executable = false
+        )
+        val notExec = NativeProvisioning.checkBinary(
+            "proot", noExec, listOf("arm64-v8a")
+        )
+        assertEquals(
+            NativeProvisioning.Problem.NOT_EXECUTABLE,
+            notExec.problem
+        )
+    }
+
+    @Test
+    fun emptyAndNonElfFilesFailTheProof() {
+        val dir = tmp.newFolder("lib")
+        val empty = File(dir, "libcloudflared.so").apply {
+            writeBytes(ByteArray(0))
+            setExecutable(true, false)
+        }
+        assertEquals(
+            NativeProvisioning.Problem.EMPTY,
+            NativeProvisioning.checkBinary(
+                "cloudflared", empty, listOf("arm64-v8a")
+            ).problem
+        )
+        val text = File(dir, "libproot.so").apply {
+            writeText("not a binary")
+            setExecutable(true, false)
+        }
+        assertEquals(
+            NativeProvisioning.Problem.WRONG_ARCHITECTURE,
+            NativeProvisioning.checkBinary(
+                "proot", text, listOf("arm64-v8a")
+            ).problem
+        )
+    }
+
+    @Test
+    fun deskServeCommandMatchesTheBundleStartScript() {
+        val bundle = File("/data/files/desk/bundles/v2")
+        val data = File("/data/files/desk/pb_data")
+        assertEquals(
+            listOf(
+                "/data/files/desk/bundles/v2/pocketbase",
+                "serve",
+                "--http=127.0.0.1:18090",
+                "--dir=/data/files/desk/pb_data",
+                "--hooksDir=/data/files/desk/bundles/v2/pb_hooks",
+                "--migrationsDir=" +
+                    "/data/files/desk/bundles/v2/pb_migrations"
+            ),
+            NativeProvisioning.deskServeCommand(bundle, data)
+        )
+    }
+}

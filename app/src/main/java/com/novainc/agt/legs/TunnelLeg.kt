@@ -261,15 +261,32 @@ class TunnelLeg(
             return
         }
         val bin = binary()
-        if (!bin.exists()) {
-            _state.value = State.ERROR
-            _detail.value = "cloudflared binary missing from the app install"
-            return
-        }
         val prootBin = prootBinary()
-        if (!prootBin.exists()) {
+        // Fresh install proof, not a bare exists() check: the
+        // binaries must be present, executable and really
+        // AArch64, and the phone architecture must be one the
+        // build carries. A failure here used to be terminal
+        // (state ERROR, nothing ever re-asked), so a fresh
+        // install whose native extraction had not landed, or an
+        // update that repaired the install, stayed dead until a
+        // human restarted the leg. Now the exact verdict is
+        // reported and the start retries on the same backoff a
+        // cloudflared exit earns.
+        val proof = NativeProvisioning.assessNativeLibraryDir(
+            File(context.applicationInfo.nativeLibraryDir),
+            android.os.Build.SUPPORTED_ABIS?.toList() ?: emptyList(),
+            NativeProvisioning.TUNNEL_BINARIES
+        )
+        if (!NativeProvisioning.allOk(proof)) {
             _state.value = State.ERROR
-            _detail.value = "proot binary missing from the app install"
+            _detail.value = NativeProvisioning.summary(proof) + "; retrying"
+            appendTunnelLog(_detail.value)
+            val waitMs = restartBackoffMs
+            restartBackoffMs = TunnelPlan.nextBackoffMs(restartBackoffMs)
+            scope.launch {
+                delay(waitMs)
+                if (generation.isCurrent(gen) && !stopped) start(scope, token)
+            }
             return
         }
         val protocol = try {

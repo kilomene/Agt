@@ -31,6 +31,40 @@ android {
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${System.getenv("SUPABASE_ANON_KEY") ?: ""}\"")
         buildConfigField("String", "TUNNEL_TOKEN", "\"${System.getenv("TUNNEL_TOKEN") ?: ""}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Every native binary in the tree (cloudflared, proot,
+        // libagtpty, the Linux bootstrap, the PocketBase desk) is
+        // an arm64 build; there is no armv7 or x86 variant. The
+        // APK therefore declares arm64-v8a as its only ABI, so it
+        // cannot install on a phone where the native library dir
+        // would stand empty and the tunnel would report
+        // "cloudflared binary missing from the app install".
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    // The native binaries and the Linux bootstrap are staged by
+    // Gradle itself (stageAgtNativeBinaries below), into generated
+    // source dirs, on EVERY build road: local, CI and the store
+    // rebuild alike. They used to be copied into jniLibs and
+    // assets by one CI workflow shell step only, so any build that
+    // did not pass through that exact step silently produced an
+    // APK with no libcloudflared.so, no libproot.so, no
+    // libagtpty.so and no bootstrap zip, and a fresh phone
+    // install of that APK could never start the tunnel or the
+    // PocketBase desk. Staging here, with sha256 pins verified
+    // before packaging, makes a binary-less APK unbuildable.
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir(
+                project.layout.buildDirectory
+                    .dir("generated/agtNative/jniLibs").get().asFile
+            )
+            assets.srcDir(
+                project.layout.buildDirectory
+                    .dir("generated/agtNative/assets").get().asFile
+            )
+        }
     }
 
     // Permanent signing identity (v1.6.14): CI materializes ONE fixed
@@ -103,6 +137,137 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+}
+
+// Stage and pin-verify the native binaries and the Linux
+// bootstrap. The pins for the bootstrap and the desk bundle must
+// stay in step with AgtConfig.BOOTSTRAP_SHA256 and
+// AgtConfig.DESK_BUNDLE_SHA256; the desk bundle asset itself is
+// tracked in src/main/assets and verified here so a swapped or
+// corrupted bundle fails the build instead of the fresh phone.
+val stageAgtNativeBinaries by tasks.registering {
+    description = "Stage pin-verified arm64 native binaries and bootstrap"
+    group = "build"
+    val repoRoot = rootProject.projectDir
+    val jniOut = layout.buildDirectory.dir(
+        "generated/agtNative/jniLibs/arm64-v8a"
+    )
+    val assetsOut = layout.buildDirectory.dir("generated/agtNative/assets")
+    val cloudflaredParts = listOf(
+        "native-binaries/cloudflared-arm64.part00",
+        "native-binaries/cloudflared-arm64.part01",
+        "native-binaries/cloudflared-arm64.part02"
+    ).map { File(repoRoot, it) }
+    val bootstrapParts = listOf(
+        "native-bootstrap/bootstrap-aarch64.zip.part1",
+        "native-bootstrap/bootstrap-aarch64.zip.part2"
+    ).map { File(repoRoot, it) }
+    val proot = File(repoRoot, "native-binaries/proot-aarch64")
+    val agtpty = File(repoRoot, "native-binaries/libagtpty.so")
+    val deskBundle = File(projectDir, "src/main/assets/desk.bundle")
+    inputs.files(cloudflaredParts + bootstrapParts + proot + agtpty + deskBundle)
+    outputs.dir(jniOut)
+    outputs.dir(assetsOut)
+    doLast {
+        fun sha256(bytes: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(bytes).joinToString("") { "%02x".format(it) }
+        fun joined(parts: List<File>, what: String): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            for (part in parts) {
+                check(part.isFile) { "$what part missing from the repo: $part" }
+                out.write(part.readBytes())
+            }
+            return out.toByteArray()
+        }
+        fun pinned(bytes: ByteArray, pin: String, what: String): ByteArray {
+            val got = sha256(bytes)
+            check(got == pin) {
+                "$what checksum mismatch: packaged bytes do not match " +
+                    "the pin (got $got)"
+            }
+            return bytes
+        }
+        fun aarch64Elf(bytes: ByteArray, what: String): ByteArray {
+            check(bytes.size >= 20 &&
+                bytes[0] == 0x7f.toByte() &&
+                bytes[1] == 'E'.code.toByte() &&
+                bytes[2] == 'L'.code.toByte() &&
+                bytes[3] == 'F'.code.toByte()
+            ) { "$what is not an ELF binary" }
+            val lo = bytes[18].toInt() and 0xff
+            val hi = bytes[19].toInt() and 0xff
+            val machine = if (bytes[5].toInt() == 2) {
+                hi or (lo shl 8)
+            } else {
+                lo or (hi shl 8)
+            }
+            check(machine == 183) {
+                "$what is not an AArch64 ELF (ELF machine $machine)"
+            }
+            return bytes
+        }
+        val jniDir = jniOut.get().asFile.apply { mkdirs() }
+        val assetsDir = assetsOut.get().asFile.apply { mkdirs() }
+        File(jniDir, "libcloudflared.so").writeBytes(
+            aarch64Elf(
+                pinned(
+                    joined(cloudflaredParts, "cloudflared"),
+                    "abe54a006acf9faf2d19ee9d953cb0d0804e92f59c5382a162e57b84d086f56f",
+                    "cloudflared"
+                ),
+                "cloudflared"
+            )
+        )
+        check(proot.isFile) { "proot binary missing from the repo: $proot" }
+        File(jniDir, "libproot.so").writeBytes(
+            aarch64Elf(
+                pinned(
+                    proot.readBytes(),
+                    "fa10b1a7818c2f5b1dcb5834450570c368c9ecf66d31521509621b95c4538a45",
+                    "proot"
+                ),
+                "proot"
+            )
+        )
+        check(agtpty.isFile) { "libagtpty missing from the repo: $agtpty" }
+        File(jniDir, "libagtpty.so").writeBytes(
+            aarch64Elf(
+                pinned(
+                    agtpty.readBytes(),
+                    "06aabdf71b7fbcd49e4a858f78f0ccd5d2b7c02777132a9ab81f80b9c8258152",
+                    "libagtpty"
+                ),
+                "libagtpty"
+            )
+        )
+        File(assetsDir, "bootstrap-aarch64.zip").writeBytes(
+            pinned(
+                joined(bootstrapParts, "Linux bootstrap"),
+                "b1efb4dd1277e58e068a470b1234f90507e0c921af9d45cc7356aee2e4be535e",
+                "Linux bootstrap"
+            )
+        )
+        check(deskBundle.isFile) {
+            "PocketBase desk bundle missing from assets: $deskBundle"
+        }
+        pinned(
+            deskBundle.readBytes(),
+            "ce593931a2cf596ab210b046ee1d380955518bb2c8305c53d468f0b31310fdbd",
+            "PocketBase desk bundle"
+        )
+    }
+}
+
+// Packaging and asset merging must never run ahead of staging,
+// and a plain preBuild (the road every assemble takes) carries it
+// too, so no build shape can skip the binaries.
+tasks.matching {
+    it.name == "preBuild" ||
+        (it.name.startsWith("merge") &&
+            (it.name.contains("Assets") || it.name.contains("JniLibFolders")))
+}.configureEach {
+    dependsOn(stageAgtNativeBinaries)
 }
 
 dependencies {

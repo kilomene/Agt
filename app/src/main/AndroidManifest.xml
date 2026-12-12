@@ -21,7 +21,14 @@
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
+    <!-- extractNativeLibs: the app executes libcloudflared.so and
+         libproot.so from the native library dir, so they must be
+         extracted to real files at install time, never left
+         mapped inside the APK. Stated here in the open as well as
+         in the Gradle legacy packaging setting, so neither road
+         alone can silently drop it. -->
     <application
+        android:extractNativeLibs="true"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"

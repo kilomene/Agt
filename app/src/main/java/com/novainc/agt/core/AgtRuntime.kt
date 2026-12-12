@@ -1572,6 +1572,18 @@ class AgtRuntime private constructor(private val context: Context) {
                 com.novainc.agt.agent.AgentTrust.MAIN_AGENT_ID
             )
         } catch (e: Exception) { }
+        // Linux first, desk second: on a fresh phone the desk's
+        // first start setup needs the bootstrap shell, so the
+        // bootstrap install is kicked off before the desk
+        // supervisor starts, and the supervisor additionally
+        // gates that one step on the bootstrap being installed
+        // (a named wait, never a cryptic failure). Linux is part
+        // of the app, not an optional extra the owner installs
+        // by hand: the bootstrap ships inside the APK, so first
+        // start extracts it automatically in the background.
+        if (!linux.isInstalled() && !_installing.value) {
+            installLinux()
+        }
         // The desk: bundle install, first start setup and the
         // PocketBase process all start under their supervisor,
         // which catches its own failures and retries on its
@@ -1621,13 +1633,9 @@ class AgtRuntime private constructor(private val context: Context) {
         // momentarily taken retries on the sync cadence below.
         try { groupBalancers.reconcile() } catch (e: Exception) { }
         // Dashboard, intake and tunnel already started at
-        // the top of startAll, before the restore work.
-        // Linux is part of the app, not an optional extra the owner
-        // installs by hand: the bootstrap ships inside the APK, so
-        // first start extracts it automatically in the background.
-        if (!linux.isInstalled() && !_installing.value) {
-            installLinux()
-        }
+        // the top of startAll, before the restore work, and the
+        // Linux bootstrap install was kicked off before the desk
+        // supervisor above.
         // Prove the console on every service start, in the
         // background: the verdict rides telemetry as linuxConsoleOk.
         runLinuxSelfTest()

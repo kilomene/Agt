@@ -44,26 +44,14 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Stage native binaries and the Linux bootstrap
-        run: |
-          set -euo pipefail
-          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets
-          echo "fa10b1a7818c2f5b1dcb5834450570c368c9ecf66d31521509621b95c4538a45  native-binaries/proot-aarch64" | sha256sum -c -
-          cat native-binaries/cloudflared-arm64.part* > native-binaries/cloudflared-arm64
-          echo "abe54a006acf9faf2d19ee9d953cb0d0804e92f59c5382a162e57b84d086f56f  native-binaries/cloudflared-arm64" | sha256sum -c -
-          cp native-binaries/proot-aarch64 app/src/main/jniLibs/arm64-v8a/libproot.so
-          cp native-binaries/cloudflared-arm64 app/src/main/jniLibs/arm64-v8a/libcloudflared.so
-          # The native Linux layer: the PTY library the shell runs
-          # on, and the bootstrap zip (bash + busybox + ncurses,
-          # built for this app's own prefix; sources and build
-          # scripts in native-binaries/src). The Debian rootfs
-          # bundle is gone: Linux is native now, not a guest.
-          echo "06aabdf71b7fbcd49e4a858f78f0ccd5d2b7c02777132a9ab81f80b9c8258152  native-binaries/libagtpty.so" | sha256sum -c -
-          cp native-binaries/libagtpty.so app/src/main/jniLibs/arm64-v8a/libagtpty.so
-          cat native-bootstrap/bootstrap-aarch64.zip.part* > native-bootstrap/bootstrap-aarch64.zip
-          echo "b1efb4dd1277e58e068a470b1234f90507e0c921af9d45cc7356aee2e4be535e  native-bootstrap/bootstrap-aarch64.zip" | sha256sum -c -
-          cp native-bootstrap/bootstrap-aarch64.zip app/src/main/assets/bootstrap-aarch64.zip
-          ls -la app/src/main/jniLibs/arm64-v8a/ app/src/main/assets/
+      # Native binaries and the Linux bootstrap are staged and
+      # pin verified by Gradle itself (stageAgtNativeBinaries in
+      # app/build.gradle.kts) on every build road, not copied in
+      # by this workflow. The copy step that used to live here
+      # was the only road that bundled them, so any build outside
+      # this workflow silently shipped an APK with no cloudflared
+      # and no bootstrap. The APK content proof below is the
+      # gate that keeps that from ever reaching a phone again.
 
       # P3.2: age is downloaded and checksum-verified BEFORE the
       # signing keystore exists on this machine, and the verified
@@ -103,6 +91,11 @@ jobs:
           AGT_KEYSTORE_FILE: ${{ runner.temp }}/agt-signing.p12
           AGT_KEYSTORE_PASSWORD: ${{ secrets.AGT_KEYSTORE_PASSWORD }}
         run: gradle :app:assembleDebug --console=plain
+
+      - name: Prove the APK carries its native binaries
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/verify_apk_native.py app/build/outputs/apk/debug/app-debug.apk
 
       # P3.1: the built APK must be signed by the pinned stable
       # identity. Any other signer, or a missing signature, fails
