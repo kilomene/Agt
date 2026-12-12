@@ -115,7 +115,7 @@ import com.novainc.agt.ui.NewDeploymentScreen
 import com.novainc.agt.ui.RenderEnv
 import com.novainc.agt.ui.SettingsScreen
 import com.novainc.agt.ui.StatusPill
-import com.novainc.agt.ui.TemplatesScreen
+import com.novainc.agt.ui.ExtensionScreen
 import com.novainc.agt.ui.authenticateWithDevice
 import com.novainc.agt.ui.evaluateBoundBadge
 import com.novainc.agt.ui.formatDuration
@@ -190,7 +190,7 @@ private sealed class Dest {
     data object Agent : Dest()
     data class Detail(val id: String) : Dest()
     data object New : Dest()
-    data object Templates : Dest()
+    data object Extension : Dest()
     data object Settings : Dest()
     data class Feature(val id: String) : Dest()
     data class SpecScreen(
@@ -245,7 +245,7 @@ private fun AgtApp() {
             "deployments" -> Dest.Deployments
             "console" -> Dest.Console
             "agent" -> Dest.Agent
-            "templates" -> Dest.Templates
+            "extension" -> Dest.Extension
             "settings" -> Dest.Settings
             else -> Dest.Home
         }
@@ -504,9 +504,7 @@ private fun AgtApp() {
                     onCreated = { id -> stack = listOf(Dest.Deployments, Dest.Detail(id)) },
                     onBack = ::pop
                 )
-                is Dest.Templates -> TemplatesScreen(
-                    onDeployed = { id -> stack = listOf(Dest.Deployments, Dest.Detail(id)) }
-                )
+                is Dest.Extension -> ExtensionScreen()
                 is Dest.Settings -> SettingsScreen(
                     onBack = { if (stack.size > 1) pop() else goTab(Dest.Home) }
                 )
@@ -863,7 +861,7 @@ private fun BottomBar(
             "deployments" -> Dest.Deployments
             "console" -> Dest.Console
             "agent" -> Dest.Agent
-            "templates" -> Dest.Templates
+            "extension" -> Dest.Extension
             "settings" -> Dest.Settings
             else -> Dest.Home
         }
@@ -880,7 +878,7 @@ private fun BottomBar(
         is Dest.Deployments, is Dest.Detail, is Dest.New -> "native:deployments"
         is Dest.Console -> "native:console"
         is Dest.Agent -> "native:agent"
-        is Dest.Templates -> "native:templates"
+        is Dest.Extension -> "native:extension"
         is Dest.Settings -> "native:settings"
         is Dest.Feature -> "feature:${dest.id}"
         is Dest.SpecScreen -> "screen:${dest.id}"

@@ -41,15 +41,15 @@ class ShellSpecTest {
         val d = ShellSpec.DEFAULT
         assertEquals(5, d.tabs.size)
         assertEquals(
-            listOf("home", "deployments", "console", "agent", "templates"),
+            listOf("home", "deployments", "console", "agent", "extension"),
             d.tabs.map { (it.dest as TabDest.Native).name }
         )
         assertEquals(
-            listOf("Host", "Deploy", "Console", "Agent", "Templates"),
+            listOf("Host", "Deploy", "Console", "Agent", "Extension"),
             d.tabs.map { it.label }
         )
         assertEquals(
-            listOf("Home", "Layers", "Console", "Flame", "Grid"),
+            listOf("Home", "Layers", "Console", "Flame", "Squares"),
             d.tabs.map { it.icon }
         )
         assertTrue(d.screens.isEmpty())
@@ -276,7 +276,7 @@ class ShellSpecTest {
                 {"dest":"deployments","label":"Deploy","icon":"Squares"},
                 {"dest":"console","label":"Console","icon":"Squares"},
                 {"dest":"agent","label":"Agent","icon":"Squares"},
-                {"dest":"templates","label":"Templates","icon":"Squares"},
+                {"dest":"extension","label":"Extension","icon":"Squares"},
                 {"dest":"settings","label":"Settings","icon":"Squares"},
                 {"dest":"feature:watch-sessions","label":"Watch","icon":"Globe"},
                 {"dest":"feature:second-feature","label":"Second","icon":"Globe"}

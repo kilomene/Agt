@@ -1,0 +1,2129 @@
+{
+ "body": {
+  "deviceId": "agt-bootstrap",
+  "disabled": [],
+  "features": [
+   {
+    "icon": "Globe",
+    "id": "watch-sessions",
+    "nodes": [
+     {
+      "title": "Live view links",
+      "type": "section"
+     },
+     {
+      "text": "Get the live watch link or desktop link for one of your agents. A link is created only when you tap, and it is shown only on this screen. Links are never saved, logged or sent anywhere.",
+      "type": "text"
+     },
+     {
+      "id": "agent",
+      "initial": "phoenix",
+      "kind": "slug",
+      "label": "Agent",
+      "type": "field"
+     },
+     {
+      "binding": {
+       "id": "playwright",
+       "source": "addon"
+      },
+      "type": "status"
+     },
+     {
+      "binding": {
+       "id": "xfce",
+       "source": "addon"
+      },
+      "type": "status"
+     },
+     {
+      "type": "divider"
+     },
+     {
+      "action": {
+       "capability": "watch.link",
+       "params": {
+        "agent": {
+         "field": "agent"
+        }
+       },
+       "type": "capability.invoke"
+      },
+      "icon": "Globe",
+      "label": "Get watch link",
+      "type": "button"
+     },
+     {
+      "action": {
+       "capability": "xfce.link",
+       "params": {
+        "agent": {
+         "field": "agent"
+        }
+       },
+       "type": "capability.invoke"
+      },
+      "icon": "Layers",
+      "label": "Get desktop link",
+      "type": "button"
+     },
+     {
+      "label": "Browser add-on",
+      "type": "keyValue",
+      "value": {
+       "binding": {
+        "id": "playwright",
+        "source": "addon"
+       }
+      }
+     },
+     {
+      "label": "Desktop add-on",
+      "type": "keyValue",
+      "value": {
+       "binding": {
+        "id": "xfce",
+        "source": "addon"
+       }
+      }
+     }
+    ],
+    "requires": {
+     "addons": [
+      "playwright",
+      "xfce"
+     ]
+    },
+    "title": "Watch Sessions",
+    "version": 1
+   },
+   {
+    "icon": "Globe",
+    "id": "phoenix-test-panel",
+    "nodes": [
+     {
+      "title": "Live test, edited in front of you",
+      "type": "section"
+     },
+     {
+      "text": "EDITED LIVE: this text just changed. Phoenix published spec v7 while this screen was open. The panel you opened a minute ago said something else. No rebuild, no reinstall, no download.",
+      "type": "text"
+     },
+     {
+      "id": "agent",
+      "initial": "phoenix",
+      "kind": "slug",
+      "label": "Agent",
+      "type": "field"
+     },
+     {
+      "binding": {
+       "id": "playwright",
+       "source": "addon"
+      },
+      "type": "status"
+     },
+     {
+      "type": "divider"
+     },
+     {
+      "action": {
+       "capability": "watch.link",
+       "params": {
+        "agent": {
+         "field": "agent"
+        }
+       },
+       "type": "capability.invoke"
+      },
+      "icon": "Globe",
+      "label": "Get watch link",
+      "type": "button"
+     },
+     {
+      "label": "Delivered by",
+      "type": "keyValue",
+      "value": {
+       "binding": {
+        "id": "playwright",
+        "source": "addon"
+       }
+      }
+     }
+    ],
+    "requires": {
+     "addons": [
+      "playwright"
+     ]
+    },
+    "title": "Phoenix Test Panel",
+    "version": 1
+   },
+   {
+    "icon": "Pulse",
+    "id": "exit-watch",
+    "minCoreVersion": 30,
+    "nodes": [
+     {
+      "title": "Why the app last died",
+      "type": "section"
+     },
+     {
+      "text": "Every time the AGT service starts, it records how the previous instance died, from Android's own exit history kept on this phone: killed by a signal, low memory, a native crash, or a clean stop. The newest records are also streamed to Phoenix while this feature is on, so a death explains itself without anyone digging. Turn the stream off by disabling this feature in a spec; no rebuild is ever needed.",
+      "type": "text"
+     },
+     {
+      "type": "divider"
+     },
+     {
+      "action": {
+       "capability": "exit.info",
+       "params": {},
+       "type": "capability.invoke"
+      },
+      "icon": "Pulse",
+      "label": "Show latest exit",
+      "type": "button"
+     },
+     {
+      "action": {
+       "capability": "exit.info",
+       "params": {
+        "field": "reason"
+       },
+       "type": "capability.invoke"
+      },
+      "icon": "Search",
+      "label": "Show exit reason",
+      "type": "button"
+     },
+     {
+      "action": {
+       "capability": "exit.info",
+       "params": {
+        "field": "signal"
+       },
+       "type": "capability.invoke"
+      },
+      "icon": "Signal",
+      "label": "Show signal",
+      "type": "button"
+     },
+     {
+      "action": {
+       "capability": "exit.info",
+       "params": {
+        "field": "count"
+       },
+       "type": "capability.invoke"
+      },
+      "icon": "Database",
+      "label": "Count recorded exits",
+      "type": "button"
+     }
+    ],
+    "title": "Exit Watch",
+    "version": 1
+   }
+  ],
+  "icons": {
+   "nova-star": {
+    "paths": [
+     "M12 3 L14.5 9.5 L21 12 L14.5 14.5 L12 21 L9.5 14.5 L3 12 L9.5 9.5 Z"
+    ],
+    "viewBox": 24
+   }
+  },
+  "issuedAt": 1797058203,
+  "minCoreVersion": 33,
+  "shell": {
+   "deployMenu": {
+    "dragReorder": true,
+    "items": [
+     "open",
+     "delete",
+     "moveUp",
+     "moveDown"
+    ]
+   },
+   "screens": [
+    {
+     "fab": {
+      "action": {
+       "text": "Gen3 floating button works",
+       "type": "toast.show"
+      },
+      "icon": "nova-star",
+      "label": "Proof tap"
+     },
+     "id": "gen3-proof",
+     "nodes": [
+      {
+       "title": "Grammar generation 3, live on this phone",
+       "type": "section"
+      },
+      {
+       "text": "This screen, the side menu, the badge on the Deploy tab and the floating button below all arrived by spec v15, format 4. No rebuild, no reinstall. The star icon used in the menu and on the button is defined by the spec itself.",
+       "type": "text"
+      }
+     ],
+     "title": "Gen3 Proof"
+    },
+    {
+     "id": "extension",
+     "nodes": [
+      {
+       "children": [
+        {
+         "title": "Server status",
+         "type": "section"
+        },
+        {
+         "label": "Device",
+         "type": "keyValue",
+         "value": {
+          "binding": {
+           "field": "deviceId",
+           "id": "host",
+           "source": "hostTelemetry"
+          }
+         }
+        },
+        {
+         "label": "Deployments running",
+         "type": "keyValue",
+         "value": {
+          "binding": {
+           "field": "deploymentsRunning",
+           "id": "host",
+           "source": "hostTelemetry"
+          }
+         }
+        },
+        {
+         "label": "Deployments total",
+         "type": "keyValue",
+         "value": {
+          "binding": {
+           "field": "deploymentsTotal",
+           "id": "host",
+           "source": "hostTelemetry"
+          }
+         }
+        },
+        {
+         "label": "Jobs recorded",
+         "type": "keyValue",
+         "value": {
+          "binding": {
+           "field": "jobsTotal",
+           "id": "host",
+           "source": "hostTelemetry"
+          }
+         }
+        },
+        {
+         "label": "Addons installed",
+         "type": "keyValue",
+         "value": {
+          "binding": {
+           "field": "addonsTotal",
+           "id": "host",
+           "source": "hostTelemetry"
+          }
+         }
+        },
+        {
+         "label": "Spec version",
+         "type": "keyValue",
+         "value": {
+          "binding": {
+           "field": "specVersion",
+           "id": "host",
+           "source": "hostTelemetry"
+          }
+         }
+        }
+       ],
+       "type": "card"
+      },
+      {
+       "title": "Server",
+       "type": "section"
+      },
+      {
+       "action": {
+        "screen": "services",
+        "type": "nav.screen"
+       },
+       "icon": "Layers",
+       "label": "All services",
+       "type": "button"
+      },
+      {
+       "action": {
+        "screen": "server-logs",
+        "type": "nav.screen"
+       },
+       "icon": "Console",
+       "label": "Live logs",
+       "type": "button"
+      },
+      {
+       "action": {
+        "screen": "server-timeline",
+        "type": "nav.screen"
+       },
+       "icon": "Clock",
+       "label": "Timeline",
+       "type": "button"
+      },
+      {
+       "title": "Insight",
+       "type": "section"
+      },
+      {
+       "action": {
+        "screen": "resource-graphs",
+        "type": "nav.screen"
+       },
+       "icon": "Gauge",
+       "label": "Resource graphs",
+       "type": "button"
+      },
+      {
+       "action": {
+        "screen": "status-widgets",
+        "type": "nav.screen"
+       },
+       "icon": "Grid",
+       "label": "Status widgets",
+       "type": "button"
+      },
+      {
+       "title": "Library",
+       "type": "section"
+      },
+      {
+       "action": {
+        "screen": "app-library",
+        "type": "nav.screen"
+       },
+       "icon": "Grid",
+       "label": "App library",
+       "type": "button"
+      },
+      {
+       "action": {
+        "screen": "service-registry",
+        "type": "nav.screen"
+       },
+       "icon": "Database",
+       "label": "Service registry",
+       "type": "button"
+      },
+      {
+       "action": {
+        "screen": "service-dependencies",
+        "type": "nav.screen"
+       },
+       "icon": "Branch",
+       "label": "Service dependencies",
+       "type": "button"
+      },
+      {
+       "title": "Display",
+       "type": "section"
+      },
+      {
+       "action": {
+        "screen": "dock-mode",
+        "type": "nav.screen"
+       },
+       "icon": "Monitor",
+       "label": "Dock mode",
+       "type": "button"
+      },
+      {
+       "action": {
+        "screen": "kiosk",
+        "type": "nav.screen"
+       },
+       "icon": "Phone",
+       "label": "Kiosk",
+       "type": "button"
+      },
+      {
+       "title": "Storage",
+       "type": "section"
+      },
+      {
+       "action": {
+        "screen": "storage-explorer",
+        "type": "nav.screen"
+       },
+       "icon": "Storage",
+       "label": "Storage explorer",
+       "type": "button"
+      }
+     ],
+     "title": "Extension"
+    },
+    {
+     "id": "services",
+     "nodes": [
+      {
+       "emptyText": "No deployments yet",
+       "id": "services-list",
+       "itemTemplate": [
+        {
+         "children": [
+          {
+           "level": 3,
+           "text": {
+            "item": "name"
+           },
+           "type": "heading"
+          },
+          {
+           "align": "spaceBetween",
+           "children": [
+            {
+             "type": "statusDot",
+             "value": {
+              "item": "status"
+             }
+            },
+            {
+             "children": [
+              {
+               "label": "",
+               "type": "keyValue",
+               "value": {
+                "template": "Port {item.port}"
+               }
+              }
+             ],
+             "type": "conditional",
+             "when": {
+              "args": [
+               {
+                "item": "port"
+               },
+               {
+                "lit": 0
+               }
+              ],
+              "op": "gt"
+             }
+            }
+           ],
+           "type": "row"
+          },
+          {
+           "text": {
+            "template": "{item.slug}-agt.novamail.store"
+           },
+           "type": "caption"
+          }
+         ],
+         "type": "card"
+        }
+       ],
+       "menu": [
+        {
+         "action": {
+          "deploymentId": {
+           "item": "id"
+          },
+          "type": "nav.deployment"
+         },
+         "icon": "ChevronRight",
+         "label": "Open"
+        },
+        {
+         "action": {
+          "deploymentId": {
+           "item": "id"
+          },
+          "type": "deployment.start"
+         },
+         "icon": "Play",
+         "label": "Start"
+        },
+        {
+         "action": {
+          "deploymentId": {
+           "item": "id"
+          },
+          "type": "deployment.stop"
+         },
+         "icon": "Square",
+         "label": "Stop"
+        },
+        {
+         "action": {
+          "deploymentId": {
+           "item": "id"
+          },
+          "type": "deployment.restart"
+         },
+         "icon": "Refresh",
+         "label": "Restart"
+        }
+       ],
+       "query": {
+        "sort": [
+         {
+          "dir": "asc",
+          "field": "name"
+         }
+        ],
+        "source": "deployments"
+       },
+       "searchable": true,
+       "tapAction": {
+        "deploymentId": {
+         "item": "id"
+        },
+        "type": "nav.deployment"
+       },
+       "type": "list"
+      }
+     ],
+     "title": "Services"
+    },
+    {
+     "id": "server-logs",
+     "nodes": [
+      {
+       "title": "Deployment logs",
+       "type": "section"
+      },
+      {
+       "query": {
+        "source": "deploymentLogs"
+       },
+       "type": "logView"
+      },
+      {
+       "title": "Feature action log",
+       "type": "section"
+      },
+      {
+       "query": {
+        "source": "actionLog"
+       },
+       "type": "logView"
+      }
+     ],
+     "title": "Live Logs"
+    },
+    {
+     "id": "server-timeline",
+     "nodes": [
+      {
+       "title": "App exits",
+       "type": "section"
+      },
+      {
+       "query": {
+        "limit": 3,
+        "sort": [
+         {
+          "dir": "desc",
+          "field": "at"
+         }
+        ],
+        "source": "exitRecords"
+       },
+       "type": "timeline"
+      },
+      {
+       "title": "Deployments created",
+       "type": "section"
+      },
+      {
+       "query": {
+        "limit": 3,
+        "sort": [
+         {
+          "dir": "desc",
+          "field": "createdAt"
+         }
+        ],
+        "source": "deployments"
+       },
+       "type": "timeline"
+      }
+     ],
+     "title": "Timeline"
+    },
+    {
+     "id": "storage-explorer",
+     "nodes": [
+      {
+       "children": [
+        {
+         "title": "Downloads",
+         "type": "section"
+        },
+        {
+         "label": "Files",
+         "type": "keyValue",
+         "value": {
+          "query": {
+           "aggregate": {
+            "fn": "count"
+           },
+           "filter": [
+            {
+             "field": "isDir",
+             "op": "eq",
+             "value": false
+            }
+           ],
+           "root": "downloads",
+           "source": "files"
+          }
+         }
+        },
+        {
+         "label": "Folders",
+         "type": "keyValue",
+         "value": {
+          "query": {
+           "aggregate": {
+            "fn": "count"
+           },
+           "filter": [
+            {
+             "field": "isDir",
+             "op": "eq",
+             "value": true
+            }
+           ],
+           "root": "downloads",
+           "source": "files"
+          }
+         }
+        },
+        {
+         "label": "Total size",
+         "type": "keyValue",
+         "value": {
+          "expr": {
+           "args": [
+            {
+             "query": {
+              "aggregate": {
+               "field": "size",
+               "fn": "sum"
+              },
+              "filter": [
+               {
+                "field": "isDir",
+                "op": "eq",
+                "value": false
+               }
+              ],
+              "root": "downloads",
+              "source": "files"
+             }
+            }
+           ],
+           "fn": "format.bytes"
+          }
+         }
+        }
+       ],
+       "type": "card"
+      },
+      {
+       "id": "storage-search",
+       "placeholder": "Search",
+       "type": "searchField"
+      },
+      {
+       "title": "Folders",
+       "type": "section"
+      },
+      {
+       "emptyText": "No folders in the downloads folder",
+       "id": "storage-folders-list",
+       "itemTemplate": [
+        {
+         "children": [
+          {
+           "icon": "Folder",
+           "subtitle": {
+            "expr": {
+             "args": [
+              {
+               "query": {
+                "aggregate": {
+                 "fn": "count"
+                },
+                "filter": [
+                 {
+                  "field": "path",
+                  "op": "startsWith",
+                  "value": {
+                   "expr": {
+                    "args": [
+                     {
+                      "item": "path"
+                     },
+                     {
+                      "lit": "/"
+                     }
+                    ],
+                    "fn": "concat"
+                   }
+                  }
+                 }
+                ],
+                "root": "downloads",
+                "source": "files"
+               }
+              },
+              {
+               "lit": "item"
+              },
+              {
+               "lit": "items"
+              }
+             ],
+             "fn": "plural"
+            }
+           },
+           "title": {
+            "item": "name"
+           },
+           "type": "iconTile"
+          }
+         ],
+         "padY": 13,
+         "type": "card"
+        }
+       ],
+       "query": {
+        "filter": [
+         {
+          "field": "isDir",
+          "op": "eq",
+          "value": true
+         }
+        ],
+        "root": "downloads",
+        "sort": [
+         {
+          "dir": "asc",
+          "field": "name"
+         }
+        ],
+        "source": "files"
+       },
+       "searchField": "storage-search",
+       "tapAction": {
+        "params": {
+         "root": {
+          "item": "path"
+         }
+        },
+        "screen": "storage-folder",
+        "type": "nav.screen"
+       },
+       "type": "list"
+      },
+      {
+       "title": "Files",
+       "type": "section"
+      },
+      {
+       "emptyText": "No files in the downloads folder yet",
+       "id": "files-list",
+       "itemTemplate": [
+        {
+         "children": [
+          {
+           "icon": "File",
+           "iconByExt": {
+            "gif": "Image",
+            "jpeg": "Image",
+            "jpg": "Image",
+            "js": "Code",
+            "json": "Code",
+            "kt": "Code",
+            "log": "FileText",
+            "md": "FileText",
+            "pdf": "FilePdf",
+            "png": "Image",
+            "py": "Code",
+            "txt": "FileText",
+            "webp": "Image",
+            "zip": "Archive"
+           },
+           "subtitle": {
+            "expr": {
+             "args": [
+              {
+               "lit": " \u00b7 "
+              },
+              {
+               "item": "parent"
+              },
+              {
+               "args": [
+                {
+                 "item": "size"
+                }
+               ],
+               "fn": "format.bytes"
+              },
+              {
+               "args": [
+                {
+                 "item": "modified"
+                }
+               ],
+               "fn": "format.time"
+              }
+             ],
+             "fn": "join"
+            }
+           },
+           "title": {
+            "item": "name"
+           },
+           "type": "iconTile"
+          }
+         ],
+         "padY": 13,
+         "type": "card"
+        }
+       ],
+       "query": {
+        "filter": [
+         {
+          "field": "isDir",
+          "op": "eq",
+          "value": false
+         }
+        ],
+        "root": "downloads",
+        "sort": [
+         {
+          "dir": "desc",
+          "field": "modified"
+         }
+        ],
+        "source": "files"
+       },
+       "searchField": "storage-search",
+       "type": "list"
+      }
+     ],
+     "title": "Storage Explorer"
+    },
+    {
+     "id": "resource-graphs",
+     "nodes": [
+      {
+       "title": "Deployments by status",
+       "type": "section"
+      },
+      {
+       "kind": "bar",
+       "labelField": "status",
+       "query": {
+        "aggregate": {
+         "fn": "count"
+        },
+        "groupBy": "status",
+        "source": "deployments"
+       },
+       "type": "chart",
+       "valueField": "value"
+      },
+      {
+       "title": "Jobs by status",
+       "type": "section"
+      },
+      {
+       "kind": "pie",
+       "labelField": "status",
+       "query": {
+        "aggregate": {
+         "fn": "count"
+        },
+        "groupBy": "status",
+        "source": "jobs"
+       },
+       "type": "chart",
+       "valueField": "value"
+      },
+      {
+       "title": "Jobs by kind",
+       "type": "section"
+      },
+      {
+       "kind": "bar",
+       "labelField": "kind",
+       "query": {
+        "aggregate": {
+         "fn": "count"
+        },
+        "groupBy": "kind",
+        "source": "jobs"
+       },
+       "type": "chart",
+       "valueField": "value"
+      }
+     ],
+     "title": "Resource Graphs"
+    },
+    {
+     "id": "status-widgets",
+     "nodes": [
+      {
+       "children": [
+        {
+         "children": [
+          {
+           "text": "Device",
+           "type": "caption"
+          },
+          {
+           "level": 2,
+           "text": {
+            "binding": {
+             "field": "deviceId",
+             "id": "host",
+             "source": "hostTelemetry"
+            }
+           },
+           "type": "heading"
+          }
+         ],
+         "type": "card"
+        },
+        {
+         "children": [
+          {
+           "text": "Deployments running",
+           "type": "caption"
+          },
+          {
+           "level": 2,
+           "text": {
+            "binding": {
+             "field": "deploymentsRunning",
+             "id": "host",
+             "source": "hostTelemetry"
+            }
+           },
+           "type": "heading"
+          }
+         ],
+         "type": "card"
+        },
+        {
+         "children": [
+          {
+           "text": "Deployments total",
+           "type": "caption"
+          },
+          {
+           "level": 2,
+           "text": {
+            "binding": {
+             "field": "deploymentsTotal",
+             "id": "host",
+             "source": "hostTelemetry"
+            }
+           },
+           "type": "heading"
+          }
+         ],
+         "type": "card"
+        },
+        {
+         "children": [
+          {
+           "text": "Jobs recorded",
+           "type": "caption"
+          },
+          {
+           "level": 2,
+           "text": {
+            "binding": {
+             "field": "jobsTotal",
+             "id": "host",
+             "source": "hostTelemetry"
+            }
+           },
+           "type": "heading"
+          }
+         ],
+         "type": "card"
+        },
+        {
+         "children": [
+          {
+           "text": "Addons installed",
+           "type": "caption"
+          },
+          {
+           "level": 2,
+           "text": {
+            "binding": {
+             "field": "addonsTotal",
+             "id": "host",
+             "source": "hostTelemetry"
+            }
+           },
+           "type": "heading"
+          }
+         ],
+         "type": "card"
+        },
+        {
+         "children": [
+          {
+           "text": "Spec version",
+           "type": "caption"
+          },
+          {
+           "level": 2,
+           "text": {
+            "binding": {
+             "field": "specVersion",
+             "id": "host",
+             "source": "hostTelemetry"
+            }
+           },
+           "type": "heading"
+          }
+         ],
+         "type": "card"
+        }
+       ],
+       "columns": 2,
+       "type": "grid"
+      }
+     ],
+     "title": "Status Widgets"
+    },
+    {
+     "id": "app-library",
+     "nodes": [
+      {
+       "title": "Add ons",
+       "type": "section"
+      },
+      {
+       "emptyText": "No add ons installed",
+       "id": "addons-list",
+       "itemTemplate": [
+        {
+         "children": [
+          {
+           "level": 3,
+           "maxLines": 1,
+           "text": {
+            "item": "name"
+           },
+           "type": "heading"
+          },
+          {
+           "label": "Version",
+           "type": "keyValue",
+           "value": {
+            "item": "version"
+           }
+          },
+          {
+           "maxLines": 1,
+           "text": {
+            "item": "description"
+           },
+           "type": "caption"
+          }
+         ],
+         "type": "card"
+        }
+       ],
+       "query": {
+        "sort": [
+         {
+          "dir": "asc",
+          "field": "name"
+         }
+        ],
+        "source": "addons"
+       },
+       "searchable": true,
+       "type": "list"
+      },
+      {
+       "title": "Services",
+       "type": "section"
+      },
+      {
+       "emptyText": "No deployments yet",
+       "id": "library-services-list",
+       "itemTemplate": [
+        {
+         "children": [
+          {
+           "level": 3,
+           "maxLines": 1,
+           "text": {
+            "item": "name"
+           },
+           "type": "heading"
+          },
+          {
+           "align": "spaceBetween",
+           "children": [
+            {
+             "type": "statusDot",
+             "value": {
+              "item": "status"
+             }
+            },
+            {
+             "children": [
+              {
+               "label": "",
+               "type": "keyValue",
+               "value": {
+                "template": "Port {item.port}"
+               }
+              }
+             ],
+             "type": "conditional",
+             "when": {
+              "args": [
+               {
+                "item": "port"
+               },
+               {
+                "lit": 0
+               }
+              ],
+              "op": "gt"
+             }
+            }
+           ],
+           "type": "row"
+          },
+          {
+           "maxLines": 1,
+           "text": {
+            "template": "{item.slug}-agt.novamail.store"
+           },
+           "type": "caption"
+          }
+         ],
+         "type": "card"
+        }
+       ],
+       "query": {
+        "sort": [
+         {
+          "dir": "asc",
+          "field": "name"
+         }
+        ],
+        "source": "deployments"
+       },
+       "searchable": false,
+       "tapAction": {
+        "deploymentId": {
+         "item": "id"
+        },
+        "type": "nav.deployment"
+       },
+       "type": "list"
+      }
+     ],
+     "title": "App Library"
+    },
+    {
+     "id": "dock-mode",
+     "nodes": [
+      {
+       "level": 1,
+       "text": {
+        "binding": {
+         "field": "deviceId",
+         "id": "host",
+         "source": "hostTelemetry"
+        }
+       },
+       "type": "heading"
+      },
+      {
+       "children": [
+        {
+         "children": [
+          {
+           "text": "Deployments running",
+           "type": "caption"
+          },
+          {
+           "level": 2,
+           "text": {
+            "binding": {
+             "field": "deploymentsRunning",
+             "id": "host",
+             "source": "hostTelemetry"
+            }
+           },
+           "type": "heading"
+          }
+         ],
+         "type": "card"
+        },
+        {
+         "children": [
+          {
+           "text": "Deployments total",
+           "type": "caption"
+          },
+          {
+           "level": 2,
+           "text": {
+            "binding": {
+             "field": "deploymentsTotal",
+             "id": "host",
+             "source": "hostTelemetry"
+            }
+           },
+           "type": "heading"
+          }
+         ],
+         "type": "card"
+        },
+        {
+         "children": [
+          {
+           "text": "Jobs recorded",
+           "type": "caption"
+          },
+          {
+           "level": 2,
+           "text": {
+            "binding": {
+             "field": "jobsTotal",
+             "id": "host",
+             "source": "hostTelemetry"
+            }
+           },
+           "type": "heading"
+          }
+         ],
+         "type": "card"
+        },
+        {
+         "children": [
+          {
+           "text": "Addons installed",
+           "type": "caption"
+          },
+          {
+           "level": 2,
+           "text": {
+            "binding": {
+             "field": "addonsTotal",
+             "id": "host",
+             "source": "hostTelemetry"
+            }
+           },
+           "type": "heading"
+          }
+         ],
+         "type": "card"
+        }
+       ],
+       "columns": 2,
+       "type": "grid"
+      },
+      {
+       "label": "Spec version",
+       "type": "keyValue",
+       "value": {
+        "binding": {
+         "field": "specVersion",
+         "id": "host",
+         "source": "hostTelemetry"
+        }
+       }
+      },
+      {
+       "title": "Running now",
+       "type": "section"
+      },
+      {
+       "emptyText": "Nothing is running right now",
+       "id": "dock-running-list",
+       "itemTemplate": [
+        {
+         "children": [
+          {
+           "level": 3,
+           "text": {
+            "item": "name"
+           },
+           "type": "heading"
+          },
+          {
+           "align": "spaceBetween",
+           "children": [
+            {
+             "type": "statusDot",
+             "value": {
+              "item": "status"
+             }
+            },
+            {
+             "children": [
+              {
+               "label": "",
+               "type": "keyValue",
+               "value": {
+                "template": "Port {item.port}"
+               }
+              }
+             ],
+             "type": "conditional",
+             "when": {
+              "args": [
+               {
+                "item": "port"
+               },
+               {
+                "lit": 0
+               }
+              ],
+              "op": "gt"
+             }
+            }
+           ],
+           "type": "row"
+          },
+          {
+           "text": {
+            "template": "{item.slug}-agt.novamail.store"
+           },
+           "type": "caption"
+          }
+         ],
+         "type": "card"
+        }
+       ],
+       "query": {
+        "filter": [
+         {
+          "field": "status",
+          "op": "eq",
+          "value": "running"
+         }
+        ],
+        "sort": [
+         {
+          "dir": "asc",
+          "field": "name"
+         }
+        ],
+        "source": "deployments"
+       },
+       "searchable": false,
+       "tapAction": {
+        "deploymentId": {
+         "item": "id"
+        },
+        "type": "nav.deployment"
+       },
+       "type": "list"
+      }
+     ],
+     "title": "Dock Mode"
+    },
+    {
+     "id": "kiosk",
+     "nodes": [
+      {
+       "children": [
+        {
+         "title": "Server status",
+         "type": "section"
+        },
+        {
+         "label": "Device",
+         "type": "keyValue",
+         "value": {
+          "binding": {
+           "field": "deviceId",
+           "id": "host",
+           "source": "hostTelemetry"
+          }
+         }
+        },
+        {
+         "label": "Deployments running",
+         "type": "keyValue",
+         "value": {
+          "binding": {
+           "field": "deploymentsRunning",
+           "id": "host",
+           "source": "hostTelemetry"
+          }
+         }
+        },
+        {
+         "label": "Deployments total",
+         "type": "keyValue",
+         "value": {
+          "binding": {
+           "field": "deploymentsTotal",
+           "id": "host",
+           "source": "hostTelemetry"
+          }
+         }
+        },
+        {
+         "label": "Jobs recorded",
+         "type": "keyValue",
+         "value": {
+          "binding": {
+           "field": "jobsTotal",
+           "id": "host",
+           "source": "hostTelemetry"
+          }
+         }
+        },
+        {
+         "label": "Addons installed",
+         "type": "keyValue",
+         "value": {
+          "binding": {
+           "field": "addonsTotal",
+           "id": "host",
+           "source": "hostTelemetry"
+          }
+         }
+        },
+        {
+         "label": "Spec version",
+         "type": "keyValue",
+         "value": {
+          "binding": {
+           "field": "specVersion",
+           "id": "host",
+           "source": "hostTelemetry"
+          }
+         }
+        }
+       ],
+       "type": "card"
+      },
+      {
+       "title": "Running",
+       "type": "section"
+      },
+      {
+       "emptyText": "Nothing is running right now",
+       "id": "kiosk-running-list",
+       "itemTemplate": [
+        {
+         "children": [
+          {
+           "level": 3,
+           "text": {
+            "item": "name"
+           },
+           "type": "heading"
+          },
+          {
+           "align": "spaceBetween",
+           "children": [
+            {
+             "type": "statusDot",
+             "value": {
+              "item": "status"
+             }
+            },
+            {
+             "children": [
+              {
+               "label": "",
+               "type": "keyValue",
+               "value": {
+                "template": "Port {item.port}"
+               }
+              }
+             ],
+             "type": "conditional",
+             "when": {
+              "args": [
+               {
+                "item": "port"
+               },
+               {
+                "lit": 0
+               }
+              ],
+              "op": "gt"
+             }
+            }
+           ],
+           "type": "row"
+          },
+          {
+           "text": {
+            "template": "{item.slug}-agt.novamail.store"
+           },
+           "type": "caption"
+          }
+         ],
+         "type": "card"
+        }
+       ],
+       "query": {
+        "filter": [
+         {
+          "field": "status",
+          "op": "eq",
+          "value": "running"
+         }
+        ],
+        "sort": [
+         {
+          "dir": "asc",
+          "field": "name"
+         }
+        ],
+        "source": "deployments"
+       },
+       "searchable": false,
+       "tapAction": {
+        "deploymentId": {
+         "item": "id"
+        },
+        "type": "nav.deployment"
+       },
+       "type": "list"
+      }
+     ],
+     "title": "Kiosk"
+    },
+    {
+     "id": "service-registry",
+     "nodes": [
+      {
+       "title": "Add ons",
+       "type": "section"
+      },
+      {
+       "emptyText": "No add ons installed",
+       "id": "registry-addons-list",
+       "itemTemplate": [
+        {
+         "children": [
+          {
+           "level": 3,
+           "maxLines": 1,
+           "text": {
+            "item": "name"
+           },
+           "type": "heading"
+          },
+          {
+           "label": "Version",
+           "type": "keyValue",
+           "value": {
+            "item": "version"
+           }
+          },
+          {
+           "maxLines": 1,
+           "text": {
+            "item": "description"
+           },
+           "type": "caption"
+          }
+         ],
+         "type": "card"
+        }
+       ],
+       "query": {
+        "sort": [
+         {
+          "dir": "asc",
+          "field": "name"
+         }
+        ],
+        "source": "addons"
+       },
+       "searchable": true,
+       "type": "list"
+      },
+      {
+       "title": "Services",
+       "type": "section"
+      },
+      {
+       "emptyText": "No deployments yet",
+       "id": "registry-services-list",
+       "itemTemplate": [
+        {
+         "children": [
+          {
+           "level": 3,
+           "maxLines": 1,
+           "text": {
+            "item": "name"
+           },
+           "type": "heading"
+          },
+          {
+           "align": "spaceBetween",
+           "children": [
+            {
+             "type": "statusDot",
+             "value": {
+              "item": "status"
+             }
+            },
+            {
+             "children": [
+              {
+               "label": "",
+               "type": "keyValue",
+               "value": {
+                "template": "Port {item.port}"
+               }
+              }
+             ],
+             "type": "conditional",
+             "when": {
+              "args": [
+               {
+                "item": "port"
+               },
+               {
+                "lit": 0
+               }
+              ],
+              "op": "gt"
+             }
+            }
+           ],
+           "type": "row"
+          },
+          {
+           "maxLines": 1,
+           "text": {
+            "template": "{item.slug}-agt.novamail.store"
+           },
+           "type": "caption"
+          }
+         ],
+         "type": "card"
+        }
+       ],
+       "query": {
+        "sort": [
+         {
+          "dir": "asc",
+          "field": "name"
+         }
+        ],
+        "source": "deployments"
+       },
+       "searchable": true,
+       "tapAction": {
+        "deploymentId": {
+         "item": "id"
+        },
+        "type": "nav.deployment"
+       },
+       "type": "list"
+      }
+     ],
+     "title": "Service Registry"
+    },
+    {
+     "id": "service-dependencies",
+     "nodes": [
+      {
+       "title": "Deployments per owner",
+       "type": "section"
+      },
+      {
+       "kind": "bar",
+       "labelField": "owner",
+       "query": {
+        "aggregate": {
+         "fn": "count"
+        },
+        "groupBy": "owner",
+        "source": "deployments"
+       },
+       "type": "chart",
+       "valueField": "value"
+      },
+      {
+       "title": "Services",
+       "type": "section"
+      },
+      {
+       "emptyText": "No deployments yet",
+       "id": "dependencies-services-list",
+       "itemTemplate": [
+        {
+         "children": [
+          {
+           "level": 3,
+           "text": {
+            "item": "name"
+           },
+           "type": "heading"
+          },
+          {
+           "align": "spaceBetween",
+           "children": [
+            {
+             "type": "statusDot",
+             "value": {
+              "item": "status"
+             }
+            },
+            {
+             "children": [
+              {
+               "label": "",
+               "type": "keyValue",
+               "value": {
+                "template": "{item.owner} \u00b7 Port {item.port}"
+               }
+              }
+             ],
+             "type": "conditional",
+             "when": {
+              "args": [
+               {
+                "item": "port"
+               },
+               {
+                "lit": 0
+               }
+              ],
+              "op": "gt"
+             }
+            },
+            {
+             "children": [
+              {
+               "label": "",
+               "type": "keyValue",
+               "value": {
+                "template": "{item.owner}"
+               }
+              }
+             ],
+             "type": "conditional",
+             "when": {
+              "args": [
+               {
+                "item": "port"
+               },
+               {
+                "lit": 0
+               }
+              ],
+              "op": "lte"
+             }
+            }
+           ],
+           "type": "row"
+          },
+          {
+           "text": {
+            "template": "{item.slug}-agt.novamail.store"
+           },
+           "type": "caption"
+          }
+         ],
+         "type": "card"
+        }
+       ],
+       "query": {
+        "sort": [
+         {
+          "dir": "asc",
+          "field": "name"
+         }
+        ],
+        "source": "deployments"
+       },
+       "searchable": false,
+       "tapAction": {
+        "deploymentId": {
+         "item": "id"
+        },
+        "type": "nav.deployment"
+       },
+       "type": "list"
+      }
+     ],
+     "title": "Service Dependencies"
+    },
+    {
+     "id": "storage-folder",
+     "nodes": [
+      {
+       "id": "folder-search",
+       "placeholder": "Search",
+       "type": "searchField"
+      },
+      {
+       "title": "Folders",
+       "type": "section"
+      },
+      {
+       "emptyText": "No folders here yet",
+       "id": "folder-folders-list",
+       "itemTemplate": [
+        {
+         "children": [
+          {
+           "icon": "Folder",
+           "subtitle": {
+            "expr": {
+             "args": [
+              {
+               "query": {
+                "aggregate": {
+                 "fn": "count"
+                },
+                "filter": [
+                 {
+                  "field": "path",
+                  "op": "startsWith",
+                  "value": {
+                   "expr": {
+                    "args": [
+                     {
+                      "item": "path"
+                     },
+                     {
+                      "lit": "/"
+                     }
+                    ],
+                    "fn": "concat"
+                   }
+                  }
+                 }
+                ],
+                "root": "downloads",
+                "source": "files"
+               }
+              },
+              {
+               "lit": "item"
+              },
+              {
+               "lit": "items"
+              }
+             ],
+             "fn": "plural"
+            }
+           },
+           "title": {
+            "item": "name"
+           },
+           "type": "iconTile"
+          }
+         ],
+         "padY": 13,
+         "type": "card"
+        }
+       ],
+       "query": {
+        "filter": [
+         {
+          "field": "isDir",
+          "op": "eq",
+          "value": true
+         },
+         {
+          "field": "parentPath",
+          "op": "eq",
+          "value": {
+           "param": "root"
+          }
+         }
+        ],
+        "root": "downloads",
+        "sort": [
+         {
+          "dir": "asc",
+          "field": "name"
+         }
+        ],
+        "source": "files"
+       },
+       "searchField": "folder-search",
+       "tapAction": {
+        "params": {
+         "root": {
+          "item": "path"
+         }
+        },
+        "screen": "storage-folder",
+        "type": "nav.screen"
+       },
+       "type": "list"
+      },
+      {
+       "title": "Files",
+       "type": "section"
+      },
+      {
+       "emptyText": "No files here yet",
+       "id": "folder-files-list",
+       "itemTemplate": [
+        {
+         "children": [
+          {
+           "icon": "File",
+           "iconByExt": {
+            "gif": "Image",
+            "jpeg": "Image",
+            "jpg": "Image",
+            "js": "Code",
+            "json": "Code",
+            "kt": "Code",
+            "log": "FileText",
+            "md": "FileText",
+            "pdf": "FilePdf",
+            "png": "Image",
+            "py": "Code",
+            "txt": "FileText",
+            "webp": "Image",
+            "zip": "Archive"
+           },
+           "subtitle": {
+            "expr": {
+             "args": [
+              {
+               "lit": " \u00b7 "
+              },
+              {
+               "item": "parent"
+              },
+              {
+               "args": [
+                {
+                 "item": "size"
+                }
+               ],
+               "fn": "format.bytes"
+              },
+              {
+               "args": [
+                {
+                 "item": "modified"
+                }
+               ],
+               "fn": "format.time"
+              }
+             ],
+             "fn": "join"
+            }
+           },
+           "title": {
+            "item": "name"
+           },
+           "type": "iconTile"
+          }
+         ],
+         "padY": 13,
+         "type": "card"
+        }
+       ],
+       "query": {
+        "filter": [
+         {
+          "field": "isDir",
+          "op": "eq",
+          "value": false
+         },
+         {
+          "field": "parentPath",
+          "op": "eq",
+          "value": {
+           "param": "root"
+          }
+         }
+        ],
+        "root": "downloads",
+        "sort": [
+         {
+          "dir": "asc",
+          "field": "name"
+         }
+        ],
+        "source": "files"
+       },
+       "searchField": "folder-search",
+       "type": "list"
+      }
+     ],
+     "title": "Folder"
+    }
+   ],
+   "tabs": [
+    {
+     "dest": "home",
+     "icon": "Home",
+     "label": "Host"
+    },
+    {
+     "badge": {
+      "bind": {
+       "aggregate": "count",
+       "source": "deployments"
+      }
+     },
+     "dest": "deployments",
+     "icon": "Layers",
+     "label": "Deploy"
+    },
+    {
+     "dest": "console",
+     "icon": "Console",
+     "label": "Console"
+    },
+    {
+     "dest": "agent",
+     "icon": "Flame",
+     "label": "Agent"
+    },
+    {
+     "dest": "screen:extension",
+     "icon": "Squares",
+     "label": "Extension"
+    }
+   ]
+  },
+  "specFormat": 4,
+  "specVersion": 26
+ },
+ "sha256": "00e0d4a84a75996af0964bba62402a29a598354a66653ec7b14393415be15d41",
+ "signature": "Y/5wny6+vQC8fW+NXcH5ZxCsiPwrx4Wp9oEzs6lp8mGaJE3YAsbbHQrYM37DprlnO3JWTZWcLtmiFHBzhQLsBQ"
+}

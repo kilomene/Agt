@@ -667,7 +667,7 @@ private fun EmbedBlock(
             onOpenConsole = onOpenConsole,
             onSettings = onSettings
         )
-        "templates" -> TemplatesScreen(onDeployed = onDeployed)
+        "extension" -> ExtensionScreen()
         "meshPairing" -> MeshPairingScreen()
         else -> Unit
     }

@@ -267,7 +267,7 @@ fun DeploymentsScreen(
         ) {
             if (deployments.isEmpty()) {
                 EmptyState(
-                    "Nothing hosted yet. Deploy a template, a git repo, or a bundle, and it runs here in the background."
+                    "Nothing hosted yet. Deploy a git repo or a bundle, and it runs here in the background."
                 )
             } else if (shown.isEmpty()) {
                 EmptyState("No deployment matches that search.")

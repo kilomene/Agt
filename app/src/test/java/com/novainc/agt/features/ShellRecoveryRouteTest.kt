@@ -82,7 +82,7 @@ class ShellRecoveryRouteTest {
                 {"dest":"deployments","label":"Deploy","icon":"Squares"},
                 {"dest":"console","label":"Console","icon":"Squares"},
                 {"dest":"agent","label":"Agent","icon":"Squares"},
-                {"dest":"templates","label":"Templates","icon":"Squares"},
+                {"dest":"extension","label":"Extension","icon":"Squares"},
                 {"dest":"settings","label":"Prefs","icon":"Squares"},
                 {"dest":"feature:watch-sessions","label":"Watch","icon":"Globe"},
                 {"dest":"screen:panel","label":"Panel","icon":"Server"}

@@ -42,10 +42,19 @@ class FeatureHost(
     }
 
     /**
-     * Load the startup spec from cache. Returns the active spec, or
-     * null for an empty feature set. Never throws.
+     * Load the startup spec. The cache ladder wins first: a spec
+     * already accepted for this device is always the truth. When
+     * the cache holds nothing usable (a fresh node, a wipe, a
+     * corrupt cache), [bootstrap] supplies the signed spec bundled
+     * in the APK, already verified by [FeatureBootstrap]; it is
+     * adopted in memory only, never cached and never raising the
+     * watermark, so the first spec published for this device
+     * replaces it through the fetch road. Returns the active
+     * spec, or null for an empty feature set. Never throws.
      */
-    fun loadStartup(): ValidatedSpec? {
+    fun loadStartup(
+        bootstrap: (() -> ValidatedSpec?)? = null
+    ): ValidatedSpec? {
         for (candidate in cache.candidatesInRecoveryOrder()) {
             val outcome = validator.validate(
                 candidate.body, FeatureValidator.Mode.RECOVERY
@@ -55,8 +64,13 @@ class FeatureHost(
                 return outcome.spec
             }
         }
-        setCurrent(null)
-        return null
+        val bundled = try {
+            bootstrap?.invoke()
+        } catch (e: Exception) {
+            null
+        }
+        setCurrent(bundled)
+        return bundled
     }
 
     /** Adopt a spec the fetcher just accepted over the network. */

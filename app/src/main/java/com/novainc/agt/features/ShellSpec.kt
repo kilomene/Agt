@@ -89,9 +89,12 @@ data class ValidatedShell(
 object ShellSpec {
     /**
      * The built-in default shell: the app exactly as compiled.
-     * Five tabs (Host, Deploy, Console, Agent, Templates), the
-     * labels and icons the owner approved, no spec screens. Used
-     * whenever the active document carries no usable shell.
+     * Five tabs, exactly Host, Deploy, Console, Agent and
+     * Extension, the labels and icons the owner approved, no spec
+     * screens. Extension is a compiled native surface here, so a
+     * fresh node shows the exact tabs before any spec arrives,
+     * and there is never a Templates tab. Used whenever the
+     * active document carries no usable shell.
      */
     val DEFAULT: ValidatedShell = ValidatedShell(
         tabs = listOf(
@@ -99,7 +102,7 @@ object ShellSpec {
             ShellTab(TabDest.Native("deployments"), "Deploy", "Layers", false),
             ShellTab(TabDest.Native("console"), "Console", "Console", false),
             ShellTab(TabDest.Native("agent"), "Agent", "Flame", false),
-            ShellTab(TabDest.Native("templates"), "Templates", "Grid", false)
+            ShellTab(TabDest.Native("extension"), "Extension", "Squares", false)
         ),
         screens = emptyMap()
     )

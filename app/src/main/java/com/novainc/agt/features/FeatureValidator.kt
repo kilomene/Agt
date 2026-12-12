@@ -63,7 +63,14 @@ class FeatureValidator(
     private val capabilities: CapabilitySchemas,
     private val defaultIcon: String = "Squares",
     private val deploymentExists: (String) -> Boolean = { true },
-    private val addonExists: (String) -> Boolean = { true }
+    private val addonExists: (String) -> Boolean = { true },
+    /** True only for the bundled bootstrap loader: the envelope
+     * may carry [FeatureGrammar.BOOTSTRAP_DEVICE_ID] instead of
+     * this device's id. Network and cache validation always
+     * leave this false, so a bootstrap spec can never be
+     * replayed to a device over the wire or loaded from disk
+     * cache. */
+    private val allowBootstrapDeviceId: Boolean = false
 ) {
     enum class Mode { NETWORK, RECOVERY }
 
@@ -96,7 +103,10 @@ class FeatureValidator(
         if (specVersion < 1) return Outcome.Rejected("specVersion below 1")
         val deviceId = body.string("deviceId")
             ?: return Outcome.Rejected("missing deviceId")
-        if (deviceId != expectedDeviceId) {
+        if (deviceId != expectedDeviceId &&
+            !(allowBootstrapDeviceId &&
+                deviceId == FeatureGrammar.BOOTSTRAP_DEVICE_ID)
+        ) {
             return Outcome.Rejected("deviceId mismatch")
         }
         val minCore = body.long("minCoreVersion")
@@ -318,6 +328,23 @@ class FeatureValidator(
         val tabsEl = shellObj.get("tabs")
         if (tabsEl == null || !tabsEl.isJsonArray) {
             notes.add("shell: no tabs array, default shell applies")
+            return null
+        }
+        // The Templates surface is removed. A shell that still
+        // names it, by dest or by label, is an old shell: it
+        // degrades whole to the default shell with the exact
+        // five tabs instead of rendering four tabs or, worse,
+        // the removed surface. The document itself still applies.
+        val namesTemplates = tabsEl.asJsonArray.any { el ->
+            val obj = el.asObjectOrNull()
+            obj?.string("dest") == "templates" ||
+                obj?.string("label")?.equals("Templates", true) == true
+        }
+        if (namesTemplates) {
+            notes.add(
+                "shell: names the removed Templates surface, " +
+                    "default shell applies"
+            )
             return null
         }
         val featureIds = features.map { it.id }.toSet()

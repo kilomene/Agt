@@ -106,17 +106,33 @@ object FeatureGrammar {
      * surfaces. A target outside this set is a Tier 2 skip.
      */
     val EMBED_TARGETS = setOf(
-        "home", "deployments", "console", "agent", "templates",
+        "home", "deployments", "console", "agent", "extension",
         // The family pairing surface. A spec may place it inside
         // the Extension screen. The surface itself reads AGT
         // family pairing codes only and refuses every other code.
         "meshPairing"
     )
 
-    /** The native destinations a shell tab may name directly. */
+    /** The native destinations a shell tab may name directly.
+     * There is no templates destination: the Templates surface is
+     * removed, and a spec naming it degrades to the default shell
+     * whose tabs are exactly Host, Deploy, Console, Agent and
+     * Extension. */
     val NATIVE_TABS = setOf(
-        "home", "deployments", "console", "agent", "templates", "settings"
+        "home", "deployments", "console", "agent", "extension", "settings"
     )
+
+    /**
+     * The envelope deviceId of the signed spec bundled inside the
+     * APK for a fresh node. A fresh install has a brand new device
+     * id and no published spec addressed to it, so the bundled
+     * bootstrap spec carries this sentinel instead. It is accepted
+     * only by the bundled bootstrap loader, never over the network
+     * and never from the cache, and adopting it never publishes to
+     * the cache or raises the watermark: the first real spec
+     * published for the device replaces it at any version.
+     */
+    const val BOOTSTRAP_DEVICE_ID = "agt-bootstrap"
 
     /** Bottom bar sanity cap: more tabs than this is a bad shell. */
     const val MAX_TABS = 7

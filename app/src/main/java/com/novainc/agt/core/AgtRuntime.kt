@@ -868,6 +868,43 @@ class AgtRuntime private constructor(private val context: Context) {
         FeatureHost(featureCache, featureValidator)
     }
 
+    /**
+     * The signed spec bundled in the APK, verified and validated,
+     * or null when the bundle does not verify. This is the fresh
+     * node floor: a new device id has no published spec addressed
+     * to it, so without the bundle it would sit on the compiled
+     * shell until Phoenix publishes for it. The validator here is
+     * the one place allowBootstrapDeviceId is true; network and
+     * cache validation never accept the sentinel envelope.
+     */
+    fun bundledBootstrapSpec(): com.novainc.agt.features.ValidatedSpec? {
+        return try {
+            val text = context.applicationContext.assets
+                .open(com.novainc.agt.features.FeatureBootstrap.ASSET_NAME)
+                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val validator = FeatureValidator(
+                expectedDeviceId = deviceId(),
+                appVersionCode =
+                    com.novainc.agt.BuildConfig.VERSION_CODE.toLong(),
+                iconNames =
+                    com.novainc.agt.ui.IconKind.entries.map { it.name }.toSet(),
+                capabilities = featureRegistry,
+                deploymentExists = { id ->
+                    store.loadDeployments().any { it.id == id }
+                },
+                addonExists = { id -> addons.list().any { it.manifest.id == id } },
+                allowBootstrapDeviceId = true
+            )
+            com.novainc.agt.features.FeatureBootstrap.load(
+                text,
+                AgentTrust.mainPublicKey(store.loadSettings()),
+                validator
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /** The fetch transport: Firebase pointer as the hint, the
      * desk's feature_specs as the content. Every failure reads
      * as null. */
@@ -1713,10 +1750,20 @@ class AgtRuntime private constructor(private val context: Context) {
         // FeatureHost startup: reconcile any action left open by a
         // dead process (recorded as interrupted, never retried),
         // then load the cached spec through the recovery ladder. A
-        // hostile or corrupt cache shrinks the feature set to empty
-        // and changes nothing else about the start.
+        // fresh node has no cached spec, so the signed spec bundled
+        // in the APK is the floor it starts from, verified before
+        // adoption and never cached. A hostile or corrupt cache or
+        // bundle shrinks the feature set and changes nothing else
+        // about the start.
         try { featureActionLog.reconcileOnStart() } catch (e: Exception) { }
-        try { featureHost.loadStartup() } catch (e: Exception) { }
+        try {
+            featureHost.loadStartup { bundledBootstrapSpec() }
+        } catch (e: Exception) { }
+        // The fetcher is built now, at first start, not after the
+        // first desk sync cycle: the first run fetch below must be
+        // able to verify and adopt a spec already published for
+        // this device the moment the service comes up.
+        try { ensureFeatureFetcher(deviceId()) } catch (e: Exception) { }
         // P2.3: the startup spec also refreshes the persisted Exit
         // Watch enablement flag (a null spec means disabled).
         try {

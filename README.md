@@ -35,9 +35,12 @@ phone into that computer:
 
 The pictures below come from the AGT design kit, the exact design the app is
 built to: matte black, AGT gold, and an emerald status light, with a bottom
-bar of five tabs: Host, Deploy, Console, Agent, Extension. Templates still
-lives inside the app; the fifth bar slot belongs to Extension, the server
-experience home described below.
+bar of five tabs, exactly Host, Deploy, Console, Agent, Extension. The
+fifth bar slot belongs to Extension, the server experience home described
+below. There is no Templates tab or screen. A fresh install starts from
+the signed spec bundled inside the app, verified before it is adopted,
+so those exact tabs and the Extension home are there from the first
+second, before any spec is published for the new device.
 
 ### 1. Host
 
@@ -100,16 +103,7 @@ pick a port and a start command, and AGT takes it from there: the deployment
 is supervised from the first second, gets its public address, and appears in
 the Deployments list.
 
-### 7. Templates
-
-![Templates screen](docs/images/screen-templates.png)
-
-Ready made starting points for common things people host: bots, small web
-servers, APIs, scheduled jobs, and more. Every template is tuned for low
-power and low bandwidth, because the server is a phone. Pick one, and the
-New Deployment form arrives mostly filled in.
-
-### 8. Extension
+### 7. Extension
 
 The server experience home. It opens on the live state of the server
 itself: how many deployments are running, how many jobs the host has
