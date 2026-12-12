@@ -270,6 +270,73 @@ class DashboardPcPagesTest {
     }
 
     @Test
+    fun hostingSectionsRenderNodeRowsAndActions() {
+        for (section in listOf(
+            "deployments", "logs", "resources", "storage",
+            "extension", "settings", "addons", "domains",
+            "databases"
+        )) {
+            val page = DashboardPcPages.page(
+                paired(section).copy(
+                    hostingLines = listOf("Read live from the node"),
+                    hostingRows = listOf(
+                        PcHostingRowView(
+                            "sample row", "sample detail",
+                            "running", "sample row",
+                            listOf("restart")
+                        )
+                    )
+                ),
+                "dark", csrf = "token"
+            )
+            assertTrue(section, page.contains("sample row"))
+            assertTrue(section, page.contains("Read live from the node"))
+            assertTrue(
+                section,
+                page.contains("name=\"op\" value=\"hosting_action\"")
+            )
+            assertTrue(
+                section,
+                page.contains(
+                    "name=\"hostingSection\" value=\"" + section + "\""
+                )
+            )
+            assertTrue(section, page.contains("Send to the computer"))
+            assertTrue(
+                section,
+                page.contains("href=\"/pc/" + section + "\"")
+            )
+        }
+        val logs = DashboardPcPages.page(
+            paired("logs"), "dark", csrf = "token"
+        )
+        assertTrue(logs.contains("href=\"/pc/audit\""))
+        val storage = DashboardPcPages.page(
+            paired("storage"), "dark", csrf = "token"
+        )
+        assertTrue(storage.contains("href=\"/pc/files\""))
+    }
+
+    @Test
+    fun hostingSectionWithoutNodeSupportSaysSoPlainly() {
+        val page = DashboardPcPages.page(
+            paired("deployments").copy(
+                hostingNote = "This computer node does not " +
+                    "carry hosting.deployments yet."
+            ),
+            "dark", csrf = "token"
+        )
+        assertTrue(page.contains("does not"))
+        assertTrue(page.contains("hosting.deployments"))
+        assertFalse(page.contains("sample row"))
+        val unpaired = DashboardPcPages.page(
+            PcPageView.unpaired("addons"), "dark", csrf = "token"
+        )
+        assertTrue(unpaired.contains("Pair first"))
+        assertFalse(unpaired.contains("Send to the computer"))
+    }
+
+    @Test
     fun emptyRingScreensAreHonest() {
         for (section in listOf("computers", "power", "audit")) {
             val page = DashboardPcPages.page(

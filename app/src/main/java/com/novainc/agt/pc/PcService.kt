@@ -9,6 +9,7 @@ import com.novainc.agt.dashboard.PcAuditView
 import com.novainc.agt.dashboard.PcComputerView
 import com.novainc.agt.dashboard.PcPowerApprovalView
 import com.novainc.agt.dashboard.PcFileView
+import com.novainc.agt.dashboard.PcHostingRowView
 import com.novainc.agt.dashboard.PcPageView
 import com.novainc.agt.dashboard.PcProgramView
 import com.novainc.agt.dashboard.PcRootStepView
@@ -465,6 +466,42 @@ class PcService(private val client: PcNodeClient) {
                     }
                     bound(client.revokeComputer(computer)) as JsonObject
                 }
+                "pc_hosting" -> {
+                    // One job kind for every hosting section
+                    // of the picked computer, matching the
+                    // node method names exactly: a read is
+                    // hosting.<section>, a verb is
+                    // hosting.<section>.action with the verb
+                    // named in the action field. The section
+                    // list is closed here, so a job can never
+                    // name a method outside hosting.*.
+                    val section = payload.text("section")
+                        .trim().lowercase()
+                    if (section !in HOSTING_SECTIONS) {
+                        return fail(
+                            "section must be one of " +
+                                HOSTING_SECTIONS.joinToString(", ")
+                        )
+                    }
+                    val verb = payload.text("action")
+                        .trim().lowercase()
+                    val method = if (verb.isEmpty()) {
+                        "hosting." + section
+                    } else {
+                        "hosting." + section + ".action"
+                    }
+                    val params = JsonObject()
+                    for ((key, value) in payload.entrySet()) {
+                        if (key == "computer" || key == "section") {
+                            continue
+                        }
+                        if (!value.isJsonNull) params.add(key, value)
+                    }
+                    val out = rpcBoundedTo(payload, method, params)
+                    out.addProperty("section", section)
+                    out.addProperty("method", method)
+                    out
+                }
                 "pc_unpair" -> bound(client.unpair()) as JsonObject
                 else -> fail("unknown pc job kind")
             }
@@ -599,7 +636,9 @@ class PcService(private val client: PcNodeClient) {
             error = "The computer did not answer."
         }
         var approvals = emptyList<PcApprovalView>()
-        if (section == "approvals" || section == "home") {
+        if (section == "approvals" || section == "home" ||
+            section == "extension"
+        ) {
             approvals = try {
                 approvalViews(client.rpc("approvals.list", JsonObject()))
             } catch (e: Exception) {
@@ -653,13 +692,18 @@ class PcService(private val client: PcNodeClient) {
             computers = computerViews(),
             chosenName = info.nodeName,
             chosenOs = status.text("os"),
-            chosenVersion = status.text("version")
+            chosenVersion = status.text("version"),
+            autostartWords = status.text("autostartWords"),
+            updateWords = status.get("update")
+                ?.takeIf { it.isJsonObject }
+                ?.asJsonObject?.text("words") ?: ""
         )
         if (error.isNotEmpty() && section != "home") {
             return base.copy(rootSteps = rootStepViews(JsonObject()))
         }
         return try {
             when (section) {
+                in HOSTING_SECTIONS -> hostingPage(base, section, query)
                 "files" -> {
                     val path = query["path"] ?: ""
                     val listing = client.rpc(
@@ -751,6 +795,302 @@ class PcService(private val client: PcNodeClient) {
                 rootSteps = rootStepViews(JsonObject())
             )
         }
+    }
+
+    // ---- hosting sections of the picked computer ----
+
+    /** One hosting section page, read from the picked
+     * computer through the pair as hosting.<section>.
+     * Terminal is not here because terminal.run already
+     * carries it whole. When an older node does not carry
+     * the section yet, the page says so plainly and shows
+     * only what the existing status reading already proved
+     * for that section. Nothing from the phone ever stands
+     * in for the computer. */
+    private fun hostingPage(
+        base: PcPageView, section: String,
+        query: Map<String, String>
+    ): PcPageView {
+        val params = JsonObject()
+        for (key in listOf(
+            "target", "name", "path", "table", "q", "query"
+        )) {
+            query[key]?.takeIf { it.isNotBlank() }
+                ?.let { params.addProperty(key, it.take(400)) }
+        }
+        query["limit"]?.toIntOrNull()?.let {
+            params.addProperty("limit", it.coerceIn(1, 200))
+        }
+        return try {
+            val answer = client.rpc("hosting." + section, params)
+            hostingView(base, section, answer)
+        } catch (e: PcApprovalRequired) {
+            throw e
+        } catch (e: PcNodeException) {
+            if (e.code == "unknown_method") {
+                base.copy(
+                    hostingLines = hostingFallbackLines(base, section),
+                    hostingNote = "This computer node does not " +
+                        "carry hosting." + section + " yet, so " +
+                        "this section cannot be read from it. " +
+                        "Update AGT on PC on that computer and " +
+                        "it opens here through the same pair. " +
+                        "Nothing from the phone is shown in " +
+                        "its place."
+                )
+            } else {
+                base.copy(
+                    error = e.message ?: "The computer did not answer.",
+                    hostingLines = hostingFallbackLines(base, section)
+                )
+            }
+        }
+    }
+
+    /** What the existing status reading already proves for
+     * one hosting section, used only when the node does
+     * not carry hosting.<section> yet. Sections with no
+     * honest fallback return no lines at all. */
+    internal fun hostingFallbackLines(
+        base: PcPageView, section: String
+    ): List<String> {
+        val lines = mutableListOf<String>()
+        when (section) {
+            "resources" -> {
+                base.cpuPercent?.let {
+                    lines += "Processor " + String.format(
+                        java.util.Locale.US, "%.0f", it
+                    ) + " percent"
+                }
+                if (base.memoryFreeBytes != null) {
+                    lines += "Memory free " +
+                        bytesWords(base.memoryFreeBytes) +
+                        (base.memoryTotalBytes?.let {
+                            " of " + bytesWords(it)
+                        } ?: "")
+                }
+                if (base.driveFreeBytes != null) {
+                    lines += "Drive free " +
+                        bytesWords(base.driveFreeBytes) +
+                        (base.driveTotalBytes?.let {
+                            " of " + bytesWords(it)
+                        } ?: "")
+                }
+                if (base.nodeState.isNotBlank()) {
+                    lines += "Node state " + base.nodeState
+                }
+            }
+            "storage" -> {
+                if (base.driveFreeBytes != null) {
+                    lines += "Drive free " +
+                        bytesWords(base.driveFreeBytes) +
+                        (base.driveTotalBytes?.let {
+                            " of " + bytesWords(it)
+                        } ?: "")
+                }
+                lines += "The drive itself opens in PC files, " +
+                    "through the same pair."
+            }
+            "settings" -> {
+                if (base.nodeName.isNotBlank()) {
+                    lines += "Computer " + base.nodeName
+                }
+                if (base.chosenOs.isNotBlank()) {
+                    lines += "System " + base.chosenOs
+                }
+                if (base.chosenVersion.isNotBlank()) {
+                    lines += "AGT on PC version " + base.chosenVersion
+                }
+                if (base.autostartWords.isNotBlank()) {
+                    lines += "Start with the system " +
+                        base.autostartWords
+                }
+                if (base.updateWords.isNotBlank()) {
+                    lines += "Updates " + base.updateWords
+                }
+                lines += "Power, pairing and approvals for " +
+                    "this computer stand in their own PC pages."
+            }
+            "extension" -> {
+                if (base.nodeName.isNotBlank()) {
+                    lines += "Computer " + base.nodeName
+                }
+                if (base.nodeState.isNotBlank()) {
+                    lines += "Node state " + base.nodeState
+                }
+                lines += "Link road " + base.linkRoad
+                lines += "Approvals waiting " + base.approvalCount
+            }
+            "logs" -> {
+                lines += "Actions the pair ran on this " +
+                    "computer stand in the audit log, read " +
+                    "through the same pair."
+            }
+        }
+        return lines
+    }
+
+    /** Shape one hosting.<section> answer into lines and
+     * rows without inventing any of it. The node may name
+     * its list items, rows, entries, records or the
+     * section itself. A row keeps the title, state and
+     * target the node gave, plus only the action verbs
+     * the node offered for that row. Scalar fields become
+     * plain lines. Everything is bounded and scrubbed. */
+    internal fun hostingView(
+        base: PcPageView, section: String, answer: JsonObject
+    ): PcPageView {
+        val lines = mutableListOf<String>()
+        for (key in listOf("words", "message", "summary")) {
+            val text = answer.text(key)
+            if (text.isNotBlank()) lines += PcAudit.scrub(text)
+        }
+        val lineArray = arrayOf(answer, "lines")
+        for (item in lineArray.take(100)) {
+            if (item.isJsonPrimitive &&
+                item.asJsonPrimitive.isString
+            ) {
+                val text = item.asString
+                if (text.isNotBlank()) lines += PcAudit.scrub(text)
+            }
+        }
+        val rowKeys = listOf(
+            "items", "rows", "entries", "records",
+            "deployments", "addons", "domains", "databases",
+            "volumes", "settings", "logs"
+        )
+        var rowArray = JsonArray()
+        for (key in rowKeys) {
+            val found = arrayOf(answer, key)
+            if (found.size() > 0) {
+                rowArray = found
+                break
+            }
+        }
+        if (rowArray.size() == 0) {
+            for ((key, value) in answer.entrySet()) {
+                if (key != "lines" && value.isJsonArray &&
+                    value.asJsonArray.size() > 0
+                ) {
+                    rowArray = value.asJsonArray
+                    break
+                }
+            }
+        }
+        val rows = mutableListOf<PcHostingRowView>()
+        for (item in rowArray.take(100)) {
+            when {
+                item.isJsonObject -> {
+                    val row = item.asJsonObject
+                    val title = firstText(
+                        row, "name", "title", "id", "path",
+                        "domain", "label", "key", "host"
+                    )
+                    if (title.isBlank()) continue
+                    val state = firstText(
+                        row, "state", "status", "health"
+                    )
+                    val target = firstText(
+                        row, "target", "id", "name", "path",
+                        "domain", "key"
+                    ).ifEmpty { title }
+                    val actions = mutableListOf<String>()
+                    for (verb in arrayOf(row, "actions").take(12)) {
+                        if (verb.isJsonPrimitive &&
+                            verb.asJsonPrimitive.isString
+                        ) {
+                            val word = verb.asString.trim()
+                                .lowercase()
+                            if (word.isNotEmpty() &&
+                                word.length <= 40 &&
+                                word.all {
+                                    it.isLetterOrDigit() ||
+                                        it == '_' || it == '.'
+                                }
+                            ) {
+                                actions += word
+                            }
+                        }
+                    }
+                    if (actions.isEmpty()) {
+                        val single = row.text("action").trim()
+                            .lowercase()
+                        if (single.isNotEmpty() &&
+                            single.length <= 40
+                        ) {
+                            actions += single
+                        }
+                    }
+                    val detailParts = mutableListOf<String>()
+                    val detail = firstText(
+                        row, "detail", "note", "words",
+                        "description", "summary"
+                    )
+                    if (detail.isNotBlank()) detailParts += detail
+                    val usedKeys = setOf(
+                        "name", "title", "id", "path", "domain",
+                        "label", "key", "host", "state", "status",
+                        "health", "target", "actions", "action",
+                        "detail", "note", "words", "description",
+                        "summary"
+                    )
+                    for ((key, value) in row.entrySet()) {
+                        if (key in usedKeys) continue
+                        if (value.isJsonPrimitive) {
+                            val text = value.asString
+                            if (text.isNotBlank()) {
+                                detailParts += key + " " + text
+                            }
+                        }
+                        if (detailParts.size >= 6) break
+                    }
+                    rows += PcHostingRowView(
+                        title = PcAudit.scrub(title),
+                        detail = PcAudit.scrub(
+                            detailParts.joinToString(", ")
+                        ),
+                        state = PcAudit.scrub(state),
+                        target = target.take(400),
+                        actions = actions.distinct()
+                    )
+                }
+                item.isJsonPrimitive &&
+                    item.asJsonPrimitive.isString -> {
+                    val text = item.asString
+                    if (text.isNotBlank()) {
+                        if (section == "logs") {
+                            lines += PcAudit.scrub(text)
+                        } else {
+                            rows += PcHostingRowView(
+                                title = PcAudit.scrub(text),
+                                detail = "",
+                                state = "",
+                                target = text.take(400)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val scalarSkip = setOf(
+            "ok", "section", "method", "words", "message",
+            "summary", "lines"
+        ) + rowKeys.toSet()
+        for ((key, value) in answer.entrySet()) {
+            if (key in scalarSkip) continue
+            if (value.isJsonPrimitive) {
+                val text = value.asString
+                if (text.isNotBlank()) {
+                    lines += PcAudit.scrub(key + " " + text)
+                }
+            }
+            if (lines.size >= 60) break
+        }
+        return base.copy(
+            hostingLines = lines.distinct().take(60),
+            hostingRows = rows.take(100),
+            hostingNote = ""
+        )
     }
 
     // ---- computers, power, audit and revoke pages ----
@@ -1315,6 +1655,64 @@ class PcService(private val client: PcNodeClient) {
                         "The ceremony is stopped. Nothing more will move."
                     )
                 }
+                "hosting_action" -> {
+                    val section = (fields["hostingSection"]
+                        ?: fields["section"] ?: "")
+                        .trim().lowercase()
+                    if (section !in HOSTING_SECTIONS) {
+                        return ActionResult(
+                            false,
+                            "That hosting section is not known " +
+                                "here. Nothing was sent."
+                        )
+                    }
+                    val verb = (fields["action"] ?: "")
+                        .trim().lowercase()
+                    if (verb.isEmpty() || verb.length > 40 ||
+                        !verb.all {
+                            it.isLetterOrDigit() || it == '_' ||
+                                it == '.'
+                        }
+                    ) {
+                        return ActionResult(
+                            false,
+                            "Name the action for this section " +
+                                "first. Nothing was sent."
+                        )
+                    }
+                    val params = JsonObject().apply {
+                        addProperty("action", verb)
+                        for (key in listOf(
+                            "target", "name", "path", "value",
+                            "table", "query"
+                        )) {
+                            fields[key]?.takeIf { it.isNotBlank() }
+                                ?.let {
+                                    addProperty(key, it.take(2000))
+                                }
+                        }
+                        fields["approvalId"]
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { addProperty("approvalId", it) }
+                    }
+                    val answer = client.rpc(
+                        "hosting." + section + ".action", params
+                    )
+                    val words = firstText(
+                        answer, "words", "message", "note", "detail"
+                    )
+                    ActionResult(
+                        true,
+                        if (words.isNotBlank()) {
+                            PcAudit.scrub(words)
+                        } else {
+                            "Done on the computer: " + verb +
+                                (fields["target"]
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?.let { " " + it } ?: "") + "."
+                        }
+                    )
+                }
                 "select_computer" -> {
                     val computer = fields["computer"]?.trim() ?: ""
                     if (computer.isEmpty()) {
@@ -1866,6 +2264,17 @@ class PcService(private val client: PcNodeClient) {
     }
 
     companion object {
+        /** The hosting sections the device space operates
+         * on the picked computer. A read rides the pair as
+         * hosting.<section> and a verb as
+         * hosting.<section>.action. Terminal stands apart
+         * because terminal.run already carries it whole. */
+        val HOSTING_SECTIONS = listOf(
+            "deployments", "logs", "resources", "storage",
+            "extension", "settings", "addons", "domains",
+            "databases"
+        )
+
         val JOB_KINDS = setOf(
             "pc_status", "pc_pair_begin", "pc_pair_status",
             "pc_files_list", "pc_files_read", "pc_files_write",
@@ -1874,7 +2283,7 @@ class PcService(private val client: PcNodeClient) {
             "pc_root_status", "pc_root_begin", "pc_root_step",
             "pc_approvals", "pc_approval_decide", "pc_unpair",
             "pc_computers", "pc_select", "pc_rename", "pc_power",
-            "pc_audit", "pc_revoke"
+            "pc_audit", "pc_revoke", "pc_hosting"
         )
     }
 }

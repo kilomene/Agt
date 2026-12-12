@@ -54,6 +54,19 @@ data class PcAuditView(
     val outcome: String
 )
 
+/** One row of a hosting section on the picked computer,
+ * shaped from the node answer to hosting.<section>. The
+ * actions are the verbs the node itself offered for this
+ * row, never invented here, and each one rides back
+ * through the pair as hosting.<section>.action. */
+data class PcHostingRowView(
+    val title: String,
+    val detail: String,
+    val state: String,
+    val target: String,
+    val actions: List<String> = emptyList()
+)
+
 data class PcPowerApprovalView(
     val computer: String,
     val action: String,
@@ -108,7 +121,13 @@ data class PcPageView(
     val powerApproval: PcPowerApprovalView? = null,
     val revokeName: String = "",
     val screenWidth: Int = 0,
-    val screenHeight: Int = 0
+    val screenHeight: Int = 0,
+    /** Hosting section readings from the picked computer:
+     * plain lines, rows the node named, and an honest note
+     * when the node does not carry the section yet. */
+    val hostingLines: List<String> = emptyList(),
+    val hostingRows: List<PcHostingRowView> = emptyList(),
+    val hostingNote: String = ""
 ) {
     companion object {
         fun unpaired(section: String, pendingState: String = "",

@@ -105,6 +105,15 @@ object DashboardPcPages {
             "computers" to ("Computers" to "/pc/computers"),
             "power" to ("Power" to "/pc/power"),
             "audit" to ("Audit log" to "/pc/audit"),
+            "deployments" to ("Deployments" to "/pc/deployments"),
+            "logs" to ("Logs" to "/pc/logs"),
+            "resources" to ("Resources" to "/pc/resources"),
+            "storage" to ("Storage" to "/pc/storage"),
+            "extension" to ("Extension" to "/pc/extension"),
+            "settings" to ("Settings" to "/pc/settings"),
+            "addons" to ("Add ons" to "/pc/addons"),
+            "domains" to ("Domains" to "/pc/domains"),
+            "databases" to ("Databases" to "/pc/databases"),
             "files" to ("Files" to "/pc/files"),
             "terminal" to ("Terminal" to "/pc/terminal"),
             "programs" to ("Programs" to "/pc/programs"),
@@ -168,6 +177,9 @@ object DashboardPcPages {
             "root" -> root(view, csrf)
             "approvals" -> approvals(view, csrf)
             "pairing" -> pairing(view, csrf)
+            "deployments", "logs", "resources", "storage",
+            "extension", "settings", "addons", "domains",
+            "databases" -> hosting(view, csrf)
             else -> home(view)
         }
         val noticeHtml = DashboardPages.deviceNotice(notice, noticeOk)
@@ -184,6 +196,15 @@ object DashboardPcPages {
             "root" -> "Root this phone"
             "approvals" -> "PC approvals"
             "pairing" -> "Pair the computer"
+            "deployments" -> "PC deployments"
+            "logs" -> "PC logs"
+            "resources" -> "PC resources"
+            "storage" -> "PC storage"
+            "extension" -> "PC extension"
+            "settings" -> "PC settings"
+            "addons" -> "PC add ons"
+            "domains" -> "PC domains"
+            "databases" -> "PC databases"
             else -> "PC"
         }
         return DashboardPages.deviceShell(
@@ -282,6 +303,121 @@ object DashboardPcPages {
             """<div class="pc-grid"><div class="card"><div class="label">Paired computer</div><h2 class="pc-card-title">${esc(view.nodeName)}</h2><div class="kv"><span class="k">Link</span><span class="v">${esc(roadWords(view.linkRoad))}</span></div><div class="kv"><span class="k">Channel</span><span class="v">Encrypted, pair keys only</span></div><div class="kv"><span class="k">Node state</span><span class="v">${esc(view.nodeState)}</span></div><div class="kv"><span class="k">Approval queue</span><span class="v">${esc(queue)}</span></div></div><div class="card"><div class="label">Computer health</div><h2 class="pc-card-title">${esc(healthTitle)}</h2><div class="kv"><span class="k">Processor</span><span class="v">${if (cpu != null) String.format(java.util.Locale.US, "%.0f", cpu) + " percent" else "Not reported"}</span></div>$cpuBar<div class="kv pc-kv-gap"><span class="k">Memory free</span><span class="v">${bytes(view.memoryFreeBytes)}${if (view.memoryTotalBytes != null) " of " + bytes(view.memoryTotalBytes) else ""}</span></div>$memBar<div class="kv pc-kv-gap"><span class="k">Drive free</span><span class="v">${bytes(view.driveFreeBytes)}${if (view.driveTotalBytes != null) " of " + bytes(view.driveTotalBytes) else ""}</span></div></div></div>""" +
             driveCards(view) +
             """<div class="card pc-wide"><div class="label">Terminal</div><div class="pc-term"><b>pc node</b> ${esc(view.nodeState.lowercase())} on the ${esc(view.linkRoad)} road<br><span class="pc-green">pair holding</span>, encrypted channel open<br>waiting for work from the phone</div></div>"""
+    }
+
+    /** One hosting section of the picked computer. The
+     * lines and rows are exactly what the node answered
+     * to hosting.<section> through the pair, the action
+     * buttons are only the verbs the node offered for a
+     * row, and the open action form sends one verb back
+     * as hosting.<section>.action. A powerful verb still
+     * stops at the node approval gate. When the node does
+     * not carry the section yet, the note says so plainly
+     * and no phone reading stands in its place. */
+    private fun hosting(view: PcPageView, csrf: String): String {
+        val section = view.section
+        val title = when (section) {
+            "deployments" -> "PC deployments"
+            "logs" -> "PC logs"
+            "resources" -> "PC resources"
+            "storage" -> "PC storage"
+            "extension" -> "PC extension"
+            "settings" -> "PC settings"
+            "addons" -> "PC add ons"
+            "domains" -> "PC domains"
+            "databases" -> "PC databases"
+            else -> "PC"
+        }
+        val sub = when (section) {
+            "deployments" ->
+                "Work hosted on the picked computer, operated here through the pair."
+            "logs" ->
+                "Log lines from work on the picked computer, read through the pair."
+            "resources" ->
+                "Processor, memory and drive readings of the picked computer."
+            "storage" ->
+                "Volumes and drive space of the picked computer, through the pair."
+            "extension" ->
+                "The extension surface of the picked computer, through the pair."
+            "settings" ->
+                "Settings of the picked computer, read and changed through the pair."
+            "addons" ->
+                "Add ons held by the picked computer, operated here through the pair."
+            "domains" ->
+                "Domains and tunnel records routing to the picked computer."
+            "databases" ->
+                "Databases held by the picked computer, read through the pair."
+            else -> "The picked computer, through the pair."
+        }
+        if (!view.paired) {
+            return unpairedBlock(view, sub)
+        }
+        val note = if (view.hostingNote.isEmpty()) {
+            ""
+        } else {
+            """<div class="card pc-wide"><div class="label">This section on ${esc(view.nodeName)}</div><div class="metric-cap">${esc(view.hostingNote)}</div></div>"""
+        }
+        val lines = if (view.hostingLines.isEmpty()) {
+            ""
+        } else {
+            val rows = view.hostingLines.joinToString("") {
+                """<div class="metric-cap">${esc(it)}</div>"""
+            }
+            """<div class="card pc-wide"><div class="label">Read from ${esc(view.nodeName)}</div>$rows</div>"""
+        }
+        val list = if (view.hostingRows.isEmpty()) {
+            if (view.hostingNote.isEmpty() &&
+                view.hostingLines.isEmpty() &&
+                view.error.isEmpty()
+            ) {
+                """<div class="empty">The computer reported nothing in this section yet. Records appear here live as work is added on that host.</div>"""
+            } else {
+                ""
+            }
+        } else {
+            val rows = view.hostingRows.joinToString("") { row ->
+                val buttons = row.actions.joinToString("") { verb ->
+                    form(
+                        csrf, section, "hosting_action",
+                        hidden("hostingSection", section) +
+                            hidden("action", verb) +
+                            hidden("target", row.target) +
+                            """<button type="submit" class="mini-btn">${esc(verb)}</button>"""
+                    )
+                }
+                val actionsCell = if (buttons.isEmpty()) {
+                    ""
+                } else {
+                    """<div class="file-actions">$buttons</div>"""
+                }
+                """<tr><td class="name-cell">${esc(row.title)}</td><td>${esc(row.state)}</td><td>${esc(row.detail)}</td><td class="actions-cell">$actionsCell</td></tr>"""
+            }
+            """<div class="table-wrap"><table><thead><tr><th>Name</th><th>State</th><th>Detail</th><th>Actions</th></tr></thead><tbody>$rows</tbody></table></div>"""
+        }
+        val openAction = """<div class="card pc-wide"><div class="label">Operate this section</div><p class="pc-card-text">Send one action to ${esc(view.nodeName)} through the pair. The node decides what it allows, and a powerful action stops for your approval first. Nothing runs on the phone in its place.</p>""" +
+            form(
+                csrf, section, "hosting_action",
+                hidden("hostingSection", section) +
+                    """<label>Action <input type="text" name="action" placeholder="Action word for this section"></label><label>Target <input type="text" name="target" placeholder="Name, path or record it acts on"></label><label>Value <input type="text" name="value" placeholder="Value, when the action takes one"></label><button type="submit" class="mini-btn">Send to the computer</button>"""
+            ) + "</div>"
+        val cross = when (section) {
+            "logs" ->
+                """<p><a class="mini-btn" href="/pc/audit">Open the audit log</a></p>"""
+            "storage" ->
+                """<p><a class="mini-btn" href="/pc/files">Browse the drive in PC files</a></p>"""
+            "resources" ->
+                """<p><a class="mini-btn" href="/pc/programs">Open PC programs</a></p>"""
+            "settings" ->
+                """<p><a class="mini-btn" href="/pc/power">Open power</a> <a class="mini-btn" href="/pc/pairing">Open pairing</a></p>"""
+            "extension" ->
+                """<p><a class="mini-btn" href="/pc/computers">Open computers</a> <a class="mini-btn" href="/pc/approvals">Open approvals</a></p>"""
+            "deployments" ->
+                """<p><a class="mini-btn" href="/pc/logs">Open PC logs</a> <a class="mini-btn" href="/pc/terminal">Open PC terminal</a></p>"""
+            else -> ""
+        }
+        return head(view, title, sub) + errorCard(view) +
+            cordOutCard(view) + note + lines + list + cross +
+            openAction
     }
 
     private fun unpairedBlock(view: PcPageView, what: String): String =

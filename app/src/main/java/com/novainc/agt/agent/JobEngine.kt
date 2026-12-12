@@ -1223,7 +1223,7 @@ class JobEngine(
             "pc_root_status", "pc_root_begin", "pc_root_step",
             "pc_approvals", "pc_approval_decide", "pc_unpair",
             "pc_computers", "pc_select", "pc_rename", "pc_power",
-            "pc_audit", "pc_revoke",
+            "pc_audit", "pc_revoke", "pc_hosting",
             "mesh_identity", "mesh_hello", "mesh_greet_all",
             "mesh_family", "mesh_peers", "mesh_peer_trust",
             "mesh_family_name", "mesh_workload_declare",
@@ -1318,6 +1318,7 @@ class JobEngine(
             "pc_rename" -> "computer renamed"
             "pc_power" -> "computer power action sent"
             "pc_audit" -> "computer audit log read"
+            "pc_hosting" -> "computer hosting section operated"
             "pc_revoke" -> "computer pair revoked"
             "update_all" -> "update all: " +
                 "${result.get("updated")?.asInt ?: 0} updated, " +

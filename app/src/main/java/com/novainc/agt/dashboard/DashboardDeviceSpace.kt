@@ -119,8 +119,15 @@ object DashboardDeviceSpace {
         return out
     }
 
-    /** The ten parts of one space, each mapped to the
-     * view that truly serves it for that device. */
+    /** The parts of one space, each mapped to the view
+     * that truly serves it for that device. The phone
+     * parts open the phone pages. The picked computer
+     * parts open the PC pages, which operate that
+     * computer through the pair: terminal by
+     * terminal.run, logs by hosting.logs with the audit
+     * log beside it, and deployments, resources, storage,
+     * extension, settings, add ons, domains and databases
+     * by hosting.<section>. */
     fun sections(device: SpaceDeviceView): List<SpaceSectionView> =
         when (device.kind) {
             "phone" -> phoneSections()
@@ -180,6 +187,31 @@ object DashboardDeviceSpace {
             "resources", "Resources",
             "Processor, memory, battery and network of this phone.",
             "/resources", "Live here"
+        ),
+        SpaceSectionView(
+            "extension", "Extension",
+            "The extension surface of this phone, with its services.",
+            "/extension", "Live here"
+        ),
+        SpaceSectionView(
+            "settings", "Settings",
+            "Dashboard and host settings of this phone.",
+            "/settings", "Live here"
+        ),
+        SpaceSectionView(
+            "addons", "Add ons",
+            "Add ons installed on this phone, with the road to add more.",
+            "/addons", "Live here"
+        ),
+        SpaceSectionView(
+            "domains", "Domains",
+            "Domains and tunnel records routing to this phone.",
+            "/domains", "Live here"
+        ),
+        SpaceSectionView(
+            "databases", "Databases",
+            "Databases held on this phone, opened from here.",
+            "/databases", "Live here"
         )
     )
 
@@ -211,10 +243,16 @@ object DashboardDeviceSpace {
                 SpaceSectionView(
                     "logs", "Logs",
                     "Actions the pair ran on " + name +
-                        ", read through the pair.",
+                        ", read through the pair. Its hosting " +
+                        "logs open once it is the picked computer.",
                     "/pc/audit?computer=" + enc(name), "Live view"
                 ),
-                shut("resources", "Resources")
+                shut("resources", "Resources"),
+                shut("extension", "Extension"),
+                shut("settings", "Settings"),
+                shut("addons", "Add ons"),
+                shut("domains", "Domains"),
+                shut("databases", "Databases")
             )
         }
         val road = "Opens on " + name + " through the pair."
@@ -251,29 +289,57 @@ object DashboardDeviceSpace {
             ),
             SpaceSectionView(
                 "storage", "Storage",
-                "Drive space of " + name + " is read in its files view, " +
-                    "where the free space stands with the folders. " + road,
-                "/pc/files", "Live view"
+                "Volumes and drive space of " + name +
+                    ", with its drive one step away in files. " + road,
+                "/pc/storage", "Live view"
             ),
             SpaceSectionView(
                 "deployments", "Deployments",
-                "Deployments on a computer have no road yet. That " +
-                    "part opens when the mesh road carries workloads " +
-                    "to " + name + ". Until then nothing is shown, " +
-                    "because invented services help no one.",
-                null, "Waits for the mesh road"
+                "Work hosted on " + name +
+                    ", started, stopped and read from here. " + road,
+                "/pc/deployments", "Live view"
             ),
             SpaceSectionView(
                 "logs", "Logs",
-                "Actions the pair ran on " + name +
-                    ", with the approval each ran under. " + road,
-                "/pc/audit?computer=" + enc(name), "Live view"
+                "Log lines from work on " + name +
+                    ", with the audit log of pair actions beside them. " +
+                    road,
+                "/pc/logs", "Live view"
             ),
             SpaceSectionView(
                 "resources", "Resources",
-                "Processor, memory and drive health of " + name +
-                    " stand on its overview. " + road,
-                "/pc", "Live view"
+                "Processor, memory and drive readings of " + name +
+                    ". " + road,
+                "/pc/resources", "Live view"
+            ),
+            SpaceSectionView(
+                "extension", "Extension",
+                "The extension surface of " + name + ". " + road,
+                "/pc/extension", "Live view"
+            ),
+            SpaceSectionView(
+                "settings", "Settings",
+                "Settings of " + name +
+                    ", with power and pairing beside them. " + road,
+                "/pc/settings", "Live view"
+            ),
+            SpaceSectionView(
+                "addons", "Add ons",
+                "Add ons held by " + name +
+                    ", operated from here. " + road,
+                "/pc/addons", "Live view"
+            ),
+            SpaceSectionView(
+                "domains", "Domains",
+                "Domains and tunnel records routing to " + name +
+                    ". " + road,
+                "/pc/domains", "Live view"
+            ),
+            SpaceSectionView(
+                "databases", "Databases",
+                "Databases held by " + name +
+                    ", read from here. " + road,
+                "/pc/databases", "Live view"
             )
         )
     }
@@ -291,7 +357,12 @@ object DashboardDeviceSpace {
             "storage" to "Storage",
             "deployments" to "Deployments",
             "logs" to "Logs",
-            "resources" to "Resources"
+            "resources" to "Resources",
+            "extension" to "Extension",
+            "settings" to "Settings",
+            "addons" to "Add ons",
+            "domains" to "Domains",
+            "databases" to "Databases"
         )
         return titles.map { (key, title) ->
             SpaceSectionView(
@@ -432,12 +503,12 @@ object DashboardDeviceSpace {
             """<div class="card pc-wide"><div class="label">Standing of ${esc(device.name)}</div>$rows</div>"""
         }
         val pick = if (device.kind == "computer" && !device.working) {
-            """<div class="card pc-wide"><div class="label">Working computer</div><p class="pc-card-text">Dashboard work goes to one picked computer at a time. Pick ${esc(device.name)} and its files, terminal, programs, screen and USB open here through the pair. The phone space stays exactly as it is.</p><form method="post" action="/pc/action" class="pc-form">${DashboardPages.csrfField(csrf)}<input type="hidden" name="op" value="select_computer"><input type="hidden" name="section" value="space"><input type="hidden" name="computer" value="${esc(device.name)}"><button type="submit" class="btn-link">Work on ${esc(device.name)}</button></form></div>"""
+            """<div class="card pc-wide"><div class="label">Working computer</div><p class="pc-card-text">Dashboard work goes to one picked computer at a time. Pick ${esc(device.name)} and its deployments, logs, resources, storage, terminal, extension, settings, add ons, domains, databases, files, programs, screen and USB open here through the pair. The phone space stays exactly as it is.</p><form method="post" action="/pc/action" class="pc-form">${DashboardPages.csrfField(csrf)}<input type="hidden" name="op" value="select_computer"><input type="hidden" name="section" value="space"><input type="hidden" name="computer" value="${esc(device.name)}"><button type="submit" class="btn-link">Work on ${esc(device.name)}</button></form></div>"""
         } else {
             ""
         }
         val alone = if (view.devices.size == 1) {
-            """<div class="card pc-wide"><div class="label">More spaces</div><p class="pc-card-text">No computer is paired yet, so this phone is the only space. Pair a computer and it gets a space of its own beside this one, with its own files, terminal, programs, screen and USB.</p><p><a class="mini-btn" href="/pc/computers">Pair a computer</a></p></div>"""
+            """<div class="card pc-wide"><div class="label">More spaces</div><p class="pc-card-text">No computer is paired yet, so this phone is the only space. Pair a computer and it gets a space of its own beside this one, with its own deployments, logs, resources, storage, terminal, extension, settings, add ons, domains, databases, files, programs, screen and USB.</p><p><a class="mini-btn" href="/pc/computers">Pair a computer</a></p></div>"""
         } else {
             ""
         }

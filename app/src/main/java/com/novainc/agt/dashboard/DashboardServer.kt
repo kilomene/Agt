@@ -1148,7 +1148,10 @@ class DashboardServer(
             "/pc", "/pc/computers", "/pc/power", "/pc/audit",
             "/pc/revoke", "/pc/files", "/pc/terminal", "/pc/programs",
             "/pc/screen", "/pc/usb", "/pc/root", "/pc/approvals",
-            "/pc/pairing" -> if (authed) {
+            "/pc/pairing", "/pc/deployments", "/pc/logs",
+            "/pc/resources", "/pc/storage", "/pc/extension",
+            "/pc/settings", "/pc/addons", "/pc/domains",
+            "/pc/databases" -> if (authed) {
                 val section = request.path.removePrefix("/pc/")
                     .ifEmpty { "home" }
                 Response(200, DashboardPcPages.page(
@@ -1517,7 +1520,10 @@ class DashboardServer(
                             "home", "computers", "power", "audit",
                             "revoke", "files", "terminal", "programs",
                             "screen", "usb", "root", "approvals",
-                            "pairing", "space"
+                            "pairing", "space", "deployments",
+                            "logs", "resources", "storage",
+                            "extension", "settings", "addons",
+                            "domains", "databases"
                         )
                     } ?: "home"
                 if (section == "space") {
@@ -1533,6 +1539,10 @@ class DashboardServer(
                     ?.let { query["path"] = it }
                 request.form["computer"]?.takeIf { it.isNotEmpty() }
                     ?.let { query["computer"] = it }
+                for (key in listOf("target", "q", "table")) {
+                    request.form[key]?.takeIf { it.isNotEmpty() }
+                        ?.let { query[key] = it }
+                }
                 Response(200, DashboardPcPages.page(
                     data.pcPage(section, query),
                     theme, pageLayout(), csrf = csrf,
@@ -1902,7 +1912,10 @@ class DashboardServer(
                 "/pc", "/pc/computers", "/pc/power", "/pc/audit",
                 "/pc/revoke", "/pc/files", "/pc/terminal", "/pc/programs",
                 "/pc/screen", "/pc/usb", "/pc/root", "/pc/approvals",
-                "/pc/pairing"
+                "/pc/pairing", "/pc/deployments", "/pc/logs",
+                "/pc/resources", "/pc/storage", "/pc/extension",
+                "/pc/settings", "/pc/addons", "/pc/domains",
+                "/pc/databases"
             )
     }
 }

@@ -80,7 +80,8 @@ class DashboardDeviceSpaceTest {
             listOf(
                 "overview", "files", "terminal", "programs",
                 "screen", "usb", "storage", "deployments",
-                "logs", "resources"
+                "logs", "resources", "extension", "settings",
+                "addons", "domains", "databases"
             ),
             DashboardDeviceSpace.sections(phone).map { it.key }
         )
@@ -91,6 +92,11 @@ class DashboardDeviceSpaceTest {
         assertEquals("/deployments", parts.getValue("deployments").href)
         assertEquals("/logs", parts.getValue("logs").href)
         assertEquals("/resources", parts.getValue("resources").href)
+        assertEquals("/extension", parts.getValue("extension").href)
+        assertEquals("/settings", parts.getValue("settings").href)
+        assertEquals("/addons", parts.getValue("addons").href)
+        assertEquals("/domains", parts.getValue("domains").href)
+        assertEquals("/databases", parts.getValue("databases").href)
         assertNull(parts.getValue("screen").href)
         assertTrue(
             parts.getValue("screen").words.contains("Nothing is faked")
@@ -108,16 +114,28 @@ class DashboardDeviceSpaceTest {
         assertEquals("/pc/programs", parts.getValue("programs").href)
         assertEquals("/pc/screen", parts.getValue("screen").href)
         assertEquals("/pc/usb", parts.getValue("usb").href)
-        assertEquals("/pc/files", parts.getValue("storage").href)
+        assertEquals("/pc/storage", parts.getValue("storage").href)
+        assertEquals("/pc/logs", parts.getValue("logs").href)
         assertEquals(
-            "/pc/audit?computer=Studio+PC", parts.getValue("logs").href
+            "/pc/resources", parts.getValue("resources").href
         )
-        assertEquals("/pc", parts.getValue("resources").href)
-        assertNull(parts.getValue("deployments").href)
         assertEquals(
-            "Waits for the mesh road",
-            parts.getValue("deployments").state
+            "/pc/deployments", parts.getValue("deployments").href
         )
+        assertEquals(
+            "/pc/extension", parts.getValue("extension").href
+        )
+        assertEquals("/pc/settings", parts.getValue("settings").href)
+        assertEquals("/pc/addons", parts.getValue("addons").href)
+        assertEquals("/pc/domains", parts.getValue("domains").href)
+        assertEquals(
+            "/pc/databases", parts.getValue("databases").href
+        )
+        for (part in parts.values) {
+            if (part.key != "screen") {
+                assertTrue(part.key, part.href != null)
+            }
+        }
         assertTrue(
             parts.getValue("files").words.contains("through the pair")
         )
@@ -130,7 +148,8 @@ class DashboardDeviceSpaceTest {
             .associateBy { it.key }
         for (key in listOf(
             "files", "terminal", "programs", "screen", "usb",
-            "storage", "deployments", "resources"
+            "storage", "deployments", "resources", "extension",
+            "settings", "addons", "domains", "databases"
         )) {
             assertNull(key, parts.getValue(key).href)
             assertEquals("Pick it first", parts.getValue(key).state)
@@ -153,7 +172,7 @@ class DashboardDeviceSpaceTest {
     fun agtDevicePartsWaitForTheMeshRoadWithNoFakeLinks() {
         val device = devices()[3]
         val parts = DashboardDeviceSpace.sections(device)
-        assertEquals(10, parts.size)
+        assertEquals(15, parts.size)
         for (part in parts) {
             assertNull(part.key, part.href)
             assertEquals("Waits for the mesh road", part.state)
