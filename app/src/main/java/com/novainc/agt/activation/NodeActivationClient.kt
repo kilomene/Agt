@@ -378,27 +378,29 @@ class NodeActivationClient(
         }
     }
 
-    private fun parseAnswer(text: String): NodeActivation.Answer? = try {
-        val obj = JsonParser.parseString(text).asJsonObject
-        fun string(name: String): String? =
-            obj.get(name)?.takeIf { it.isJsonPrimitive }?.asString
-        NodeActivation.Answer(
-            status = string("status") ?: return null,
-            familyId = string("familyId"),
-            deviceId = string("deviceId") ?: return null,
-            fingerprint = string("fingerprint") ?: return null,
-            hostname = string("hostname"),
-            firebaseToken = string("firebaseToken"),
-            firebaseExpiresAtSec = obj.get("firebaseExpiresAt")
-                ?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
-            tunnelToken = string("tunnelToken"),
-            nonce = string("nonce") ?: return null,
-            issuedAtSec = obj.get("issuedAt")
-                ?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
-            signatureB64 = string("signature") ?: return null
-        )
-    } catch (e: Exception) {
-        null
+    private fun parseAnswer(text: String): NodeActivation.Answer? {
+        return try {
+            val obj = JsonParser.parseString(text).asJsonObject
+            fun string(name: String): String? =
+                obj.get(name)?.takeIf { it.isJsonPrimitive }?.asString
+            NodeActivation.Answer(
+                status = string("status") ?: return null,
+                familyId = string("familyId"),
+                deviceId = string("deviceId") ?: return null,
+                fingerprint = string("fingerprint") ?: return null,
+                hostname = string("hostname"),
+                firebaseToken = string("firebaseToken"),
+                firebaseExpiresAtSec = obj.get("firebaseExpiresAt")
+                    ?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
+                tunnelToken = string("tunnelToken"),
+                nonce = string("nonce") ?: return null,
+                issuedAtSec = obj.get("issuedAt")
+                    ?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
+                signatureB64 = string("signature") ?: return null
+            )
+        } catch (e: Exception) {
+            null
+        }
     }
 
     private fun freshNonce(): String {
