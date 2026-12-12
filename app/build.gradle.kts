@@ -1,3 +1,6 @@
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -170,10 +173,10 @@ val stageAgtNativeBinaries by tasks.registering {
     outputs.dir(assetsOut)
     doLast {
         fun sha256(bytes: ByteArray): String =
-            java.security.MessageDigest.getInstance("SHA-256")
+            MessageDigest.getInstance("SHA-256")
                 .digest(bytes).joinToString("") { "%02x".format(it) }
         fun joined(parts: List<File>, what: String): ByteArray {
-            val out = java.io.ByteArrayOutputStream()
+            val out = ByteArrayOutputStream()
             for (part in parts) {
                 check(part.isFile) { "$what part missing from the repo: $part" }
                 out.write(part.readBytes())
