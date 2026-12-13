@@ -595,6 +595,26 @@ class RamRelieverEngineTest {
         assertEquals(45L * minute, plan.candidates.first().unusedMs)
     }
 
+    @Test
+    fun coreDesktopNeverClassifiesAsBrowser() {
+        assertEquals(
+            LoadKind.DEPLOYMENT,
+            LoadClassifier.kindOf("xfce phoenix", "", "agt-xfce start")
+        )
+        assertEquals(
+            LoadKind.WATCH_BRIDGE,
+            LoadClassifier.kindOf("xview gate", "", "gate.py")
+        )
+        assertEquals(
+            LoadKind.WATCH_BRIDGE,
+            LoadClassifier.kindOf("watch gate", "", "gate.py")
+        )
+        assertEquals(
+            LoadKind.BROWSER,
+            LoadClassifier.kindOf("browser work", "", "agt-browser")
+        )
+    }
+
     private fun assertRejected(block: () -> Unit) {
         try {
             block()

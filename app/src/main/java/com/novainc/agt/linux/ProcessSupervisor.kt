@@ -369,6 +369,20 @@ class ProcessSupervisor(
     fun isRunning(deploymentId: String): Boolean =
         running[deploymentId]?.isAlive == true
 
+    /** True while a watcher coroutine stands for this
+     * deployment. The desired state reconciler reads it
+     * to tell a watcher owned restart from a death no
+     * watcher will ever see. */
+    fun watcherActive(deploymentId: String): Boolean =
+        watchers[deploymentId]?.isActive == true
+
+    fun watcherCount(): Int = watchers.values.count { it.isActive }
+
+    fun fastExitsOf(deploymentId: String): Int =
+        health[deploymentId]?.fastExits ?: 0
+
+    fun batteryGuardHoldsNow(): Boolean = batteryGuardHolds()
+
     /** Kernel start identity for a pid, field 22 of the proc
      * stat file. Zero when the process is gone or the read
      * fails. The RAM reliever compares this against the

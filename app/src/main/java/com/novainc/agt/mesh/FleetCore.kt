@@ -441,6 +441,18 @@ class FleetService(
     fun peers(): List<MeshPeer> = store.peers()
         .filter { it.computerName.isBlank() && it.computerId.isBlank() }
 
+    /** Fleet counts for the watchdog heartbeat: peers,
+     * online peers, queued work. Counts only. */
+    fun summary(): Triple<Int, Int, Int> {
+        val now = System.currentTimeMillis()
+        val peers = peers()
+        return Triple(
+            peers.size,
+            peers.count { FleetProtocol.online(it.lastSeenMs, now) },
+            queue.list().count { it.state == "queued" }
+        )
+    }
+
     fun peer(fingerprint: String): MeshPeer? = store.peer(fingerprint)
 
     fun queueFor(fingerprint: String): List<FleetQueueItem> {

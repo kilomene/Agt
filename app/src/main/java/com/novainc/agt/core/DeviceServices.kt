@@ -379,6 +379,15 @@ class DeviceServices(
         }
     }
 
+    /** Owner protected deployment ids, read live from
+     * the persisted marks. The watchdog reconciler uses
+     * them to heal core desktop loads even in the dark. */
+    fun protectedIds(): Set<String> = try {
+        protectedStore.protectedIds()
+    } catch (e: Exception) {
+        emptySet()
+    }
+
     fun loads(): List<DeploymentLoad> {
         val now = System.currentTimeMillis()
         val processes = try { store.loadProcesses() } catch (e: Exception) {
@@ -410,16 +419,10 @@ class DeviceServices(
                     logModified,
                     record?.startedAt ?: deployment.createdAt
                 )
-                val text = (deployment.name + " " + deployment.kind + " " +
-                    deployment.command).lowercase()
-                val browser = text.contains("chrom") || text.contains("browser") ||
-                    text.contains("xfce") || text.contains("playwright")
-                val kind = when {
-                    browser -> LoadKind.BROWSER
-                    text.contains("watch") -> LoadKind.WATCH_BRIDGE
-                    text.contains("shell") -> LoadKind.SHELL
-                    else -> LoadKind.DEPLOYMENT
-                }
+                val kind = com.novainc.agt.ram.LoadClassifier.kindOf(
+                    deployment.name, deployment.kind, deployment.command
+                )
+                val browser = kind == LoadKind.BROWSER
                 DeploymentLoad(
                     id = deployment.id, name = deployment.name,
                     memoryBytes = if (running) rssBytes(record?.pid ?: 0L) else null,

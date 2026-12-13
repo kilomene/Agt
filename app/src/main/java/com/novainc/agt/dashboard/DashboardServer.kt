@@ -1030,7 +1030,8 @@ class DashboardServer(
                         pageLayout(),
                         widgets = store.overviewWidgets()?.toSet(),
                         connections = data.connections(),
-                        csrf = csrf
+                        csrf = csrf,
+                        watchdog = data.watchdog()
                     )
                 )
             } else {
@@ -1212,7 +1213,8 @@ class DashboardServer(
                         data.fleetDevices(), data.fleetQueue(),
                         request.query["q"] ?: "",
                         request.query["group"] ?: "all",
-                        theme, pageLayout(), csrf
+                        theme, pageLayout(), csrf,
+                        watchdog = data.watchdog()
                     )
                 )
             } else { redirect("/signin") }

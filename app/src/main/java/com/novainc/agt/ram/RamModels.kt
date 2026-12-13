@@ -17,6 +17,44 @@ package com.novainc.agt.ram
  * whole decision surface unit tests on a plain JVM.
  */
 
+/**
+ * Load classification from deployment words. A browser
+ * deployment sheds first. The core desktop stack, XFCE,
+ * the xview gate and the watch gate, never classifies as
+ * a browser even though a browser may run inside the
+ * desktop: shedding the desktop to free the browser
+ * would take the owner session with it. Owner protection
+ * still stands above every tier.
+ */
+object LoadClassifier {
+    fun kindOf(name: String, kind: String, command: String): LoadKind {
+        val text = (name + " " + kind + " " + command).lowercase()
+        val coreDesktop = text.contains("xfce") ||
+            text.contains("xview") ||
+            text.contains("watch gate") ||
+            text.contains("watch-gate")
+        if (coreDesktop) {
+            return if (text.contains("watch") || text.contains("xview")) {
+                LoadKind.WATCH_BRIDGE
+            } else {
+                LoadKind.DEPLOYMENT
+            }
+        }
+        return when {
+            text.contains("chrom") || text.contains("browser") ||
+                text.contains("playwright") ||
+                text.contains("puppeteer") ||
+                text.contains("selenium") -> LoadKind.BROWSER
+            text.contains("watch") -> LoadKind.WATCH_BRIDGE
+            text.contains("shell") -> LoadKind.SHELL
+            else -> LoadKind.DEPLOYMENT
+        }
+    }
+
+    fun isBrowser(name: String, kind: String, command: String): Boolean =
+        kindOf(name, kind, command) == LoadKind.BROWSER
+}
+
 /** What kind of load a deployment carries. */
 enum class LoadKind {
     BROWSER,

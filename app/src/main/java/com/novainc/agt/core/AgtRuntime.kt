@@ -57,6 +57,11 @@ class AgtRuntime private constructor(private val context: Context) {
     val linux = NativeLinux(context.applicationContext, store)
     val vault = com.novainc.agt.vault.VaultStore(context.applicationContext)
     val supervisor = ProcessSupervisor(context.applicationContext, store, linux, vault)
+
+    /** Desired state heartbeat. Ticks on the sync
+     * cadence inside the service, so it survives road
+     * gaps and heals deaths the watcher never saw. */
+    val watchdog = WatchdogReconciler()
     /** Installation progress (deploy platform, item 20): the
      * store the three install paths (add-ons, runtimes, git
      * deploys) report their stages into and the
@@ -431,7 +436,25 @@ class AgtRuntime private constructor(private val context: Context) {
             fleetSectionReader = { fingerprint, section, query ->
                 fleetSection(fingerprint, section, query)
             },
-            fleetQueueReader = { fleetQueueViews() }
+            fleetQueueReader = { fleetQueueViews() },
+            watchdogReader = {
+                val w = watchdog.state
+                com.novainc.agt.dashboard.WatchdogView(
+                    lastTickAtMs = w.lastTickAtMs,
+                    tickCount = w.tickCount,
+                    desiredCount = w.desiredCount,
+                    runningCount = w.runningCount,
+                    missingNames = w.missingNames,
+                    heldNames = w.heldNames,
+                    lastHealName = w.lastHealName,
+                    lastHealAtMs = w.lastHealAtMs,
+                    watcherCount = w.watcherCount,
+                    fleetPeers = w.fleetPeers,
+                    fleetOnline = w.fleetOnline,
+                    fleetQueued = w.fleetQueued,
+                    oomScoreAdj = w.oomScoreAdj
+                )
+            }
         )
     /** The dashboard's actions (dashboard redesign,
      * sections build): the same engine paths the job plane
@@ -1749,6 +1772,29 @@ class AgtRuntime private constructor(private val context: Context) {
                 addProperty("lastExitReason", ExitWatch.lastReasonName(context))
             }
             addProperty("running", store.loadDeployments().count { supervisor.displayStatus(it) == "running" })
+            try {
+                val w = watchdog.state
+                add("watchdog", JsonObject().apply {
+                    addProperty("lastTickAtMs", w.lastTickAtMs)
+                    addProperty("tickCount", w.tickCount)
+                    addProperty("desired", w.desiredCount)
+                    addProperty("running", w.runningCount)
+                    add("missing", com.google.gson.JsonArray().apply {
+                        w.missingNames.forEach { add(it) }
+                    })
+                    add("held", com.google.gson.JsonArray().apply {
+                        w.heldNames.forEach { add(it) }
+                    })
+                    addProperty("lastHealName", w.lastHealName)
+                    addProperty("lastHealAtMs", w.lastHealAtMs)
+                    addProperty("watchers", w.watcherCount)
+                    addProperty("fleetPeers", w.fleetPeers)
+                    addProperty("fleetOnline", w.fleetOnline)
+                    addProperty("fleetQueued", w.fleetQueued)
+                    addProperty("oomScoreAdj", w.oomScoreAdj)
+                })
+            } catch (e: Exception) {
+            }
             try { add("devices", deviceServices.telemetrySummary()) }
             catch (e: Exception) { }
             // Per process CPU counters: counts and shares
@@ -2059,6 +2105,117 @@ class AgtRuntime private constructor(private val context: Context) {
         tunnel.start(scope, tunnelToken())
     }
 
+    /** One watchdog heartbeat: compare desired state
+     * with the supervisor truth and heal what is missing.
+     * Deliberate stops and RAM reliever resting both read
+     * as stopped, so neither is ever fought. Owner
+     * protected core loads heal even in the dark. Every
+     * heal writes a deployment log line and an audit line
+     * with name, reason and time only. */
+    fun watchdogTick() {
+        val now = System.currentTimeMillis()
+        val protectedIds = deviceServices.protectedIds()
+        val admitted = try {
+            AgentTrust.storedAgents(store.loadSettings())
+                .filter { AgentTrust.storedRole(it) == AgentKey.ROLE_AGENT }
+                .map { it.agentId }.toSet()
+        } catch (e: Exception) {
+            emptySet()
+        }
+        val charging = try {
+            context.getSystemService(
+                android.os.BatteryManager::class.java
+            )?.isCharging == true
+        } catch (e: Exception) {
+            false
+        }
+        val batteryHolds = supervisor.batteryGuardHoldsNow()
+        val deployments = store.loadDeployments()
+        val loads = deployments.map { d ->
+            val owner = DeploymentEngine.storedOwner(d)
+            WatchdogLoad(
+                id = d.id, name = d.name, status = d.status,
+                autoRestart = d.autoRestart,
+                deleted = d.deletedAt != null,
+                ownerAdmitted = owner.isEmpty() ||
+                    owner == AgentTrust.MAIN_AGENT_ID ||
+                    owner in admitted,
+                protectedByOwner = d.id in protectedIds,
+                heavy = ProcessSupervisor.isHeavy(d),
+                running = supervisor.isRunning(d.id),
+                watcherActive = supervisor.watcherActive(d.id),
+                fastExits = supervisor.fastExitsOf(d.id),
+                batteryGuard = d.batteryGuard,
+                batteryGuardHolds = batteryHolds,
+                screenOn = screenOn(), charging = charging
+            )
+        }
+        val fleet = try { fleetService.summary() }
+            catch (e: Exception) { Triple(0, 0, 0) }
+        val oom = try {
+            java.io.File("/proc/self/oom_score_adj")
+                .readText().trim().toIntOrNull()
+        } catch (e: Exception) {
+            null
+        }
+        val verdicts = watchdog.tick(
+            loads, now, fleet.first, fleet.second, fleet.third, oom
+        )
+        for (verdict in verdicts) {
+            if (verdict.decision != WatchdogDecision.HEAL) continue
+            val deployment = deployments.firstOrNull {
+                it.id == verdict.load.id
+            } ?: continue
+            var started = false
+            var detail = ""
+            try {
+                supervisor.noteLog(
+                    deployment.id,
+                    "watchdog heal: " + verdict.reason +
+                        ". Starting " + deployment.name + "."
+                )
+                supervisor.start(deployment)
+                started = supervisor.isRunning(deployment.id)
+                detail = if (started) "started" else "start did not hold"
+            } catch (e: Exception) {
+                detail = "heal failed: " + (e.message ?: "unknown")
+                try {
+                    supervisor.noteLog(deployment.id, "watchdog " + detail)
+                } catch (e2: Exception) {
+                }
+            }
+            watchdog.noteHealOutcome(verdict.load, started, now)
+            watchdogAudit(deployment.name, verdict.reason, detail, now)
+        }
+    }
+
+    private fun watchdogAudit(
+        name: String, reason: String, detail: String, nowMs: Long
+    ) {
+        try {
+            val dir = java.io.File(
+                context.applicationContext.filesDir, "agt"
+            )
+            dir.mkdirs()
+            val file = java.io.File(dir, "watchdog_audit.jsonl")
+            val line = JsonObject().apply {
+                addProperty("atMs", nowMs)
+                addProperty("name", name.take(80))
+                addProperty("reason", reason.take(120))
+                addProperty("detail", detail.take(120))
+            }.toString()
+            val lines = if (file.exists()) {
+                file.readLines().takeLast(499)
+            } else {
+                emptyList()
+            }
+            file.writeText(
+                (lines + line).joinToString("\n") + "\n"
+            )
+        } catch (e: Exception) {
+        }
+    }
+
     private fun screenOn(): Boolean = try {
         val pm = context.getSystemService(Context.POWER_SERVICE)
             as android.os.PowerManager
@@ -2331,6 +2488,7 @@ class AgtRuntime private constructor(private val context: Context) {
                 try { intakeServer.ensureAccepting() } catch (e: Exception) { }
                 try { groupBalancers.reconcile() } catch (e: Exception) { }
                 try { supervisor.restoreDeferred() } catch (e: Exception) { }
+                try { watchdogTick() } catch (e: Exception) { }
                 scope.launch(Dispatchers.IO) {
                     try { fleetService.tick() } catch (e: Exception) { }
                 }

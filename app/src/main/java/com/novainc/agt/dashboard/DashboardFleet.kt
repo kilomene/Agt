@@ -182,7 +182,8 @@ object DashboardFleet {
         notice: String? = null,
         noticeOk: Boolean = true,
         nowMs: Long = System.currentTimeMillis(),
-        spaceBar: String = ""
+        spaceBar: String = "",
+        watchdog: WatchdogView = WatchdogView()
     ): String {
         val shown = FleetFilter.filter(devices, query, group)
         val online = devices.count {
@@ -236,6 +237,7 @@ ${DashboardPages.deviceNotice(notice, noticeOk)}
 </form>
 <div class="fleet-groups">$groupLinks</div>
 <div class="fleet-grid">$cards</div>
+${DashboardPages.watchdogHtml(watchdog, nowMs)}
 $queueHtml
 <p class="note">Pair a new phone from the Extension section on that phone, then scan its code here or scan this phone code there. Guest trust runs nothing. Trusted trust can read and can start, stop and restart deployments. Family trust can operate the whole selected phone, and powerful work still asks for your confirm here first.</p>
 <style>${fleetCss()}</style>

@@ -1088,6 +1088,47 @@ $cards
 """
     }
 
+    /** Watchdog heartbeat truth. No fake green: a
+     * heartbeat that has not ticked says so, missing
+     * names stand plain, held work names its reason. */
+    fun watchdogHtml(w: WatchdogView, nowMs: Long): String {
+        if (w.tickCount == 0L) {
+            return """<h2 class="section">Watchdog heartbeat</h2>
+<div class="hero"><div class="hero-title">Heartbeat has not ticked yet</div><p class="hero-sub">The desired state reconciler ticks on the sync cadence inside AGT. This card fills with its real reading on the first tick.</p></div>
+"""
+        }
+        val ageSec = ((nowMs - w.lastTickAtMs) / 1000).coerceAtLeast(0)
+        val state = when {
+            w.missingNames.isEmpty() -> "holding"
+            w.heldNames.size >= w.missingNames.size -> "held"
+            else -> "healing"
+        }
+        val missing = if (w.missingNames.isEmpty()) {
+            "Nothing meant to be up is missing."
+        } else {
+            "Missing: " + w.missingNames.joinToString(", ")
+        }
+        val held = if (w.heldNames.isEmpty()) {
+            ""
+        } else {
+            "<div class=\"fleet-dim\">Held: " +
+                Html.esc(w.heldNames.joinToString("; ")) + "</div>"
+        }
+        val heal = if (w.lastHealName.isBlank()) {
+            "No heal yet this run."
+        } else {
+            "Last heal: " + Html.esc(w.lastHealName)
+        }
+        val oom = w.oomScoreAdj?.let {
+            " Memory killer score " + it + "."
+        } ?: ""
+        return """<h2 class="section">Watchdog heartbeat</h2>
+<div class="hero"><div class="hero-top"><span class="dot"></span><span class="hero-title">Desired state ${Html.esc(state)}</span></div>
+<p class="hero-sub">${w.runningCount} of ${w.desiredCount} meant to be up are running. Last tick ${ageSec}s ago, tick ${w.tickCount}. Watchers standing: ${w.watcherCount}. Fleet peers ${w.fleetOnline} of ${w.fleetPeers} answering, ${w.fleetQueued} waiting.$oom</p>
+<div class="fleet-dim">${Html.esc(missing)}</div>$held<div class="fleet-dim">$heal</div></div>
+"""
+    }
+
     /** The Overview: the device line under the title, the
      * hero status card, the metric cards for the readings
      * the phone actually carries, and the store counts as
@@ -1099,7 +1140,9 @@ $cards
         layout: String = "sidebar",
         widgets: Set<String>? = null,
         connections: List<ConnectionView> = emptyList(),
-        csrf: String = ""
+        csrf: String = "",
+        watchdog: WatchdogView = WatchdogView(),
+        nowMs: Long = System.currentTimeMillis()
     ): String {
         fun numCard(label: String, value: Int): String =
             """<div class="card"><div class="label">${Html.esc(label)}</div><div class="num">$value</div></div>"""
@@ -1122,7 +1165,7 @@ $cards
 <a class="hero-link" href="/deployments">Manage services $ICON_ARROW</a>
 </section>
 ${metricCards(metrics, widgets)}
-${connectionsHtml(connections)}<h2 class="section">Services</h2>
+${connectionsHtml(connections)}${watchdogHtml(watchdog, nowMs)}<h2 class="section">Services</h2>
 <div class="cards">
 ${numCard("Deployments running", status.deploymentsRunning)}
 ${numCard("Deployments total", status.deploymentsTotal)}

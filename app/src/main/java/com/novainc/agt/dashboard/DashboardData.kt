@@ -74,6 +74,25 @@ data class ConnectionView(
     val detail: String
 )
 
+/** Watchdog heartbeat truth for the dashboard. Every
+ * field is a real reconciler reading. A zero tick means
+ * the heartbeat has not run yet and the page says so. */
+data class WatchdogView(
+    val lastTickAtMs: Long = 0L,
+    val tickCount: Long = 0L,
+    val desiredCount: Int = 0,
+    val runningCount: Int = 0,
+    val missingNames: List<String> = emptyList(),
+    val heldNames: List<String> = emptyList(),
+    val lastHealName: String = "",
+    val lastHealAtMs: Long = 0L,
+    val watcherCount: Int = 0,
+    val fleetPeers: Int = 0,
+    val fleetOnline: Int = 0,
+    val fleetQueued: Int = 0,
+    val oomScoreAdj: Int? = null
+)
+
 /**
  * The dashboard's read seam over the app's own state: the
  * same stores the spec data sources read (deployments,
@@ -225,6 +244,8 @@ interface DashboardData {
 
     /** Queue state for the fleet page, visible and honest. */
     fun fleetQueue(): List<FleetQueueView> = emptyList()
+
+    fun watchdog(): WatchdogView = WatchdogView()
 }
 
 /**
@@ -285,7 +306,9 @@ class RuntimeDashboardData(
         (String, String, Map<String, String>) -> FleetSectionView? =
         { _, _, _ -> null },
     private val fleetQueueReader: () -> List<FleetQueueView> =
-        { emptyList() }
+        { emptyList() },
+    private val watchdogReader: () -> WatchdogView =
+        { WatchdogView() }
 ) : DashboardData {
 
     /** The paired computers the last PC reading named,
@@ -368,6 +391,11 @@ class RuntimeDashboardData(
     override fun fleetQueue(): List<FleetQueueView> =
         try { fleetQueueReader() } catch (e: Exception) {
             emptyList()
+        }
+
+    override fun watchdog(): WatchdogView =
+        try { watchdogReader() } catch (e: Exception) {
+            WatchdogView()
         }
 
 
