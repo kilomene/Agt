@@ -58,7 +58,7 @@ object MeshPairingPayload {
     const val CLOCK_SLACK_SECONDS = 120L
 
     /** Whole code length cap. A real code is far below this. */
-    const val MAX_CODE_CHARS = 1200
+    const val MAX_CODE_CHARS = 2400
 
     private val B64URL = Regex("^[A-Za-z0-9_-]+$")
     private val HEX64 = Regex("^[0-9a-f]{64}$")
@@ -68,6 +68,9 @@ object MeshPairingPayload {
         "expiresAt", "family", "familyId", "fingerprint",
         "issuedAt", "kind", "nodeId", "nodeName", "nonce",
         "publicKey", "v"
+    )
+    private val BODY_KEYS_V2 = BODY_KEYS + setOf(
+        "appVersion", "capabilities", "deviceId", "endpoint"
     )
 
     /** A pairing body that passed every check. */
@@ -79,7 +82,11 @@ object MeshPairingPayload {
         val fingerprint: String,
         val issuedAt: Long,
         val expiresAt: Long,
-        val nonce: String
+        val nonce: String,
+        val endpoint: String = "",
+        val appVersion: String = "",
+        val deviceId: String = "",
+        val capabilities: List<String> = emptyList()
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -91,7 +98,11 @@ object MeshPairingPayload {
                 fingerprint == other.fingerprint &&
                 issuedAt == other.issuedAt &&
                 expiresAt == other.expiresAt &&
-                nonce == other.nonce
+                nonce == other.nonce &&
+                endpoint == other.endpoint &&
+                appVersion == other.appVersion &&
+                deviceId == other.deviceId &&
+                capabilities == other.capabilities
         }
 
         override fun hashCode(): Int {
@@ -103,6 +114,10 @@ object MeshPairingPayload {
             r = 31 * r + issuedAt.hashCode()
             r = 31 * r + expiresAt.hashCode()
             r = 31 * r + nonce.hashCode()
+            r = 31 * r + endpoint.hashCode()
+            r = 31 * r + appVersion.hashCode()
+            r = 31 * r + deviceId.hashCode()
+            r = 31 * r + capabilities.hashCode()
             return r
         }
     }
@@ -217,10 +232,41 @@ object MeshPairingPayload {
         publicKey: ByteArray,
         issuedAt: Long,
         expiresAt: Long,
-        nonce: ByteArray
+        nonce: ByteArray,
+        endpoint: String = "",
+        appVersion: String = "",
+        deviceId: String = "",
+        capabilities: List<String> = emptyList()
     ): String {
         val fingerprint = fingerprintOf(publicKey)
+        val cleanEndpoint = FleetProtocol.cleanEndpoint(endpoint)
+        val cleanCaps = capabilities.map { it.trim() }
+            .filter { it.isNotEmpty() && it.length <= 80 }
+            .distinct().sorted().take(64)
+        val fleet = cleanEndpoint.isNotEmpty() ||
+            appVersion.isNotBlank() || deviceId.isNotBlank() ||
+            cleanCaps.isNotEmpty()
+        if (!fleet) {
+            return "{" +
+                "\"expiresAt\":$expiresAt," +
+                "\"family\":${jsonString(FAMILY)}," +
+                "\"familyId\":${jsonString(familyId)}," +
+                "\"fingerprint\":${jsonString(fingerprint)}," +
+                "\"issuedAt\":$issuedAt," +
+                "\"kind\":${jsonString(KIND)}," +
+                "\"nodeId\":${jsonString(nodeIdOf(fingerprint))}," +
+                "\"nodeName\":${jsonString(nodeName)}," +
+                "\"nonce\":${jsonString(encodeBase64Url(nonce))}," +
+                "\"publicKey\":${jsonString(encodeBase64Url(publicKey))}," +
+                "\"v\":$VERSION" +
+                "}"
+        }
+        val caps = cleanCaps.joinToString(",") { jsonString(it) }
         return "{" +
+            "\"appVersion\":${jsonString(appVersion.trim().take(40))}," +
+            "\"capabilities\":[$caps]," +
+            "\"deviceId\":${jsonString(deviceId.trim().take(80))}," +
+            "\"endpoint\":${jsonString(cleanEndpoint)}," +
             "\"expiresAt\":$expiresAt," +
             "\"family\":${jsonString(FAMILY)}," +
             "\"familyId\":${jsonString(familyId)}," +
@@ -231,7 +277,7 @@ object MeshPairingPayload {
             "\"nodeName\":${jsonString(nodeName)}," +
             "\"nonce\":${jsonString(encodeBase64Url(nonce))}," +
             "\"publicKey\":${jsonString(encodeBase64Url(publicKey))}," +
-            "\"v\":$VERSION" +
+            "\"v\":2" +
             "}"
     }
 
@@ -247,7 +293,11 @@ object MeshPairingPayload {
         publicKey: ByteArray,
         nowSeconds: Long,
         nonce: ByteArray,
-        sign: (ByteArray) -> ByteArray
+        sign: (ByteArray) -> ByteArray,
+        endpoint: String = "",
+        appVersion: String = "",
+        deviceId: String = "",
+        capabilities: List<String> = emptyList()
     ): String {
         require(publicKey.size == 32) { "public key must be 32 bytes" }
         require(nonce.size == 16) { "nonce must be 16 bytes" }
@@ -261,7 +311,11 @@ object MeshPairingPayload {
             publicKey = publicKey,
             issuedAt = nowSeconds,
             expiresAt = nowSeconds + MAX_LIFE_SECONDS,
-            nonce = nonce
+            nonce = nonce,
+            endpoint = endpoint,
+            appVersion = appVersion,
+            deviceId = deviceId,
+            capabilities = capabilities
         )
         val head = SCHEME + "." +
             encodeBase64Url(body.toByteArray(Charsets.UTF_8))
@@ -307,7 +361,9 @@ object MeshPairingPayload {
         } catch (e: Exception) {
             return Result.Refused(Refusal.BAD_SHAPE)
         }
-        if (body.keySet() != BODY_KEYS) {
+        if (body.keySet() != BODY_KEYS &&
+            body.keySet() != BODY_KEYS_V2
+        ) {
             return Result.Refused(Refusal.BAD_SHAPE)
         }
 
@@ -337,7 +393,11 @@ object MeshPairingPayload {
             ?: return Result.Refused(Refusal.BAD_SHAPE)
         val kind = stringField("kind")
             ?: return Result.Refused(Refusal.BAD_SHAPE)
-        if (version != VERSION || family != FAMILY || kind != KIND) {
+        if ((version != VERSION && version != 2L) ||
+            family != FAMILY || kind != KIND ||
+            (version == VERSION && body.keySet() != BODY_KEYS) ||
+            (version == 2L && body.keySet() != BODY_KEYS_V2)
+        ) {
             return Result.Refused(Refusal.NOT_FAMILY)
         }
         val familyId = stringField("familyId")
@@ -390,6 +450,60 @@ object MeshPairingPayload {
         ) {
             return Result.Refused(Refusal.BAD_SHAPE)
         }
+        val endpoint = if (version == 2L) {
+            val rawEndpoint = stringField("endpoint")
+                ?: return Result.Refused(Refusal.BAD_SHAPE)
+            val clean = FleetProtocol.cleanEndpoint(rawEndpoint)
+            if (rawEndpoint.isNotEmpty() && clean != rawEndpoint) {
+                return Result.Refused(Refusal.BAD_SHAPE)
+            }
+            clean
+        } else {
+            ""
+        }
+        val appVersion = if (version == 2L) {
+            stringField("appVersion")
+                ?: return Result.Refused(Refusal.BAD_SHAPE)
+        } else {
+            ""
+        }
+        val deviceId = if (version == 2L) {
+            stringField("deviceId")
+                ?: return Result.Refused(Refusal.BAD_SHAPE)
+        } else {
+            ""
+        }
+        val capabilities = if (version == 2L) {
+            val rawCaps = body.get("capabilities")
+            if (rawCaps == null || !rawCaps.isJsonArray ||
+                rawCaps.asJsonArray.size() > 64
+            ) {
+                return Result.Refused(Refusal.BAD_SHAPE)
+            }
+            val values = rawCaps.asJsonArray.map { item ->
+                if (!item.isJsonPrimitive ||
+                    !item.asJsonPrimitive.isString
+                ) {
+                    return Result.Refused(Refusal.BAD_SHAPE)
+                }
+                item.asString
+            }
+            if (values.any { it.isBlank() || it.length > 80 } ||
+                values.distinct() != values ||
+                values.sorted() != values
+            ) {
+                return Result.Refused(Refusal.BAD_SHAPE)
+            }
+            values
+        } else {
+            emptyList()
+        }
+        if (appVersion.length > 40 || deviceId.length > 80 ||
+            appVersion.any { it.code < 0x20 || it.code == 0x7f } ||
+            deviceId.any { it.code < 0x20 || it.code == 0x7f }
+        ) {
+            return Result.Refused(Refusal.BAD_SHAPE)
+        }
         // The body must be the canonical words for its own
         // values. Any other spelling of the same facts is a
         // shape this door does not accept, however the signature
@@ -400,7 +514,11 @@ object MeshPairingPayload {
             publicKey = publicKey,
             issuedAt = issuedAt,
             expiresAt = expiresAt,
-            nonce = nonceBytes
+            nonce = nonceBytes,
+            endpoint = endpoint,
+            appVersion = appVersion,
+            deviceId = deviceId,
+            capabilities = capabilities
         )
         if (canonical != bodyText) {
             return Result.Refused(Refusal.BAD_SHAPE)
@@ -417,7 +535,7 @@ object MeshPairingPayload {
         if (fingerprint == ownFingerprint) {
             return Result.Refused(Refusal.OWN_CODE)
         }
-        if (familyId.isNotEmpty() && familyId != ownFamilyId) {
+        if (ownFamilyId.isNotEmpty() && familyId != ownFamilyId) {
             return Result.Refused(Refusal.WRONG_FAMILY)
         }
         if (issuedAt > nowSeconds + CLOCK_SLACK_SECONDS) {
@@ -435,7 +553,11 @@ object MeshPairingPayload {
                 fingerprint = fingerprint,
                 issuedAt = issuedAt,
                 expiresAt = expiresAt,
-                nonce = nonce
+                nonce = nonce,
+                endpoint = endpoint,
+                appVersion = appVersion,
+                deviceId = deviceId,
+                capabilities = capabilities
             )
         )
     }

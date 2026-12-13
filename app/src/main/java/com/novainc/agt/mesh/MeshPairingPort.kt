@@ -19,7 +19,11 @@ data class OwnFamilyIdentity(
     val familyId: String,
     val nodeName: String,
     val publicKey: ByteArray,
-    val fingerprint: String
+    val fingerprint: String,
+    val endpoint: String = "",
+    val appVersion: String = "",
+    val deviceId: String = "",
+    val capabilities: List<String> = emptyList()
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -27,7 +31,11 @@ data class OwnFamilyIdentity(
         return familyId == other.familyId &&
             nodeName == other.nodeName &&
             publicKey.contentEquals(other.publicKey) &&
-            fingerprint == other.fingerprint
+            fingerprint == other.fingerprint &&
+            endpoint == other.endpoint &&
+            appVersion == other.appVersion &&
+            deviceId == other.deviceId &&
+            capabilities == other.capabilities
     }
 
     override fun hashCode(): Int {
@@ -35,6 +43,10 @@ data class OwnFamilyIdentity(
         r = 31 * r + nodeName.hashCode()
         r = 31 * r + publicKey.contentHashCode()
         r = 31 * r + fingerprint.hashCode()
+        r = 31 * r + endpoint.hashCode()
+        r = 31 * r + appVersion.hashCode()
+        r = 31 * r + deviceId.hashCode()
+        r = 31 * r + capabilities.hashCode()
         return r
     }
 }
@@ -68,6 +80,14 @@ interface MeshPairingPort {
         peer: MeshPairingPayload.Peer,
         trust: MeshTrustLevel
     ): JoinOutcome
+
+    /** True when this phone already stands in a family with
+     * peers, so a code from another family is refused. A fresh
+     * phone adopts the family it scans on owner confirm. */
+    fun familyEstablished(): Boolean = false
+
+    /** Remember one shown code nonce hash for the mutual hello. */
+    fun rememberShownCode(nonce: String, expiresAtMs: Long) {}
 
     /** Peers confirmed on this phone so far, newest first. */
     fun peers(): List<JoinedPeer>

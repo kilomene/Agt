@@ -7,8 +7,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Device spaces, proved without sockets: the builder,
- * the mapping of every part to its real view, the honest
- * waiting words, and the selector are pure page work. */
+ * the mapping of every part to its real view, the fleet
+ * road words, and the selector are pure page work. */
 class DashboardDeviceSpaceTest {
 
     private fun pcWithComputers(): PcPageView =
@@ -67,7 +67,7 @@ class DashboardDeviceSpaceTest {
         val page = DashboardDeviceSpace.page(
             DeviceSpaceView(list, "local", emptyList()), "dark"
         )
-        assertTrue(page.contains("No computer is paired yet"))
+        assertTrue(page.contains("No other device stands in the family record yet"))
         assertTrue(page.contains("Pair a computer"))
     }
 
@@ -169,15 +169,24 @@ class DashboardDeviceSpaceTest {
     }
 
     @Test
-    fun agtDevicePartsWaitForTheMeshRoadWithNoFakeLinks() {
+    fun agtDevicePartsOpenThroughTheFleetRoad() {
         val device = devices()[3]
         val parts = DashboardDeviceSpace.sections(device)
-        assertEquals(15, parts.size)
-        for (part in parts) {
-            assertNull(part.key, part.href)
-            assertEquals("Waits for the mesh road", part.state)
-            assertTrue(part.words.contains("invented readings help no one"))
-        }
+        assertEquals(14, parts.size)
+        val byKey = parts.associateBy { it.key }
+        assertTrue(
+            byKey.getValue("deployments").href
+                ?.startsWith("/fleet/device/") == true
+        )
+        assertEquals(
+            "Fleet road", byKey.getValue("deployments").state
+        )
+        assertTrue(
+            byKey.getValue("terminal").words
+                .contains("signed fleet road")
+        )
+        assertNull(byKey.getValue("screen").href)
+        assertEquals("No screen view", byKey.getValue("screen").state)
     }
 
     @Test

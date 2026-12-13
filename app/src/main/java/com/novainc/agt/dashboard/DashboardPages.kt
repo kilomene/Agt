@@ -697,6 +697,7 @@ initPage();
             val nav = """<nav>""" +
                 item("home", "/", ICON_GRID, "Overview") +
                 item("space", "/space", ICON_PC, "Device spaces") +
+                item("fleet", "/fleet", ICON_USERS, "Fleet") +
                 """<div class="nav-group">Services and data</div>""" +
                 item("deployments", "/deployments", ICON_LAYERS, "Deployments") +
                 item("addons", "/addons", ICON_BOX, "Add ons") +

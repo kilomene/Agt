@@ -326,6 +326,48 @@ class DashboardServer(
         val streamName: String? = null
     )
 
+    /** Plain answer values for socket free route tests. The
+     * dispatch seam below runs the same route chain serve
+     * runs, without opening a socket or starting the server. */
+    data class DispatchAnswer(
+        val status: Int,
+        val body: String,
+        val headers: Map<String, String>,
+        val cookies: List<String>,
+        val contentType: String
+    )
+
+    internal fun dispatch(
+        method: String,
+        path: String,
+        headers: Map<String, String> = emptyMap(),
+        form: Map<String, String> = emptyMap(),
+        query: Map<String, String> = emptyMap(),
+        rawBody: String = "",
+        source: String = "test"
+    ): DispatchAnswer {
+        val cleanHeaders = headers.mapKeys { it.key.lowercase() }
+        val request = Request(
+            method.uppercase(), path, cleanHeaders, form, query,
+            rawBody = rawBody
+        )
+        val routed = try {
+            route(request, source)
+        } catch (e: Exception) {
+            Response(
+                500,
+                DashboardPages.error(store.theme(), pageLayout())
+            )
+        }
+        val response = fragmentIfAsked(
+            request, withSpaceBar(request, routed)
+        )
+        return DispatchAnswer(
+            response.status, response.body, response.headers,
+            response.cookies, response.contentType
+        )
+    }
+
     private fun serve(client: Socket) {
         active += client
         try {
@@ -385,10 +427,12 @@ class DashboardServer(
         }
         var rawBody = ""
         if (method == "POST") {
-            val cap = if (pathOnly == "/pc/relay") {
-                MAX_RELAY_BODY_BYTES
-            } else {
-                MAX_BODY_BYTES
+            val cap = when {
+                pathOnly == "/pc/relay" -> MAX_RELAY_BODY_BYTES
+                pathOnly.startsWith("/fleet/") &&
+                    pathOnly in FLEET_DOOR_PATHS ->
+                    MAX_FLEET_BODY_BYTES
+                else -> MAX_BODY_BYTES
             }
             val length = headers["content-length"]?.toIntOrNull() ?: 0
             if (length < 0 || length > cap) return null
@@ -537,7 +581,19 @@ class DashboardServer(
         } catch (e: Exception) {
             return response
         }
-        val selectedId = if (request.path.startsWith("/pc")) {
+        val selectedId = if (
+            request.path.startsWith("/fleet/device/")
+        ) {
+            val fingerprint = request.path
+                .removePrefix("/fleet/device/")
+                .substringBefore('/')
+            val decoded = try {
+                java.net.URLDecoder.decode(fingerprint, "UTF-8")
+            } catch (e: Exception) {
+                fingerprint
+            }
+            "fleet:" + decoded
+        } else if (request.path.startsWith("/pc")) {
             devices.firstOrNull { it.kind == "computer" && it.working }?.id
                 ?: DashboardDeviceSpace.LOCAL_ID
         } else {
@@ -666,6 +722,7 @@ class DashboardServer(
         // it asks for.
         if ((request.method == "POST" || request.method == "PUT") &&
             request.path != "/signin" && request.path != "/pc/relay" &&
+            request.path !in FLEET_DOOR_PATHS &&
             !originAllowed(request)
         ) {
             return Response(403, DashboardPages.forbidden(theme, pageLayout()))
@@ -692,6 +749,21 @@ class DashboardServer(
         // job is handed over or any answer is taken.
         if (request.method == "POST" && request.path == "/pc/relay") {
             val result = actions.pcRelay(request.rawBody)
+            return json(
+                if (result.ok) 200 else 401, result.message
+            )
+        }
+        // The signed fleet doors: no dashboard session, ever.
+        // The signed envelope inside the body is the whole
+        // gate. Signature, family, trust, replay, expiry and
+        // size checks all stand in the fleet service before
+        // anything runs or any queue word is handed over.
+        if (request.method == "POST" &&
+            request.path in FLEET_DOOR_PATHS
+        ) {
+            val result = actions.fleetDoor(
+                request.path, request.rawBody
+            )
             return json(
                 if (result.ok) 200 else 401, result.message
             )
@@ -854,7 +926,10 @@ class DashboardServer(
         }
         val path = afterHost.substringBefore('?')
         val candidate = if (path.startsWith("/")) path else "/$path"
-        return candidate.takeIf { it in KNOWN_PATHS }
+        return candidate.takeIf {
+            it in KNOWN_PATHS || it == "/fleet" ||
+                it.startsWith("/fleet/device/")
+        }
     }
 
     /** One JSON answer for the web app's live endpoints. */
@@ -1130,6 +1205,17 @@ class DashboardServer(
                     theme, csrf
                 )
             } else { redirect("/signin") }
+            "/fleet" -> if (authed) {
+                Response(
+                    200,
+                    DashboardFleet.listPage(
+                        data.fleetDevices(), data.fleetQueue(),
+                        request.query["q"] ?: "",
+                        request.query["group"] ?: "all",
+                        theme, pageLayout(), csrf
+                    )
+                )
+            } else { redirect("/signin") }
             "/usb" -> if (authed) {
                 Response(200, DashboardDevicePages.usb(
                     data.usbPage(request.query["volume"] ?: "", request.query["path"] ?: ""),
@@ -1164,6 +1250,50 @@ class DashboardServer(
                 redirect("/signin")
             }
             else -> when {
+                authed && request.path.startsWith("/fleet/device/") -> {
+                    val rest = request.path
+                        .removePrefix("/fleet/device/")
+                    val parts = rest.split('/', limit = 2)
+                    val fingerprint = try {
+                        java.net.URLDecoder.decode(parts[0], "UTF-8")
+                    } catch (e: Exception) {
+                        parts[0]
+                    }
+                    val section = if (parts.size == 2) {
+                        parts[1].substringBefore('/')
+                            .ifBlank { "overview" }
+                    } else {
+                        "overview"
+                    }
+                    val view = if (
+                        DashboardFleet.SECTIONS.any {
+                            it.first == section
+                        }
+                    ) {
+                        data.fleetSection(
+                            fingerprint, section, request.query
+                        )
+                    } else {
+                        null
+                    }
+                    if (view != null) {
+                        Response(
+                            200,
+                            DashboardFleet.sectionPage(
+                                view, theme, pageLayout(), csrf,
+                                query = request.query
+                            )
+                        )
+                    } else {
+                        Response(
+                            404,
+                            DashboardPages.notFound(
+                                theme, authed = true,
+                                layout = pageLayout(), csrf = csrf
+                            )
+                        )
+                    }
+                }
                 authed && request.path.startsWith("/agents/") -> {
                     val agentId = request.path.removePrefix("/agents/")
                     val detail = if (agentId.isEmpty()) null
@@ -1408,6 +1538,46 @@ class DashboardServer(
             return Response(403, DashboardPages.forbidden(theme, pageLayout()))
         }
         val csrf = csrfTokenFor(request, session)
+        if (request.path.startsWith("/fleet/device/") &&
+            request.path.endsWith("/action")
+        ) {
+            val rest = request.path
+                .removePrefix("/fleet/device/")
+                .removeSuffix("/action")
+            val parts = rest.split('/', limit = 2)
+            val fingerprint = try {
+                java.net.URLDecoder.decode(parts[0], "UTF-8")
+            } catch (e: Exception) {
+                parts[0]
+            }
+            val section = if (parts.size == 2) {
+                parts[1].ifBlank { "overview" }
+            } else {
+                "overview"
+            }
+            val result = actions.fleetAction(
+                fingerprint,
+                request.form["op"] ?: "",
+                request.form
+            )
+            val view = data.fleetSection(
+                fingerprint, section, emptyMap()
+            ) ?: return Response(
+                404,
+                DashboardPages.notFound(
+                    theme, authed = true, layout = pageLayout(),
+                    csrf = csrf
+                )
+            )
+            return Response(
+                200,
+                DashboardFleet.sectionPage(
+                    view, theme, pageLayout(), csrf,
+                    notice = result.message,
+                    noticeOk = result.ok
+                )
+            )
+        }
         return when (request.path) {
             "/api/terminal/input" -> {
                 val view = terminal.sendInput(
@@ -1902,13 +2072,18 @@ class DashboardServer(
         private const val MAX_HEADER_BYTES = 16_384
         private const val MAX_BODY_BYTES = 65_536
         private const val MAX_RELAY_BODY_BYTES = 16 * 1024 * 1024
+        private const val MAX_FLEET_BODY_BYTES = 1024 * 1024
+        private val FLEET_DOOR_PATHS = setOf(
+            "/fleet/hello", "/fleet/request",
+            "/fleet/poll", "/fleet/result"
+        )
         private val KNOWN_PATHS =
             setOf(
                 "/", "/setup", "/deployments", "/deployments/new", "/logs", "/timeline", "/terminal", "/signin",
                 "/addons", "/registry", "/agents", "/installations", "/updates",
                 "/macros", "/resources", "/storage", "/extension", "/settings",
                 "/databases", "/domains", "/usb", "/sd", "/ram", "/dock",
-                "/space",
+                "/space", "/fleet",
                 "/pc", "/pc/computers", "/pc/power", "/pc/audit",
                 "/pc/revoke", "/pc/files", "/pc/terminal", "/pc/programs",
                 "/pc/screen", "/pc/usb", "/pc/root", "/pc/approvals",

@@ -425,7 +425,13 @@ class AgtRuntime private constructor(private val context: Context) {
             deviceSignatureReader = { deviceServices.deviceSignature() },
             pcPageReader = { section, query ->
                 deviceServices.pcPage(section, query)
-            }
+            },
+            spaceDevicesReader = { fleetSpaceDevices() },
+            fleetDevicesReader = { fleetDevices() },
+            fleetSectionReader = { fingerprint, section, query ->
+                fleetSection(fingerprint, section, query)
+            },
+            fleetQueueReader = { fleetQueueViews() }
         )
     /** The dashboard's actions (dashboard redesign,
      * sections build): the same engine paths the job plane
@@ -567,8 +573,498 @@ class AgtRuntime private constructor(private val context: Context) {
             },
             pcRelayPath = { body ->
                 deviceServices.pcRelay(body)
+            },
+            fleetActionPath = { fingerprint, op, fields ->
+                fleetAction(fingerprint, op, fields)
+            },
+            fleetDoorPath = { path, body ->
+                fleetDoor(path, body)
             }
         )
+
+    /** The one dashboard fleet road. The endpoint this phone
+     * teaches at pairing is its own node hostname once
+     * activation issued one. Before that, the legacy dashboard
+     * hostname stands, and a request that lands on a different
+     * family phone through the shared tunnel is refused by
+     * fingerprint and waits in the mailbox instead of acting
+     * on the wrong phone. */
+    fun fleetEndpoint(): String {
+        val host = store.loadSettings().nodeTunnelHostname
+            ?.takeIf {
+                com.novainc.agt.activation.NodeActivation
+                    .isNodeHostname(it)
+            }
+        return if (host != null) {
+            "https://" + host
+        } else {
+            "https://agt.novamail.store"
+        }
+    }
+
+    val fleetService: com.novainc.agt.mesh.FleetService by lazy {
+        com.novainc.agt.mesh.FleetService(
+            store = deviceServices.meshStore,
+            queue = com.novainc.agt.mesh.FleetQueueStore(
+                File(context.applicationContext.filesDir, "agt/mesh")
+            ),
+            ownName = "AGT on " +
+                (android.os.Build.MODEL ?: "this phone"),
+            ownEndpoint = { fleetEndpoint() },
+            ownAppVersion = {
+                com.novainc.agt.BuildConfig.VERSION_NAME
+            },
+            ownDeviceId = { deviceId() },
+            executor = com.novainc.agt.dashboard.FleetLocalExecutor(
+                data = { dashboardData },
+                actions = { dashboardActions },
+                storageReader = { dashboardStorageReader },
+                runCommand = { command ->
+                    if (!linux.isInstalled()) {
+                        throw com.novainc.agt.mesh.FleetRefusal(
+                            "Linux is not installed on this phone yet, so the fleet terminal cannot run here."
+                        )
+                    }
+                    val r = linux.runOneShot(
+                        command, "", emptyMap(), 60
+                    )
+                    val clean = com.novainc.agt.vault
+                        .SecretRedactor.redact(
+                            r.stdout + r.stderr, vault.allValues()
+                        )
+                    r.exitCode to clean
+                },
+                removeDeployment = { id ->
+                    val exists = store.loadDeployments().any {
+                        it.id == id && it.deletedAt == null
+                    }
+                    if (!exists) {
+                        false
+                    } else {
+                        deployEngine.delete(id)
+                        true
+                    }
+                },
+                readSettings = {
+                    dashboardStore.theme() to dashboardStore.layout()
+                },
+                writeSettings = { theme, layout ->
+                    var ok = true
+                    if (theme.isNotEmpty()) {
+                        ok = dashboardStore.setTheme(theme) && ok
+                    }
+                    if (layout.isNotEmpty()) {
+                        ok = dashboardStore.setLayout(layout) && ok
+                    }
+                    ok
+                },
+                extensionRows = {
+                    listOf(
+                        "Feature spec" to (
+                            "Version " +
+                                (featureHost.current?.specVersion
+                                    ?: 0L)
+                            ),
+                        "Family" to deviceServices.meshStore
+                            .family().name,
+                        "Fleet peers" to (
+                            fleetService.peers().size.toString() +
+                                " Android phones in the family record"
+                            ),
+                        "Add ons" to (
+                            addons.list().size.toString() +
+                                " installed on this phone"
+                            )
+                    )
+                },
+                appVersion = {
+                    com.novainc.agt.BuildConfig.VERSION_NAME
+                },
+                deviceId = { deviceId() }
+            )
+        )
+    }
+
+    private fun fleetPeerView(
+        peer: com.novainc.agt.mesh.MeshPeer
+    ): com.novainc.agt.dashboard.FleetDeviceView {
+        val now = System.currentTimeMillis()
+        val queueCount = try {
+            fleetService.queueFor(peer.fingerprint).count {
+                it.state == "queued"
+            }
+        } catch (e: Exception) {
+            0
+        }
+        return com.novainc.agt.dashboard.FleetDeviceView(
+            id = peer.fingerprint,
+            name = peer.name.ifBlank { "AGT phone" },
+            kind = "Android phone",
+            state = com.novainc.agt.mesh.FleetProtocol
+                .stateWords(peer, now),
+            detail = listOf(
+                peer.deviceId.takeIf { it.isNotBlank() }
+                    ?.let { "device " + it },
+                peer.lastError.takeIf { it.isNotBlank() },
+                if (peer.endpoint.isBlank()) {
+                    "Scan a fresh pairing code from that phone so this dashboard learns its fleet road."
+                } else {
+                    "Fleet road learned at pairing or hello."
+                }
+            ).filterNotNull().joinToString(" · "),
+            trust = peer.trust,
+            version = peer.appVersion,
+            deviceId = peer.deviceId,
+            lastSeenMs = peer.lastSeenMs,
+            endpointKnown = peer.endpoint.isNotBlank(),
+            capabilities = peer.capabilities,
+            queueCount = queueCount,
+            href = com.novainc.agt.dashboard.DashboardFleet
+                .deviceHref(peer.fingerprint, "overview"),
+            group = "Android phones"
+        )
+    }
+
+    private fun fleetSpaceDevices():
+        List<com.novainc.agt.dashboard.SpaceDeviceView> =
+        fleetService.peers().map { peer ->
+            val view = fleetPeerView(peer)
+            com.novainc.agt.dashboard.SpaceDeviceView(
+                id = "fleet:" + peer.fingerprint,
+                name = view.name,
+                kind = "agt",
+                detail = view.detail,
+                state = view.state,
+                working = view.state == "Online"
+            )
+        }
+
+    private fun fleetDevices():
+        List<com.novainc.agt.dashboard.FleetDeviceView> {
+        val host = dashboardData.hostStatus()
+        val metrics = dashboardData.deviceMetrics()
+        val local = com.novainc.agt.dashboard.FleetDeviceView(
+            id = "local",
+            name = "This phone",
+            kind = "This phone",
+            state = "Online, this phone",
+            detail = listOfNotNull(
+                metrics.model,
+                "device " + host.deviceId,
+                host.deploymentsRunning.toString() +
+                    " deployments running"
+            ).joinToString(" · "),
+            trust = "",
+            version = com.novainc.agt.BuildConfig.VERSION_NAME,
+            deviceId = host.deviceId,
+            lastSeenMs = System.currentTimeMillis(),
+            endpointKnown = true,
+            capabilities =
+                com.novainc.agt.mesh.FleetProtocol.CAPABILITIES,
+            href = "/",
+            group = "This phone"
+        )
+        val computers = try {
+            dashboardData.spaceDevices()
+                .filter { it.kind == "computer" }
+                .map { device ->
+                    com.novainc.agt.dashboard.FleetDeviceView(
+                        id = device.id,
+                        name = device.name,
+                        kind = "Computer",
+                        state = device.state,
+                        detail = device.detail,
+                        href = "/space?device=" +
+                            java.net.URLEncoder.encode(
+                                device.id, "UTF-8"
+                            ),
+                        group = "Computers"
+                    )
+                }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val phones = fleetService.peers()
+            .sortedWith(
+                compareByDescending<com.novainc.agt.mesh.MeshPeer> {
+                    com.novainc.agt.mesh.FleetProtocol.online(
+                        it.lastSeenMs, System.currentTimeMillis()
+                    )
+                }.thenBy { it.name.lowercase() }
+            )
+            .map { fleetPeerView(it) }
+        return listOf(local) + computers + phones
+    }
+
+    private fun fleetQueueViews():
+        List<com.novainc.agt.dashboard.FleetQueueView> {
+        val names = fleetService.peers()
+            .associate { it.fingerprint to it.name }
+        val out = mutableListOf<
+            com.novainc.agt.dashboard.FleetQueueView>()
+        for (peer in fleetService.peers()) {
+            for (item in fleetService.queueFor(peer.fingerprint)) {
+                if (item.state != "queued" &&
+                    item.state != "expired" &&
+                    item.state != "failed"
+                ) continue
+                out += com.novainc.agt.dashboard.FleetQueueView(
+                    peerName = names[item.peerFingerprint]
+                        ?: "AGT phone",
+                    operation = item.operation,
+                    state = when (item.state) {
+                        "queued" -> "Waiting"
+                        "expired" -> "Expired"
+                        else -> "Failed"
+                    },
+                    detail = item.error.ifBlank {
+                        "Signed work held in this mailbox."
+                    }
+                )
+            }
+        }
+        return out.sortedBy { it.peerName.lowercase() }.take(100)
+    }
+
+    private fun fleetSection(
+        fingerprint: String,
+        section: String,
+        query: Map<String, String>
+    ): com.novainc.agt.dashboard.FleetSectionView? {
+        val peer = fleetService.peer(fingerprint) ?: return null
+        val device = fleetPeerView(peer)
+        val title = com.novainc.agt.dashboard.DashboardFleet
+            .sectionTitle(section)
+        val formKind = when {
+            peer.trust == "guest" -> ""
+            section == "deployments" -> "deployments"
+            section == "terminal" && peer.trust == "family" ->
+                "terminal"
+            section == "files" && peer.trust == "family" -> "files"
+            section == "addons" && peer.trust == "family" ->
+                "addons"
+            section == "settings" && peer.trust == "family" ->
+                "settings"
+            section == "databases" && peer.trust == "family" ->
+                "databases"
+            section == "usb" && peer.trust == "family" -> "device"
+            else -> ""
+        }
+        if (peer.trust == "guest") {
+            return com.novainc.agt.dashboard.FleetSectionView(
+                device = device,
+                section = section,
+                title = title,
+                state = "Guest",
+                notice = "Guest trust runs nothing and reads " +
+                    "no fleet section. Pair again and choose " +
+                    "trusted or family trust on the owner word.",
+                rows = emptyList(),
+                formKind = ""
+            )
+        }
+        val operation = when {
+            section == "overview" -> "overview.read"
+            section == "deployments" &&
+                !query["log"].isNullOrBlank() -> "deployments.logs"
+            section == "deployments" -> "deployments.read"
+            section == "terminal" -> "terminal.run"
+            section == "files" -> "files.read"
+            section == "resources" -> "resources.read"
+            section == "usb" -> "usb.read"
+            section == "sd" -> "sd.read"
+            section == "extension" -> "extension.read"
+            section == "settings" -> "settings.read"
+            section == "addons" -> "addons.read"
+            section == "domains" -> "domains.read"
+            section == "databases" -> "databases.read"
+            section == "programs" -> "programs.read"
+            else -> "overview.read"
+        }
+        if (section == "terminal") {
+            return com.novainc.agt.dashboard.FleetSectionView(
+                device = device,
+                section = section,
+                title = title,
+                state = device.state,
+                notice = if (peer.trust == "family") {
+                    "Write one bounded command for " +
+                        device.name + ". Output returns here " +
+                        "from that phone only."
+                } else {
+                    com.novainc.agt.mesh.FleetProtocol
+                        .trustWords(peer.trust)
+                },
+                rows = emptyList(),
+                formKind = formKind
+            )
+        }
+        val params = com.google.gson.JsonObject().apply {
+            for ((key, value) in query) {
+                if (key.length <= 40 && value.length <= 500) {
+                    addProperty(key, value)
+                }
+            }
+            if (!query["log"].isNullOrBlank()) {
+                addProperty("deploymentId", query["log"])
+            }
+        }
+        val outcome = fleetService.request(
+            fingerprint, operation, params,
+            powerfulApproved = false,
+            queueWhenOffline = false
+        )
+        val result = outcome.result
+        val rows = mutableListOf<
+            com.novainc.agt.dashboard.FleetRowView>()
+        val rawRows = result?.get("rows")
+        if (rawRows != null && rawRows.isJsonArray) {
+            for (entry in rawRows.asJsonArray.take(300)) {
+                if (!entry.isJsonObject) continue
+                val obj = entry.asJsonObject
+                fun text(key: String): String {
+                    val value = obj.get(key)
+                    return if (value != null &&
+                        value.isJsonPrimitive
+                    ) {
+                        try { value.asString } catch (
+                            e: Exception
+                        ) { "" }
+                    } else {
+                        ""
+                    }
+                }
+                val href = text("href")
+                rows += com.novainc.agt.dashboard.FleetRowView(
+                    title = text("title"),
+                    detail = text("detail"),
+                    badge = text("badge"),
+                    href = if (href.startsWith("?")) {
+                        com.novainc.agt.dashboard.DashboardFleet
+                            .deviceHref(fingerprint, section) + href
+                    } else {
+                        href
+                    }
+                )
+            }
+        }
+        val pre = result?.get("pre")?.let {
+            if (it.isJsonPrimitive) {
+                try { it.asString } catch (e: Exception) { "" }
+            } else {
+                ""
+            }
+        } ?: ""
+        return com.novainc.agt.dashboard.FleetSectionView(
+            device = fleetPeerView(
+                fleetService.peer(fingerprint) ?: peer
+            ),
+            section = section,
+            title = title,
+            state = when {
+                outcome.ok -> "Online"
+                outcome.queued -> "Waiting"
+                else -> device.state
+            },
+            notice = if (outcome.ok) "" else outcome.message,
+            rows = rows,
+            pre = pre,
+            formKind = formKind
+        )
+    }
+
+    private fun fleetAction(
+        fingerprint: String,
+        op: String,
+        fields: Map<String, String>
+    ): com.novainc.agt.dashboard.ActionResult {
+        val peer = fleetService.peer(fingerprint)
+            ?: return com.novainc.agt.dashboard.ActionResult(
+                false, "That phone is not in this family record."
+            )
+        val operation = if (op == "deployments.action") {
+            when (fields["action"]?.lowercase()) {
+                "start" -> "deployments.start"
+                "stop" -> "deployments.stop"
+                "restart" -> "deployments.restart"
+                else -> return com.novainc.agt.dashboard
+                    .ActionResult(
+                        false,
+                        "Pick start, stop or restart first."
+                    )
+            }
+        } else {
+            op
+        }
+        val powerful = operation in com.novainc.agt.mesh
+            .FleetProtocol.POWERFUL_OPERATIONS
+        val approved = fields["confirm"] == "yes"
+        if (powerful && !approved) {
+            return com.novainc.agt.dashboard.ActionResult(
+                false,
+                "Powerful fleet work needs your confirm tick " +
+                    "for " + peer.name + " first. Nothing ran."
+            )
+        }
+        val params = com.google.gson.JsonObject().apply {
+            for ((key, value) in fields) {
+                if (key in setOf("csrf", "op", "confirm")) continue
+                if (key == "fields") continue
+                if (key.length <= 40 && value.length <= 100_000) {
+                    if (key == "port") {
+                        addProperty(
+                            key, value.toIntOrNull() ?: 0
+                        )
+                    } else {
+                        addProperty(key, value)
+                    }
+                }
+            }
+            if (operation == "device.action") {
+                val nested = com.google.gson.JsonObject()
+                for (line in (fields["fields"] ?: "")
+                    .lines().take(40)) {
+                    val parts = line.split('=', limit = 2)
+                    if (parts.size == 2 &&
+                        parts[0].trim().length <= 80
+                    ) {
+                        nested.addProperty(
+                            parts[0].trim(),
+                            parts[1].trim().take(2000)
+                        )
+                    }
+                }
+                add("fields", nested)
+            }
+        }
+        val outcome = fleetService.request(
+            fingerprint, operation, params,
+            powerfulApproved = approved,
+            queueWhenOffline = true
+        )
+        return com.novainc.agt.dashboard.ActionResult(
+            outcome.ok,
+            outcome.message
+        )
+    }
+
+    private fun fleetDoor(
+        path: String,
+        body: String
+    ): com.novainc.agt.dashboard.ActionResult {
+        val (status, answer) = when (path) {
+            "/fleet/hello" -> fleetService.handleHelloJson(body)
+            "/fleet/request" -> fleetService.handleRequestJson(body)
+            "/fleet/poll" -> fleetService.handlePollJson(body)
+            "/fleet/result" -> fleetService.handleResultJson(body)
+            else -> 404 to
+                "{\"ok\":false,\"error\":\"fleet_auth\"}"
+        }
+        return com.novainc.agt.dashboard.ActionResult(
+            status in 200..299, answer
+        )
+    }
+
     /** The dashboard's device metrics reader (dashboard
      * redesign, 2026-12-08): the phone's own Android metric
      * sources (battery sticky intent, MemoryInfo, StatFs,
@@ -1835,6 +2331,9 @@ class AgtRuntime private constructor(private val context: Context) {
                 try { intakeServer.ensureAccepting() } catch (e: Exception) { }
                 try { groupBalancers.reconcile() } catch (e: Exception) { }
                 try { supervisor.restoreDeferred() } catch (e: Exception) { }
+                scope.launch(Dispatchers.IO) {
+                    try { fleetService.tick() } catch (e: Exception) { }
+                }
                 delay(CadencePolicy.syncMs(screenOn()))
             }
         }

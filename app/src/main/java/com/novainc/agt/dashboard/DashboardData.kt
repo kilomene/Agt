@@ -207,6 +207,24 @@ interface DashboardData {
      * none: a space is only listed once a real device
      * stands behind it. */
     fun spaceDevices(): List<SpaceDeviceView> = emptyList()
+
+    /** The whole fleet registry in one reading: this phone,
+     * paired computers and Mesh Android peers, each from its
+     * real record. The default names none beyond what the
+     * caller composes, so an unwired source stays honest. */
+    fun fleetDevices(): List<FleetDeviceView> = emptyList()
+
+    /** One selected Android peer section, read through the
+     * signed fleet road. Null means no such peer stands in
+     * the family record. */
+    fun fleetSection(
+        fingerprint: String,
+        section: String,
+        query: Map<String, String>
+    ): FleetSectionView? = null
+
+    /** Queue state for the fleet page, visible and honest. */
+    fun fleetQueue(): List<FleetQueueView> = emptyList()
 }
 
 /**
@@ -260,6 +278,13 @@ class RuntimeDashboardData(
     private val pcPageReader: (String, Map<String, String>) -> PcPageView =
         { section, _ -> PcPageView.unpaired(section) },
     private val spaceDevicesReader: () -> List<SpaceDeviceView> =
+        { emptyList() },
+    private val fleetDevicesReader: () -> List<FleetDeviceView> =
+        { emptyList() },
+    private val fleetSectionReader:
+        (String, String, Map<String, String>) -> FleetSectionView? =
+        { _, _, _ -> null },
+    private val fleetQueueReader: () -> List<FleetQueueView> =
         { emptyList() }
 ) : DashboardData {
 
@@ -324,6 +349,26 @@ class RuntimeDashboardData(
         }
         return out
     }
+
+    override fun fleetDevices(): List<FleetDeviceView> =
+        try { fleetDevicesReader() } catch (e: Exception) {
+            emptyList()
+        }
+
+    override fun fleetSection(
+        fingerprint: String,
+        section: String,
+        query: Map<String, String>
+    ): FleetSectionView? = try {
+        fleetSectionReader(fingerprint, section, query)
+    } catch (e: Exception) {
+        null
+    }
+
+    override fun fleetQueue(): List<FleetQueueView> =
+        try { fleetQueueReader() } catch (e: Exception) {
+            emptyList()
+        }
 
 
     /** The metrics reader's answer, guarded the way every

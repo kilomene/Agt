@@ -322,6 +322,25 @@ interface DashboardActions {
         ActionResult(
             false, "{\"ok\":false,\"error\":\"relay_auth\"}"
         )
+
+    /** One owner action aimed at one selected Android peer
+     * only, through the signed fleet road. */
+    fun fleetAction(
+        fingerprint: String,
+        op: String,
+        fields: Map<String, String>
+    ): ActionResult = ActionResult(
+        false, "Fleet actions are not wired on this server."
+    )
+
+    /** One signed fleet door post from a family phone. No
+     * dashboard session rides this door. The signed envelope
+     * is the gate and is checked in the fleet service. */
+    fun fleetDoor(path: String, body: String): ActionResult =
+        ActionResult(
+            false,
+            "{\"ok\":false,\"error\":\"fleet_auth\"}"
+        )
 }
 
 /** The unwired seam: every action refuses plainly. The
@@ -404,8 +423,38 @@ class RuntimeDashboardActions(
             ActionResult(
                 false, "{\"ok\":false,\"error\":\"relay_auth\"}"
             )
+        },
+    private val fleetActionPath:
+        (String, String, Map<String, String>) -> ActionResult =
+        { _, _, _ ->
+            ActionResult(false, "Fleet actions are not wired.")
+        },
+    private val fleetDoorPath: (String, String) -> ActionResult =
+        { _, _ ->
+            ActionResult(
+                false,
+                "{\"ok\":false,\"error\":\"fleet_auth\"}"
+            )
         }
 ) : DashboardActions {
+
+    override fun fleetAction(
+        fingerprint: String,
+        op: String,
+        fields: Map<String, String>
+    ): ActionResult = try {
+        fleetActionPath(fingerprint, op, fields)
+    } catch (e: Exception) {
+        ActionResult(false, e.message ?: "The fleet action failed.")
+    }
+
+    override fun fleetDoor(path: String, body: String): ActionResult =
+        try { fleetDoorPath(path, body) } catch (e: Exception) {
+            ActionResult(
+                false,
+                "{\"ok\":false,\"error\":\"fleet_auth\"}"
+            )
+        }
 
     override fun pcAction(op: String, fields: Map<String, String>): ActionResult =
         try { pcActionPath(op, fields) } catch (e: Exception) {

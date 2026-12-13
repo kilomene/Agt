@@ -112,7 +112,18 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
         CoreMeshPairingPort(
             store = runtime.deviceServices.meshStore,
             phoneName = "AGT on " +
-                (android.os.Build.MODEL ?: "this phone")
+                (android.os.Build.MODEL ?: "this phone"),
+            endpoint = { runtime.fleetEndpoint() },
+            appVersion = { com.novainc.agt.BuildConfig.VERSION_NAME },
+            deviceId = { runtime.deviceId() },
+            afterJoin = { peer, nonce, trust ->
+                Thread {
+                    try {
+                        runtime.fleetService.hello(peer, nonce, trust)
+                    } catch (e: Exception) {
+                    }
+                }.apply { isDaemon = true }.start()
+            }
         )
     }
     var step by remember { mutableStateOf<PairingStep>(PairingStep.Home) }
@@ -130,7 +141,7 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
             val result = MeshPairingPayload.validate(
                 raw = raw,
                 nowSeconds = System.currentTimeMillis() / 1000,
-                ownFamilyId = own.familyId,
+                ownFamilyId = if (port.familyEstablished()) own.familyId else "",
                 ownFingerprint = own.fingerprint
             )
         ) {
@@ -323,13 +334,23 @@ private fun PairingShow(port: MeshPairingPort) {
     val code = remember(refresh) {
         val nonce = ByteArray(16)
         SecureRandom().nextBytes(nonce)
+        val nonceWords =
+            MeshPairingPayload.encodeBase64Url(nonce)
+        port.rememberShownCode(
+            nonceWords,
+            (madeAt + MeshPairingPayload.MAX_LIFE_SECONDS) * 1000L
+        )
         MeshPairingPayload.makeCode(
             familyId = own.familyId,
             nodeName = own.nodeName,
             publicKey = own.publicKey,
             nowSeconds = madeAt,
             nonce = nonce,
-            sign = { port.sign(it) }
+            sign = { port.sign(it) },
+            endpoint = own.endpoint,
+            appVersion = own.appVersion,
+            deviceId = own.deviceId,
+            capabilities = own.capabilities
         )
     }
     var now by remember(refresh) {

@@ -7,9 +7,9 @@ import java.net.URLEncoder
  * The phone itself is always the first space and its
  * pages stand exactly as they stood. A paired computer
  * gets a space whose parts open the real computer views
- * through the pair. Another AGT device gets a space whose
- * parts say plainly that they wait for the mesh road,
- * until that road carries them for real. Nothing in a
+ * through the pair. Another Android phone gets a space
+ * whose parts open through the signed fleet road, routed
+ * by that phone fingerprint only. Nothing in a
  * space is invented: a part either opens a live view or
  * says why it cannot yet. */
 data class SpaceDeviceView(
@@ -132,7 +132,7 @@ object DashboardDeviceSpace {
         when (device.kind) {
             "phone" -> phoneSections()
             "computer" -> computerSections(device)
-            else -> waitingSections(device)
+            else -> fleetSections(device)
         }
 
     private fun phoneSections(): List<SpaceSectionView> = listOf(
@@ -344,19 +344,18 @@ object DashboardDeviceSpace {
         )
     }
 
-    private fun waitingSections(
+    private fun fleetSections(
         device: SpaceDeviceView
     ): List<SpaceSectionView> {
+        val fingerprint = device.id.removePrefix("fleet:")
         val titles = listOf(
             "overview" to "Overview",
-            "files" to "Files",
+            "files" to "Files and storage",
             "terminal" to "Terminal",
             "programs" to "Programs",
-            "screen" to "Screen",
             "usb" to "USB",
-            "storage" to "Storage",
+            "sd" to "SD card",
             "deployments" to "Deployments",
-            "logs" to "Logs",
             "resources" to "Resources",
             "extension" to "Extension",
             "settings" to "Settings",
@@ -367,13 +366,20 @@ object DashboardDeviceSpace {
         return titles.map { (key, title) ->
             SpaceSectionView(
                 key, title,
-                "This part of " + device.name + " opens when the " +
-                    "mesh road to that device carries it. Until " +
-                    "then nothing from that device is shown here, " +
-                    "because invented readings help no one.",
-                null, "Waits for the mesh road"
+                "Opens on " + device.name + " through the " +
+                    "signed fleet road. If that phone is " +
+                    "offline, the page says so and work waits " +
+                    "in the queue instead of acting here.",
+                DashboardFleet.deviceHref(fingerprint, key),
+                "Fleet road"
             )
-        }
+        } + SpaceSectionView(
+            "screen", "Screen",
+            "There is no live screen view of another phone " +
+                "over the fleet road yet. Nothing is faked " +
+                "to fill the space.",
+            null, "No screen view"
+        )
     }
 
     /** Facts for the head of a space, only values a real
@@ -465,6 +471,7 @@ object DashboardDeviceSpace {
     private fun kindWords(kind: String): String = when (kind) {
         "phone" -> "Phone"
         "computer" -> "Computer"
+        "agt" -> "Android phone"
         else -> "AGT device"
     }
 
@@ -483,7 +490,14 @@ object DashboardDeviceSpace {
             } else {
                 """<span class="space-dot dim"></span>"""
             }
-            """<a class="$cls" href="/space?device=${enc(device.id)}"$current>$dot<span class="space-chip-name">${esc(device.name)}</span><span class="space-chip-kind">${esc(kindWords(device.kind))}</span></a>"""
+            val href = if (device.kind == "agt") {
+                DashboardFleet.deviceHref(
+                    device.id.removePrefix("fleet:"), "overview"
+                )
+            } else {
+                "/space?device=" + enc(device.id)
+            }
+            """<a class="$cls" href="${esc(href)}"$current>$dot<span class="space-chip-name">${esc(device.name)}</span><span class="space-chip-kind">${esc(kindWords(device.kind))}</span></a>"""
         }
         return """<div class="space-bar"><span class="space-bar-label">Device space</span><div class="space-chips">$chips<a class="space-chip add" href="/pc/computers"><span class="space-chip-name">Add a device</span><span class="space-chip-kind">Pair a computer</span></a></div></div>"""
     }
@@ -508,7 +522,7 @@ object DashboardDeviceSpace {
             ""
         }
         val alone = if (view.devices.size == 1) {
-            """<div class="card pc-wide"><div class="label">More spaces</div><p class="pc-card-text">No computer is paired yet, so this phone is the only space. Pair a computer and it gets a space of its own beside this one, with its own deployments, logs, resources, storage, terminal, extension, settings, add ons, domains, databases, files, programs, screen and USB.</p><p><a class="mini-btn" href="/pc/computers">Pair a computer</a></p></div>"""
+            """<div class="card pc-wide"><div class="label">More spaces</div><p class="pc-card-text">No other device stands in the family record yet, so this phone is the only space. Pair a computer, or pair another Android phone from Extension, and it gets a space of its own beside this one inside the same dashboard.</p><p><a class="mini-btn" href="/fleet">Open the fleet</a> <a class="mini-btn" href="/pc/computers">Pair a computer</a></p></div>"""
         } else {
             ""
         }
@@ -532,8 +546,8 @@ object DashboardDeviceSpace {
                 "live part opens on that computer through the " +
                 "pair, and a part with no road yet says so plainly."
             else -> "The space of " + device.name + ". Its parts " +
-                "open as the mesh road to that device carries " +
-                "them, and say so plainly until then."
+                "open on that phone through the signed fleet " +
+                "road, and say plainly when it cannot answer."
         }
         val body = """<div class="pc-spread"><div><h1>${esc(device.name)}</h1><p class="sub">${esc(sub)}</p></div><span class="pc-pill"><span class="pc-dot${if (device.working) "" else " amber"}"></span>${esc(device.state)}</span></div>${DashboardPages.deviceNotice(notice, noticeOk)}$facts$pick$alone<h3 class="pc-sec">Parts of this space</h3><div class="pc-grid3">$cards</div>"""
         return DashboardPages.deviceShell(

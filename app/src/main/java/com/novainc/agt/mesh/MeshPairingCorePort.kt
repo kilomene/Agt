@@ -11,7 +11,12 @@ package com.novainc.agt.mesh
  */
 class CoreMeshPairingPort(
     private val store: MeshStore,
-    private val phoneName: String
+    private val phoneName: String,
+    private val endpoint: () -> String = { "" },
+    private val appVersion: () -> String = { "" },
+    private val deviceId: () -> String = { "" },
+    private val afterJoin: (MeshPeer, String, String) -> Unit =
+        { _, _, _ -> }
 ) : MeshPairingPort {
 
     override fun ownIdentity(): OwnFamilyIdentity {
@@ -20,7 +25,11 @@ class CoreMeshPairingPort(
             familyId = family.id,
             nodeName = phoneName,
             publicKey = store.publicKeyBytes(),
-            fingerprint = store.fingerprint()
+            fingerprint = store.fingerprint(),
+            endpoint = FleetProtocol.cleanEndpoint(endpoint()),
+            appVersion = appVersion(),
+            deviceId = deviceId(),
+            capabilities = FleetProtocol.CAPABILITIES
         )
     }
 
@@ -32,6 +41,16 @@ class CoreMeshPairingPort(
         trust: MeshTrustLevel
     ): JoinOutcome {
         return try {
+            if (peer.familyId.isNotBlank() &&
+                !store.adoptFamily(peer.familyId, store.family().name)
+            ) {
+                return JoinOutcome(
+                    saved = false,
+                    message = "This phone already stands in " +
+                        "another family with paired devices, so " +
+                        "it did not switch families. Nothing joined."
+                )
+            }
             val landed = store.recordPeer(
                 MeshPeer(
                     fingerprint = peer.fingerprint,
@@ -39,8 +58,20 @@ class CoreMeshPairingPort(
                     kind = "node",
                     publicKey = MeshProtocol.encode64(peer.publicKey),
                     trust = trust.wire,
-                    familyId = peer.familyId,
-                    lastSeenMs = System.currentTimeMillis()
+                    familyId = peer.familyId.ifEmpty {
+                        store.family().id
+                    },
+                    familyName = store.family().name,
+                    lastSeenMs = System.currentTimeMillis(),
+                    endpoint = peer.endpoint,
+                    appVersion = peer.appVersion,
+                    deviceId = peer.deviceId,
+                    capabilities = peer.capabilities,
+                    lastState = if (peer.endpoint.isBlank()) {
+                        "Known, road not learned"
+                    } else {
+                        "Known, not reached yet"
+                    }
                 )
             )
             // The owner just picked this trust on screen, so it
@@ -49,6 +80,10 @@ class CoreMeshPairingPort(
                 landed
             } else {
                 store.setPeerTrust(peer.fingerprint, trust.wire)
+            }
+            try {
+                afterJoin(settled, peer.nonce, trust.wire)
+            } catch (e: Exception) {
             }
             JoinOutcome(
                 saved = true,
@@ -69,6 +104,16 @@ class CoreMeshPairingPort(
                     "phone, so nothing joined. Try again."
             )
         }
+    }
+
+    override fun familyEstablished(): Boolean =
+        store.familyEstablished()
+
+    override fun rememberShownCode(
+        nonce: String,
+        expiresAtMs: Long
+    ) {
+        store.rememberPairingNonce(nonce, expiresAtMs)
     }
 
     override fun peers(): List<JoinedPeer> =

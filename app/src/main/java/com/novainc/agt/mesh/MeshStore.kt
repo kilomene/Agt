@@ -26,7 +26,13 @@ data class MeshPeer(
     val familyName: String = "",
     val remoteTrustOfSelf: String = "",
     val protocolVersion: Int = MeshProtocol.VERSION,
-    val lastSeenMs: Long = 0L
+    val lastSeenMs: Long = 0L,
+    val endpoint: String = "",
+    val appVersion: String = "",
+    val deviceId: String = "",
+    val capabilities: List<String> = emptyList(),
+    val lastState: String = "",
+    val lastError: String = ""
 ) {
     fun toJson(): JsonObject = JsonObject().apply {
         addProperty("fingerprint", fingerprint)
@@ -43,6 +49,14 @@ data class MeshPeer(
         addProperty("remoteTrustOfSelf", remoteTrustOfSelf)
         addProperty("protocolVersion", protocolVersion)
         addProperty("lastSeenMs", lastSeenMs)
+        addProperty("endpoint", endpoint)
+        addProperty("appVersion", appVersion)
+        addProperty("deviceId", deviceId)
+        val caps = JsonArray()
+        capabilities.forEach { caps.add(it) }
+        add("capabilities", caps)
+        addProperty("lastState", lastState)
+        addProperty("lastError", lastError)
     }
 }
 
@@ -97,7 +111,9 @@ class MeshStore(
         var familyName: String = "",
         var seq: Long = 0L,
         val seen: MutableMap<String, Long> = mutableMapOf(),
-        val peers: MutableList<MeshPeer> = mutableListOf()
+        val peers: MutableList<MeshPeer> = mutableListOf(),
+        val pairingNonces: MutableMap<String, Long> = mutableMapOf(),
+        val fleetSeen: MutableList<String> = mutableListOf()
     )
 
     // Identity
@@ -199,6 +215,35 @@ class MeshStore(
         }
     }
 
+    /** Verify one fleet envelope and record its exact sender
+     * and sequence pair against replay. Fleet work can arrive
+     * out of order by design, because a queued mailbox envelope
+     * was signed before later hello and poll answers. The exact
+     * pair guard refuses a replay while still letting that
+     * queued work land once. The record is bounded. */
+    @Synchronized
+    fun verifyAndRecordFleet(env: MeshEnvelope): String? {
+        MeshEnvelopeCodec.verify(env)?.let { return it }
+        val record = readRecord()
+        val key = env.from + ":" + env.seq
+        if (key in record.fleetSeen) {
+            return "That fleet message was already seen from " +
+                "this sender. Replayed messages are refused " +
+                "and nothing ran again."
+        }
+        record.fleetSeen += key
+        while (record.fleetSeen.size > 2000) {
+            record.fleetSeen.removeAt(0)
+        }
+        return try {
+            writeRecord(record)
+            null
+        } catch (e: Exception) {
+            "That fleet proof could not be kept on this " +
+                "phone, so it was refused."
+        }
+    }
+
     // Family
 
     @Synchronized
@@ -259,6 +304,37 @@ class MeshStore(
         writeRecord(record)
         return MeshFamily(record.familyId, record.familyName)
     }
+
+    /** Adopt the family a confirmed pairing code names. This
+     * is how a fresh phone joins the family it scanned: the
+     * owner confirm tap is the consent, and adoption stands
+     * only while this phone holds no peer from another family.
+     * A phone already standing in a family with peers keeps
+     * that family. Nothing is silently moved. */
+    @Synchronized
+    fun adoptFamily(familyId: String, familyName: String): Boolean {
+        val cleanId = familyId.trim()
+        if (cleanId.isEmpty() ||
+            !cleanId.all { it.isLetterOrDigit() || it == '_' }
+        ) return false
+        val record = readRecord()
+        ensureFamily(record)
+        if (record.familyId == cleanId) return true
+        if (record.peers.isNotEmpty()) return false
+        record.familyId = cleanId
+        if (familyName.isNotBlank()) {
+            record.familyName = familyName.trim().take(80)
+        }
+        writeRecord(record)
+        return true
+    }
+
+    /** True once this phone stands in a family with at least
+     * one recorded peer, so a code from another family must
+     * be refused instead of adopted. */
+    @Synchronized
+    fun familyEstablished(): Boolean =
+        readRecord().peers.isNotEmpty()
 
     // Peer registry
 
@@ -323,7 +399,16 @@ class MeshStore(
                 computerName = peer.computerName
                     .ifEmpty { old.computerName },
                 familyId = peer.familyId.ifEmpty { old.familyId },
-                familyName = peer.familyName.ifEmpty { old.familyName }
+                familyName = peer.familyName.ifEmpty { old.familyName },
+                endpoint = peer.endpoint.ifEmpty { old.endpoint },
+                appVersion = peer.appVersion.ifEmpty { old.appVersion },
+                deviceId = peer.deviceId.ifEmpty { old.deviceId },
+                capabilities = peer.capabilities.ifEmpty {
+                    old.capabilities
+                },
+                lastSeenMs = maxOf(peer.lastSeenMs, old.lastSeenMs),
+                lastState = peer.lastState.ifEmpty { old.lastState },
+                lastError = peer.lastError
             )
         } else {
             peer.copy(
@@ -392,6 +477,38 @@ class MeshStore(
         }
     }
 
+    /** Remember the hash of one pairing code nonce this phone
+     * showed, so the scanner hello can prove it saw that exact
+     * owner shown code and this phone can record the mutual half
+     * of the pairing. The nonce itself is never stored. */
+    @Synchronized
+    fun rememberPairingNonce(nonce: String, expiresAtMs: Long) {
+        if (nonce.isBlank() || expiresAtMs <= System.currentTimeMillis()) return
+        val record = readRecord()
+        ensureFamily(record)
+        val now = System.currentTimeMillis()
+        record.pairingNonces.entries.removeIf { it.value <= now }
+        record.pairingNonces[fleetHashWords(nonce)] = expiresAtMs
+        while (record.pairingNonces.size > 16) {
+            val oldest = record.pairingNonces.minByOrNull { it.value } ?: break
+            record.pairingNonces.remove(oldest.key)
+        }
+        writeRecord(record)
+    }
+
+    /** Consume one pairing nonce once. A replayed hello cannot
+     * use the same shown code again. */
+    @Synchronized
+    fun consumePairingNonce(nonce: String, nowMs: Long): Boolean {
+        if (nonce.isBlank()) return false
+        val record = readRecord()
+        val hash = fleetHashWords(nonce)
+        val expiry = record.pairingNonces.remove(hash) ?: return false
+        record.pairingNonces.entries.removeIf { it.value <= nowMs }
+        try { writeRecord(record) } catch (e: Exception) { return false }
+        return expiry > nowMs
+    }
+
     // Record file
 
     private fun readRecord(): Record {
@@ -418,6 +535,30 @@ class MeshStore(
                     }
                     if (key.isNotBlank() && seq > 0L) {
                         record.seen[key] = seq
+                    }
+                }
+            }
+            val pairing = obj.get("pairingNonces")
+            if (pairing != null && pairing.isJsonObject) {
+                for ((key, value) in pairing.asJsonObject.entrySet()) {
+                    val expiry = try { value.asLong } catch (e: Exception) { 0L }
+                    if (key.isNotBlank() && expiry > 0L) {
+                        record.pairingNonces[key] = expiry
+                    }
+                }
+            }
+            val fleetSeen = obj.get("fleetSeen")
+            if (fleetSeen != null && fleetSeen.isJsonArray) {
+                for (item in fleetSeen.asJsonArray) {
+                    if (item.isJsonPrimitive &&
+                        item.asJsonPrimitive.isString
+                    ) {
+                        val value = item.asString
+                        if (value.isNotBlank() &&
+                            value.length <= 160
+                        ) {
+                            record.fleetSeen += value
+                        }
                     }
                 }
             }
@@ -476,7 +617,13 @@ class MeshStore(
                 obj.get("lastSeenMs")?.asLong ?: 0L
             } catch (e: Exception) {
                 0L
-            }
+            },
+            endpoint = obj.text("endpoint"),
+            appVersion = obj.text("appVersion"),
+            deviceId = obj.text("deviceId"),
+            capabilities = obj.fleetStrings("capabilities"),
+            lastState = obj.text("lastState"),
+            lastError = obj.text("lastError")
         )
     }
 
@@ -494,6 +641,16 @@ class MeshStore(
             val peers = JsonArray()
             for (peer in record.peers) peers.add(peer.toJson())
             add("peers", peers)
+            val pairing = JsonObject()
+            for ((key, value) in record.pairingNonces) {
+                pairing.addProperty(key, value)
+            }
+            add("pairingNonces", pairing)
+            val fleetSeen = JsonArray()
+            for (value in record.fleetSeen.takeLast(2000)) {
+                fleetSeen.add(value)
+            }
+            add("fleetSeen", fleetSeen)
         }
         val tmp = File(dir, recordFile.name + ".tmp")
         tmp.writeText(obj.toString())
