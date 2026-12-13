@@ -88,7 +88,17 @@ class CoreMeshPairingPort(
             JoinOutcome(
                 saved = true,
                 message = settled.name + " stands in the family " +
-                    "record at " + trust.title + " trust."
+                    "record at " + trust.title + " trust. " +
+                    if (peer.endpoint.isBlank()) {
+                        "Its fleet road is not learned yet. " +
+                            "Scan a fresh code from that phone " +
+                            "with the new build, or scan this " +
+                            "phone code there."
+                    } else {
+                        "A signed fleet hello was sent to that " +
+                            "phone. Open Fleet in the dashboard " +
+                            "to see it answer and pick it there."
+                    }
             )
         } catch (e: MeshException) {
             JoinOutcome(

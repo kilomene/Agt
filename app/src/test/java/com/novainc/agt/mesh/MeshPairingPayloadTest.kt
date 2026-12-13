@@ -227,9 +227,13 @@ class MeshPairingPayloadTest {
                 )
             )
         )
-        assertEquals(
-            MeshPairingPayload.Refusal.WRONG_FAMILY,
-            refusalOf(judge(peerCode(familyId = "other_family_9")))
+        // A fresh phone with no established family may judge
+        // the code, because the owner confirm tap is where it
+        // adopts that family. An established phone above is
+        // still refused a code from another family.
+        assertTrue(
+            judge(peerCode(familyId = "other_family_9"))
+                is MeshPairingPayload.Result.Accepted
         )
     }
 
