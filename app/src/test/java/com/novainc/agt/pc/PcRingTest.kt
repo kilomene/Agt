@@ -248,30 +248,16 @@ class PcRingTest {
         pair(client, node)
         node.close()
         client.relayWaitMs = 300L
-        // Hold the dead port with a plain socket that
-        // accepts and closes, so no other fake node in a
-        // parallel test can take the port and answer the
-        // revoke in this node place.
-        val blocker = java.net.ServerSocket()
-        blocker.reuseAddress = true
-        blocker.bind(
-            java.net.InetSocketAddress("127.0.0.1", node.port)
-        )
-        val blockerThread = Thread {
-            try {
-                while (!blocker.isClosed) {
-                    blocker.accept().close()
-                }
-            } catch (e: Exception) {
-            }
+        // Socket free unreachable road. A closed fake port
+        // can be taken at once by another fake node in a
+        // parallel test, which would answer in this node
+        // place and make the proof lie.
+        client.rpcTransportOverride = { _, _ ->
+            throw PcNodeException(
+                "node_unreachable", "That road is down."
+            )
         }
-        blockerThread.isDaemon = true
-        blockerThread.start()
-        val answer = try {
-            client.revokeComputer("Test Computer")
-        } finally {
-            blocker.close()
-        }
+        val answer = client.revokeComputer("Test Computer")
         assertTrue(answer.get("revoked").asBoolean)
         assertFalse(answer.get("nodeReached").asBoolean)
         assertTrue(answer.get("phoneKeysWiped").asBoolean)
