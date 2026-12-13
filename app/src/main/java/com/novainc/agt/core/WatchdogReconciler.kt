@@ -9,7 +9,7 @@ package com.novainc.agt.core
  * decisions here, real starts through the caller, so the
  * whole judgement is socket free and unit tested.
  */
-object WatchdogPolicy {
+object DesiredStatePolicy {
     /** Grace for a live watcher to do its own restart
      * before the reconciler steps in. Watcher backoff caps
      * at thirty seconds, so forty five never fights it. */
@@ -87,7 +87,7 @@ class WatchdogReconciler {
     private class HealAccount {
         var firstMissingAtMs: Long = 0L
         var nextHealAtMs: Long = 0L
-        var backoffMs: Long = WatchdogPolicy.HEAL_FIRST_BACKOFF_MS
+        var backoffMs: Long = DesiredStatePolicy.HEAL_FIRST_BACKOFF_MS
         var crashHoldUntilMs: Long = 0L
     }
 
@@ -131,7 +131,7 @@ class WatchdogReconciler {
             if (load.running) {
                 account.firstMissingAtMs = 0L
                 account.backoffMs =
-                    WatchdogPolicy.HEAL_FIRST_BACKOFF_MS
+                    DesiredStatePolicy.HEAL_FIRST_BACKOFF_MS
                 account.crashHoldUntilMs = 0L
                 verdicts.add(
                     WatchdogVerdict(
@@ -163,7 +163,7 @@ class WatchdogReconciler {
                     )
                 load.watcherActive &&
                     nowMs - account.firstMissingAtMs <
-                    WatchdogPolicy.WATCHER_GRACE_MS ->
+                    DesiredStatePolicy.WATCHER_GRACE_MS ->
                     WatchdogVerdict(
                         load, WatchdogDecision.WAIT_WATCHER,
                         "watcher owns this restart"
@@ -173,7 +173,7 @@ class WatchdogReconciler {
                         load, WatchdogDecision.HELD_BACKOFF,
                         "heal backoff"
                     )
-                heals >= WatchdogPolicy.MAX_HEALS_PER_TICK ->
+                heals >= DesiredStatePolicy.MAX_HEALS_PER_TICK ->
                     WatchdogVerdict(
                         load, WatchdogDecision.HELD_BACKOFF,
                         "heal budget for this tick is spent"
@@ -228,17 +228,17 @@ class WatchdogReconciler {
             account.firstMissingAtMs = 0L
             account.nextHealAtMs = nowMs + account.backoffMs
             account.backoffMs =
-                WatchdogPolicy.nextBackoffMs(account.backoffMs)
+                DesiredStatePolicy.nextBackoffMs(account.backoffMs)
             state = state.copy(
                 lastHealName = load.name, lastHealAtMs = nowMs
             )
         } else {
             account.nextHealAtMs = nowMs + account.backoffMs
             account.backoffMs =
-                WatchdogPolicy.nextBackoffMs(account.backoffMs)
+                DesiredStatePolicy.nextBackoffMs(account.backoffMs)
             if (load.fastExits >= 3) {
                 account.crashHoldUntilMs =
-                    nowMs + WatchdogPolicy.CRASH_LOOP_HOLD_MS
+                    nowMs + DesiredStatePolicy.CRASH_LOOP_HOLD_MS
             }
         }
     }
