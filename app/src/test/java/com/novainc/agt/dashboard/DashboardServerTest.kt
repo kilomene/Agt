@@ -917,9 +917,17 @@ class DashboardServerTest {
                 null, page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
             )
             assertFalse(page.body.contains("name=\"csrf\""))
-            // The site icon answers directly with no content.
+            // The site icon answers directly with the AGT
+            // mark, and the page head links it.
+            assertTrue(
+                page.body.contains(
+                    """<link rel="icon" type="image/svg+xml" href="/favicon.svg">"""
+                )
+            )
             val icon = http(f.port, "GET", "/favicon.ico")
-            assertEquals(204, icon.status)
+            assertEquals(200, icon.status)
+            assertTrue(icon.body.contains("<svg"))
+            assertTrue(icon.body.contains("#D9A62E"))
             // The password alone signs in, and the session and
             // CSRF cookies land with their attributes standing.
             val ok = http(

@@ -25,8 +25,8 @@ android {
         // (Termux included) targets 28 for this reason.
         // compileSdk stays 34; only the target is pinned.
         targetSdk = 28
-        versionCode = 63
-        versionName = "1.7.27"
+        versionCode = 64
+        versionName = "1.7.28"
         // Client config injected at build time from CI secrets (GitHub
         // repo secrets SUPABASE_ANON_KEY and TUNNEL_TOKEN). Local builds
         // without the env vars build with empty values and the legs

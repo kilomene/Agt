@@ -727,11 +727,18 @@ class DashboardServer(
         ) {
             return Response(403, DashboardPages.forbidden(theme, pageLayout()))
         }
-        // The site icon: answered directly with no content,
-        // in every gate state, so a browser asking for it
-        // is never redirected through the sign in page.
-        if (request.method == "GET" && request.path == "/favicon.ico") {
-            return Response(204, "")
+        // The site icon: the AGT layers mark, answered
+        // directly in every gate state, so a browser asking
+        // for it is never redirected through the sign in
+        // page and the tab carries the mark before sign in.
+        if (request.method == "GET" &&
+            (request.path == "/favicon.ico" ||
+                request.path == "/favicon.svg")
+        ) {
+            return Response(
+                200, DashboardPages.FAVICON_SVG,
+                contentType = "image/svg+xml; charset=utf-8"
+            )
         }
         // The theme switch sits on every page, so its post is
         // answered in every gate state (see the class doc).

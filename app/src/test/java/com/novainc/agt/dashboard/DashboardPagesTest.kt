@@ -474,6 +474,24 @@ class DashboardPagesTest {
     }
 
     @Test
+    fun pagesLinkTheAgtFaviconAndTheMarkIsValidSvg() {
+        val signIn = DashboardPages.signIn(
+            DashboardSettingsAccess.THEME_DARK, null
+        )
+        assertTrue(
+            signIn.contains(
+                """<link rel="icon" type="image/svg+xml" href="/favicon.svg">"""
+            )
+        )
+        assertTrue(DashboardPages.FAVICON_SVG.startsWith("<svg"))
+        assertTrue(DashboardPages.FAVICON_SVG.contains("#0A0A0B"))
+        assertTrue(DashboardPages.FAVICON_SVG.contains("#D9A62E"))
+        assertTrue(
+            DashboardPages.FAVICON_SVG.contains("M12 3l9 5")
+        )
+    }
+
+    @Test
     fun stateChangingFormsCarryTheCsrfFieldWhenATokenIsGiven() {
         val field = """<input type="hidden" name="csrf" value="tok-123">"""
 

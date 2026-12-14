@@ -85,6 +85,13 @@ object DashboardPages {
     private val ICON_LAYERS = icon(
         """<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>"""
     )
+
+    /** The dashboard site icon: the same layers mark the
+     * brand carries in the page, gold on the matte black
+     * tile, served as SVG at both icon paths so the tab
+     * shows the AGT mark before sign in and after. */
+    val FAVICON_SVG: String =
+        """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0A0A0B"/><g transform="translate(10 12) scale(1.833)" fill="none" stroke="#D9A62E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></g></svg>"""
     private val ICON_LOGS = icon(
         """<circle cx="4" cy="6" r="0.5"/><circle cx="4" cy="12" r="0.5"/><circle cx="4" cy="18" r="0.5"/><path d="M8 6h13M8 12h13M8 18h13"/>"""
     )
@@ -769,6 +776,8 @@ $aside
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${Html.esc(title)} · AGT Dashboard</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="shortcut icon" type="image/svg+xml" href="/favicon.ico">
 <style>$CSS</style>
 $csrfMeta
 $headExtra</head>

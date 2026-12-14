@@ -370,10 +370,18 @@ class DashboardWebAppTest {
                 null, page.cookieValue(DashboardServer.ANON_COOKIE_NAME)
             )
             assertFalse(page.body.contains("name=\"csrf\""))
-            // The site icon is answered directly, never
-            // redirected through the sign in page.
-            val icon = http(f.port, "GET", "/favicon.ico")
-            assertEquals(204, icon.status)
+            // The site icon is answered directly with the
+            // AGT mark, never redirected through sign in,
+            // and the page head links it.
+            assertTrue(
+                page.body.contains(
+                    """<link rel="icon" type="image/svg+xml" href="/favicon.svg">"""
+                )
+            )
+            val icon = http(f.port, "GET", "/favicon.svg")
+            assertEquals(200, icon.status)
+            assertTrue(icon.body.contains("<svg"))
+            assertTrue(icon.body.contains("#D9A62E"))
 
             // The app dies and a new server starts over the
             // same store file. The password alone still
