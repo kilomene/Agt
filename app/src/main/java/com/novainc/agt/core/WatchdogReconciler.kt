@@ -80,7 +80,16 @@ data class WatchdogState(
     val fleetPeers: Int = 0,
     val fleetOnline: Int = 0,
     val fleetQueued: Int = 0,
-    val oomScoreAdj: Int? = null
+    val oomScoreAdj: Int? = null,
+    val pinDetail: String = "",
+    val pinnedCount: Int = 0,
+    val memAvailableBytes: Long = 0L,
+    val swapUsedBytes: Long = 0L,
+    val browserCount: Int = 0,
+    val browserBytes: Long = 0L,
+    val lastDiedName: String = "",
+    val lastDiedReason: String = "",
+    val lastDiedAtMs: Long = 0L
 )
 
 class WatchdogReconciler {
@@ -92,6 +101,9 @@ class WatchdogReconciler {
     }
 
     private val accounts = HashMap<String, HealAccount>()
+    private var lastDiedName: String = ""
+    private var lastDiedReason: String = ""
+    private var lastDiedAtMs: Long = 0L
 
     @Volatile
     var state: WatchdogState = WatchdogState()
@@ -110,7 +122,11 @@ class WatchdogReconciler {
         fleetPeers: Int = 0,
         fleetOnline: Int = 0,
         fleetQueued: Int = 0,
-        oomScoreAdj: Int? = null
+        oomScoreAdj: Int? = null,
+        pinDetail: String = "",
+        pinnedCount: Int = 0,
+        memory: MemoryGuard.MemoryTruth =
+            MemoryGuard.MemoryTruth()
     ): List<WatchdogVerdict> {
         val verdicts = mutableListOf<WatchdogVerdict>()
         var heals = 0
@@ -142,6 +158,9 @@ class WatchdogReconciler {
             }
             if (account.firstMissingAtMs == 0L) {
                 account.firstMissingAtMs = nowMs
+                lastDiedName = load.name
+                lastDiedReason = "desired load not running"
+                lastDiedAtMs = nowMs
             }
             val verdict = when {
                 load.batteryGuard && load.batteryGuardHolds ->
@@ -209,7 +228,16 @@ class WatchdogReconciler {
             fleetPeers = fleetPeers,
             fleetOnline = fleetOnline,
             fleetQueued = fleetQueued,
-            oomScoreAdj = oomScoreAdj
+            oomScoreAdj = oomScoreAdj,
+            pinDetail = pinDetail,
+            pinnedCount = pinnedCount,
+            memAvailableBytes = memory.memAvailableBytes,
+            swapUsedBytes = memory.swapUsedBytes,
+            browserCount = memory.browserCount,
+            browserBytes = memory.browserBytes,
+            lastDiedName = lastDiedName,
+            lastDiedReason = lastDiedReason,
+            lastDiedAtMs = lastDiedAtMs
         )
         return verdicts
     }

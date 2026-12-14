@@ -362,18 +362,18 @@ class DeviceServices(
         }
     }
 
+    /** Whole tree memory under the launcher pid, so
+     * Chromium children inside watch and desktop loads
+     * count toward that load and browser work sheds
+     * first with honest numbers. Protected core loads
+     * are still never shed. */
     private fun rssBytes(pid: Long): Long? {
         if (pid <= 0) return null
         return try {
-            val status = File("/proc/" + pid + "/status")
-            if (!status.canRead()) return null
-            for (line in status.readLines()) {
-                if (line.startsWith("VmRSS:")) {
-                    val kb = line.filter { it.isDigit() }.toLongOrNull()
-                    return kb?.times(1024)
-                }
-            }
-            null
+            val total = MemoryGuard.treeRssBytes(
+                pid, MemoryGuard.readProcs()
+            )
+            if (total > 0) total else null
         } catch (e: Exception) {
             null
         }

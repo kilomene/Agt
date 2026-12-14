@@ -1800,6 +1800,15 @@ class AgtRuntime private constructor(private val context: Context) {
                     addProperty("fleetOnline", w.fleetOnline)
                     addProperty("fleetQueued", w.fleetQueued)
                     addProperty("oomScoreAdj", w.oomScoreAdj)
+                    addProperty("pinDetail", w.pinDetail)
+                    addProperty("pinnedCount", w.pinnedCount)
+                    addProperty("memAvailableBytes", w.memAvailableBytes)
+                    addProperty("swapUsedBytes", w.swapUsedBytes)
+                    addProperty("browserCount", w.browserCount)
+                    addProperty("browserBytes", w.browserBytes)
+                    addProperty("lastDiedName", w.lastDiedName)
+                    addProperty("lastDiedReason", w.lastDiedReason)
+                    addProperty("lastDiedAtMs", w.lastDiedAtMs)
                 })
             } catch (e: Exception) {
             }
@@ -2160,14 +2169,26 @@ class AgtRuntime private constructor(private val context: Context) {
         }
         val fleet = try { fleetService.summary() }
             catch (e: Exception) { Triple(0, 0, 0) }
-        val oom = try {
-            java.io.File("/proc/self/oom_score_adj")
-                .readText().trim().toIntOrNull()
+        val criticalPids = mutableListOf<Long>()
+        try { criticalPids.add(tunnel.processPid()) } catch (e: Exception) { }
+        try { criticalPids.add(deskSupervisor.processPid()) } catch (e: Exception) { }
+        try {
+            for (record in store.loadProcesses()) {
+                if (supervisor.isRunning(record.deploymentId)) {
+                    criticalPids.add(record.pid)
+                }
+            }
+        } catch (e: Exception) { }
+        val pin = try {
+            MemoryGuard.pinSelfAndCritical(criticalPids)
         } catch (e: Exception) {
-            null
+            MemoryGuard.PinResult(true, null, 0, "pin failed")
         }
+        val memory = try { MemoryGuard.memoryTruth() }
+            catch (e: Exception) { MemoryGuard.MemoryTruth() }
         val verdicts = watchdog.tick(
-            loads, now, fleet.first, fleet.second, fleet.third, oom
+            loads, now, fleet.first, fleet.second, fleet.third,
+            pin.selfScore, pin.detail, pin.pinnedCount, memory
         )
         for (verdict in verdicts) {
             if (verdict.decision != WatchdogDecision.HEAL) continue
