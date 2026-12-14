@@ -108,6 +108,27 @@ object AgentTrust {
         return listOf(synthesized) + stored
     }
 
+    /**
+     * The given list with a MAIN entry guaranteed, MAIN first.
+     * Owner facing lists use this so Phoenix always appears even
+     * when the stored rows were wiped and no MAIN row exists yet:
+     * the synthesized entry carries the key baked into the build,
+     * exactly as agentsOf does when nothing was ever paired. A
+     * list that already carries MAIN passes through reordered
+     * only, nothing is added or dropped.
+     */
+    fun ensureMain(agents: List<AgentKey>): List<AgentKey> {
+        val main = agents.firstOrNull { storedRole(it) == AgentKey.ROLE_MAIN }
+        if (main != null) {
+            return listOf(main) + agents.filter { it !== main }
+        }
+        val synthesized = AgentKey(
+            MAIN_AGENT_ID, AgtConfig.PHOENIX_PUBLIC_KEY,
+            AgentKey.ROLE_MAIN, 0L
+        )
+        return listOf(synthesized) + agents
+    }
+
     /** The MAIN entry of the effective list. */
     fun mainAgent(s: AgtSettings): AgentKey =
         agentsOf(s).first { storedRole(it) == AgentKey.ROLE_MAIN }

@@ -146,7 +146,9 @@ class AppDataEnv(
     }
 
     private fun agentRows(query: Query): List<Map<String, Any?>> {
-        val agents = AgentTrust.storedAgents(store.loadSettings())
+        // Effective list: Phoenix main appears even when the
+        // stored rows were wiped, same as every owner facing list.
+        val agents = AgentTrust.agentsOf(store.loadSettings())
         val jobs = if (query.join == "jobs") store.loadJobs() else emptyList()
         return agents.map { a ->
             val row = mutableMapOf<String, Any?>(

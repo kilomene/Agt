@@ -272,6 +272,7 @@ button.primary{width:100%;margin-top:14px;padding:12px;border:none;border-radius
 .mini-btn.danger:hover{color:var(--danger);border-color:var(--danger)}
 .btn-link{display:inline-flex;align-items:center;gap:8px;padding:11px 18px;border-radius:10px;background:var(--gold);color:#0A0A0B;font-size:15px;font-weight:700;text-decoration:none;margin:0 8px 8px 0}
 .btn-link svg{width:17px;height:17px}
+.link-text{color:var(--dim);font-size:13.5px;margin:2px 0 14px;word-break:break-all;font-family:ui-monospace,Menlo,Consolas,monospace}
 .btn-link.ghost{background:var(--surface);color:var(--gold-soft);border:1px solid var(--border)}
 .form-card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:18px;margin-bottom:16px}
 .form-card h3{margin-top:0}
@@ -1455,14 +1456,23 @@ $rows
                 """<div class="empty">No live desktop or watch session for this agent right now. The links appear here when a session is live.</div>"""
             )
         } else {
+            // The full link text stands beside each Open button,
+            // escaped, so the signed in owner can read and copy
+            // the exact address from AGT itself without opening it.
             detail.desktopLink?.let {
                 sb.append(
                     """<a class="btn-link" href="${Html.esc(it)}">Open desktop</a>"""
+                )
+                sb.append(
+                    """<p class="link-text">Desktop link: ${Html.esc(it)}</p>"""
                 )
             }
             detail.watchLink?.let {
                 sb.append(
                     """<a class="btn-link" href="${Html.esc(it)}">Open watch</a>"""
+                )
+                sb.append(
+                    """<p class="link-text">Watch link: ${Html.esc(it)}</p>"""
                 )
             }
             sb.append(

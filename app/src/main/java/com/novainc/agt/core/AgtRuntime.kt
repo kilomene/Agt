@@ -331,7 +331,11 @@ class AgtRuntime private constructor(private val context: Context) {
                         )
                     }
                 }
-                for (a in com.novainc.agt.agent.AgentTrust.storedAgents(
+                // Effective list, not the stored rows alone: after
+                // a wipe the stored rows can be empty while Phoenix
+                // main still exists, and its workspace root must
+                // still be offered to the owner.
+                for (a in com.novainc.agt.agent.AgentTrust.agentsOf(
                     store.loadSettings()
                 )) {
                     val id = com.novainc.agt.agent.AgentTrust.storedAgentId(a)
@@ -385,7 +389,11 @@ class AgtRuntime private constructor(private val context: Context) {
             loadCandidates = { addonCandidatesStore.read() },
             loadRuntimes = { runtimeManager.list() },
             loadAgents = {
-                com.novainc.agt.agent.AgentTrust.storedAgents(
+                // Effective list, matching the app Agent screen:
+                // Phoenix main is synthesized from the legacy or
+                // baked key when the stored rows hold no MAIN row,
+                // so the Agents page never reads empty after a wipe.
+                com.novainc.agt.agent.AgentTrust.agentsOf(
                     store.loadSettings()
                 )
             },

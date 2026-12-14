@@ -523,12 +523,17 @@ class RuntimeDashboardData(
     }
 
     override fun agents(): List<AgentSummary> {
-        val agents = try {
-            loadAgents()
-        } catch (e: Exception) {
-            emptyList()
-        }
-        if (agents.isEmpty()) return emptyList()
+        // Phoenix main always appears on the Agents page, even
+        // when the stored agent rows were wiped and the loader
+        // hands back an empty list. ensureMain synthesizes the
+        // MAIN entry the same way the effective trust list does.
+        val agents = AgentTrust.ensureMain(
+            try {
+                loadAgents()
+            } catch (e: Exception) {
+                emptyList()
+            }
+        )
         val deployments = try {
             loadDeployments()
         } catch (e: Exception) {
@@ -543,11 +548,13 @@ class RuntimeDashboardData(
     }
 
     override fun agentDetail(agentId: String): AgentDetail? {
-        val agents = try {
-            loadAgents()
-        } catch (e: Exception) {
-            emptyList()
-        }
+        val agents = AgentTrust.ensureMain(
+            try {
+                loadAgents()
+            } catch (e: Exception) {
+                emptyList()
+            }
+        )
         val agent = agents.firstOrNull {
             AgentTrust.storedAgentId(it) == agentId
         } ?: return null
