@@ -795,7 +795,127 @@ class JobEngine(
                     }
                 }
             }
+            "xfce_session" -> {
+                // Scoped viewer road: admitted agent reads own
+                // permanent XFCE link and status, main reads any,
+                // peer and unknown refused. Signer identity decides,
+                // payload naming grants nothing.
+                val decision = XfceSessionAccess.decide(
+                    AgentTrust.agentIdOf(signer),
+                    AgentTrust.storedRole(signer),
+                    payloadText(payload, "agent")
+                )
+                val target = decision.agent
+                    ?: return fail(decision.error ?: "xfce session refused")
+                val xfceState = java.io.File(
+                    java.io.File(addons.addonsDir, "xfce"), "state"
+                )
+                fun readJson(file: java.io.File): JsonObject? = try {
+                    if (!file.isFile) null else
+                        com.google.gson.JsonParser.parseString(
+                            file.readText(Charsets.UTF_8)
+                        ).takeIf { it.isJsonObject }?.asJsonObject
+                } catch (e: Exception) { null }
+                var token: String? = null
+                val mirror = java.io.File(
+                    java.io.File(addons.addonsDir.parentFile, "home"),
+                    ".agt-xfce-links.json"
+                )
+                for (file in listOf(
+                    java.io.File(xfceState, "agt-xfce-links.json"), mirror
+                )) {
+                    val links = readJson(file) ?: continue
+                    val value = links.get(target)
+                        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                        ?.asString
+                    if (!value.isNullOrEmpty() && "/" !in value) {
+                        token = value; break
+                    }
+                }
+                val byAgent = readJson(
+                    java.io.File(java.io.File(xfceState, "by-agent"), "$target.json")
+                )
+                if (token == null) {
+                    token = byAgent?.get("token")
+                        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                        ?.asString?.takeIf { it.isNotEmpty() && "/" !in it }
+                }
+                var live = false
+                if (token != null) {
+                    val session = readJson(
+                        java.io.File(java.io.File(xfceState, "sessions"), "$token.json")
+                    )
+                    val sessionAgent = session?.get("agent")
+                        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                        ?.asString
+                    val pid = session?.get("pid")
+                        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+                        ?.asLong
+                    live = session != null &&
+                        (sessionAgent == null || sessionAgent == target) &&
+                        pid != null && java.io.File("/proc/$pid").exists()
+                }
+                val occupancy = readJson(java.io.File(xfceState, "occupancy.json"))
+                val holder = occupancy?.get("agent")
+                    ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                    ?.asString ?: ""
+                JsonObject().apply {
+                    addProperty("agent", target)
+                    addProperty("live", live)
+                    addProperty("waiting", !live)
+                    addProperty("occupancyHolder", holder)
+                    addProperty("holdsRoom", holder == target)
+                    if (token != null) {
+                        addProperty(
+                            "viewerLink",
+                            "https://x-agt.novamail.store/$token"
+                        )
+                    } else {
+                        addProperty("viewerLink", "")
+                        addProperty(
+                            "note",
+                            "no permanent viewer link minted yet, start your xfce session once"
+                        )
+                    }
+                }
+            }
+            "deployments_list" -> {
+                // Own deployments only, main all, peer and unknown
+                // see none of another agent work. Signer decides,
+                // payload naming grants nothing. Own environment
+                // returns complete to its verified owner.
+                val visible = AgentLogAccess.visible(
+                    AgentTrust.agentIdOf(signer),
+                    AgentTrust.storedRole(signer),
+                    store.loadDeployments()
+                )
+                val arr = com.google.gson.JsonArray()
+                for (d in visible) {
+                    arr.add(JsonObject().apply {
+                        addProperty("id", d.id)
+                        addProperty("name", d.name)
+                        addProperty("kind", d.kind)
+                        addProperty("status", supervisor.displayStatus(d))
+                        addProperty("port", d.port)
+                        addProperty("slug", d.slug)
+                        addProperty("owner", AgentOwnership.ownerOf(d))
+                        addProperty("command", d.command)
+                        val env = JsonObject()
+                        for ((k, v) in d.env) env.addProperty(k, v)
+                        add("env", env)
+                    })
+                }
+                JsonObject().apply {
+                    add("deployments", arr)
+                    addProperty("count", visible.size)
+                }
+            }
             "logs" -> {
+                // Own log complete and unredacted, including own
+                // secret values the owner placed there. Peer,
+                // unknown and missing answer identically. Main
+                // admin reads any. Offset and limit only page
+                // the complete text.
                 val id = payload.get("deploymentId")?.asString ?: return fail("deploymentId missing")
                 val d = store.loadDeployments().firstOrNull { it.id == id }
                 if (d == null || !AgentOwnership.canAccess(
@@ -804,7 +924,30 @@ class JobEngine(
                 ) {
                     return fail("no such deployment")
                 }
-                JsonObject().apply { addProperty("logs", supervisor.readLog(id).takeLast(4000)) }
+                fun intField(name: String): Int {
+                    val el = payload.get(name)
+                    return if (el != null && el.isJsonPrimitive &&
+                        el.asJsonPrimitive.isNumber
+                    ) el.asInt else 0
+                }
+                val completeLog = supervisor.readLogComplete(id)
+                val tailLines = intField("tailLines")
+                val page = if (tailLines > 0 && intField("offset") == 0) {
+                    AgentLogAccess.tail(completeLog, tailLines)
+                } else {
+                    AgentLogAccess.page(
+                        completeLog, intField("offset"), intField("limit")
+                    )
+                }
+                JsonObject().apply {
+                    addProperty("deploymentId", id)
+                    addProperty("logs", page.text)
+                    addProperty("offset", page.offset)
+                    addProperty("totalChars", page.totalChars)
+                    addProperty("nextOffset", page.nextOffset)
+                    addProperty("complete", page.nextOffset < 0)
+                    addProperty("followOffset", page.totalChars)
+                }
             }
             "remove" -> {
                 val id = payload.get("deploymentId")?.asString ?: return fail("deploymentId missing")
@@ -1260,6 +1403,8 @@ class JobEngine(
             "macro_run" -> "macro ran: ${result.get("macro")?.asString ?: ""} " +
                 "exit ${result.get("exit")?.asInt}"
             "macro_list" -> "macros listed"
+            "xfce_session" -> "xfce session read"
+            "deployments_list" -> "deployments listed"
             "logs" -> "logs pulled"
             "remove" -> "removed"
             "firebase_token" -> "token saved"

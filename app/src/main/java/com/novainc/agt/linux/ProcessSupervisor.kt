@@ -233,23 +233,18 @@ class ProcessSupervisor(
                 }
             }
         }
-        // The redactor's value list is captured at start: it
-        // covers every secret this process could print (its own
-        // injected ones above all), and readLog re-redacts with a
-        // fresh list on every read, which is the path results and
-        // uploads actually leave by.
-        val redactValues = v?.allValues() ?: emptyList()
+
         // The deployment's owner decides the process environment
         // namespace (per-agent workspace HOME and TMPDIR, P0.2) and
         // is recorded on the process record (P0.7).
         val owner = DeploymentEngine.storedOwner(deployment)
         val proc = linux.startBackground(
             deployment.command, hostDir, effectiveEnv, logFile,
-            redact = if (v != null) {
-                { line: String -> SecretRedactor.redact(line, redactValues) }
-            } else {
-                null
-            },
+            // Owner ruling: the saved log is complete for its
+            // verified owner, own secret included. Shared reads
+            // redact on the way out through readLog and the data
+            // environment, peer log roads refuse outright.
+            redact = null,
             ownerAgentId = owner.ifEmpty { null }
         )
         val spawnedPid = pidOf(proc)
@@ -702,6 +697,21 @@ class ProcessSupervisor(
         // predates the vault or slipped a line boundary.
         val v = vault ?: return tail
         return SecretRedactor.redact(tail, v.allValues())
+    }
+
+    /**
+     * Complete saved log, rotated backup then current file, no
+     * redaction and no truncation. Callers must pass the
+     * ownership gate first, verified owner or main admin only.
+     * Shared surfaces keep using readLog, which redacts.
+     */
+    fun readLogComplete(deploymentId: String): String {
+        val file = store.logFileFor(deploymentId)
+        val rotated = java.io.File(file.parentFile, file.name + ".1")
+        val parts = mutableListOf<String>()
+        if (rotated.exists()) parts.add(rotated.readText())
+        if (file.exists()) parts.add(file.readText())
+        return parts.joinToString("")
     }
 
     /** Append one system note to a deployment's log: the audit

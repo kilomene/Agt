@@ -114,6 +114,11 @@ class AppDataEnv(
         if (!file.exists()) return emptyList()
         return try {
             file.readLines().takeLast(MAX_LOG_LINES_PER_PROCESS)
+                .map {
+                    com.novainc.agt.vault.SecretRedactor.redact(
+                        it, runtime.vault.allValues()
+                    )
+                }
         } catch (e: Exception) {
             emptyList()
         }
