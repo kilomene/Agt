@@ -36,6 +36,57 @@ class MemoryGuardTest {
     }
 
     @Test
+    fun suChoiceFindsRamdiskHomeAndFallsBackToBareName() {
+        assertEquals(
+            "/debug_ramdisk/su",
+            MemoryGuard.chooseSu { it == "/debug_ramdisk/su" }
+        )
+        assertEquals(
+            "/system/bin/su",
+            MemoryGuard.chooseSu {
+                it == "/system/bin/su" ||
+                    it == "/debug_ramdisk/su"
+            }
+        )
+        assertEquals("su", MemoryGuard.chooseSu { false })
+    }
+
+    @Test
+    fun criticalExpansionPinsDesktopChildrenNotBrowser() {
+        val procs = listOf(
+            MemoryGuard.ProcEntry(10, 1, 1, "bash"),
+            MemoryGuard.ProcEntry(11, 10, 1, "Xvfb"),
+            MemoryGuard.ProcEntry(12, 10, 1, "x11vnc"),
+            MemoryGuard.ProcEntry(13, 10, 1, "agt-browser"),
+            MemoryGuard.ProcEntry(14, 13, 1, "helper"),
+            MemoryGuard.ProcEntry(20, 1, 1, "cloudflared")
+        )
+        val expanded = MemoryGuard.expandCriticalPids(
+            listOf(10, 20), procs
+        )
+        assertEquals(setOf(10L, 11L, 12L, 20L), expanded.toSet())
+    }
+
+    @Test
+    fun allPinnedNeedsEveryPidAtPinScore() {
+        val scores = mapOf(10L to -1000, 11L to 200)
+        assertTrue(
+            MemoryGuard.allPinned(listOf(10)) { scores[it] }
+        )
+        assertEquals(
+            false,
+            MemoryGuard.allPinned(listOf(10, 11)) { scores[it] }
+        )
+        assertEquals(
+            false,
+            MemoryGuard.allPinned(listOf(10, 99)) { scores[it] }
+        )
+        assertEquals(
+            false, MemoryGuard.allPinned(emptyList()) { -1000 }
+        )
+    }
+
+    @Test
     fun pinCommandWritesScoreForEachPidOnce() {
         val cmd = MemoryGuard.pinCommand(listOf(10, 10, 11, 0))
         assertTrue(cmd.contains("/proc/10/oom_score_adj"))

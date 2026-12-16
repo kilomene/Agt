@@ -25,6 +25,14 @@ object CadencePolicy {
     fun featurePollMs(screenOn: Boolean): Long =
         if (screenOn) 15_000L else 120_000L
 
+    /** Root pin guard. Android rewrites the app memory
+     * killer score back to its background value, so the
+     * pin is checked on a short cadence and reapplied
+     * only when a score drifted. The check itself reads
+     * proc files only, no root call while all pinned. */
+    fun repinMs(screenOn: Boolean): Long =
+        if (screenOn) 5_000L else 15_000L
+
     /** Desk sync cycle. */
     fun syncMs(screenOn: Boolean): Long =
         if (screenOn) 30_000L else 120_000L

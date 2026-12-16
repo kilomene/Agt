@@ -64,10 +64,15 @@ import com.novainc.agt.core.BoundedConnectionPool
  *   caller presents X-Agt-Ts and X-Agt-Sig headers, the
  *   signature over the canonical form of {"job_id": id,
  *   "ts": ts} (or {"purpose": "telemetry", "ts": ts}),
- *   verified main key only through AgentTrust.verifyMainOnly,
- *   with ts (epoch seconds) no more than 300 seconds from
- *   now in either direction, so a captured read cannot be
- *   replayed later.
+ *   verified against the trusted list through
+ *   AgentTrust.verifySigner, with ts (epoch seconds) no
+ *   more than 300 seconds from now in either direction, so
+ *   a captured read cannot be replayed later. The main
+ *   agent reads any job and telemetry. An admitted agent
+ *   reads only jobs it submitted, proven by verifying the
+ *   job row signature against the trusted list, never by
+ *   a payload field. Peer agents never see each other
+ *   work.
  *
  * Every refusal is a plain JSON {"error": reason} in the job
  * plane's voice, and a refused request inserts nothing.
@@ -367,23 +372,34 @@ class IntakeServer(
 
     /** The signed read gate shared by both GET routes: the
      * ts header must parse and sit within the freshness
-     * window, and the sig header must verify, main key only,
-     * over the canonical form of [signed]. Returns the
-     * refusal to answer with, or null when the read may
-     * proceed. */
-    private fun signedReadRefusal(request: Request, signed: (Long) -> JsonObject): Result? {
-        val tsText = request.header("x-agt-ts") ?: return Result(403, "timestamp missing")
-        val ts = tsText.trim().toLongOrNull() ?: return Result(403, "bad timestamp")
+     * window, and the sig header must verify over the
+     * canonical form of [signed]. */
+    /** The verified reader of a signed read, or the refusal
+     * to answer with. Identity comes from the signature
+     * against the trusted list, main first, exactly as job
+     * submission attribution works. */
+    private fun signedReader(
+        request: Request, signed: (Long) -> JsonObject
+    ): Pair<Result?, com.novainc.agt.core.AgentKey?> {
+        val tsText = request.header("x-agt-ts")
+            ?: return Result(403, "timestamp missing") to null
+        val ts = tsText.trim().toLongOrNull()
+            ?: return Result(403, "bad timestamp") to null
         val nowSec = nowMs() / 1000
-        if (ts < nowSec - TS_FRESHNESS_SECONDS || ts > nowSec + TS_FRESHNESS_SECONDS) {
-            return Result(403, "stale timestamp")
+        if (ts < nowSec - TS_FRESHNESS_SECONDS ||
+            ts > nowSec + TS_FRESHNESS_SECONDS
+        ) {
+            return Result(403, "stale timestamp") to null
         }
-        val signature = request.header("x-agt-sig") ?: return Result(403, "missing signature")
-        if (signature.isBlank()) return Result(403, "missing signature")
-        if (!AgentTrust.verifyMainOnly(loadSettings(), signed(ts), signature)) {
-            return Result(403, "signature does not verify")
+        val signature = request.header("x-agt-sig")
+            ?: return Result(403, "missing signature") to null
+        if (signature.isBlank()) {
+            return Result(403, "missing signature") to null
         }
-        return null
+        val reader = AgentTrust.verifySigner(
+            loadSettings(), signed(ts), signature
+        ) ?: return Result(403, "signature does not verify") to null
+        return null to reader
     }
 
     // ---- endpoints ----
@@ -421,13 +437,40 @@ class IntakeServer(
     /** GET /jobs/{id}: the signed read of one job row's
      * status and result. */
     internal fun getJob(jobId: String, request: Request): Result {
-        signedReadRefusal(request) { ts ->
+        val (refusal, reader) = signedReader(request) { ts ->
             JsonObject().apply {
                 addProperty("job_id", jobId)
                 addProperty("ts", ts)
             }
-        }?.let { return it }
+        }
+        refusal?.let { return it }
         val row = desk.fetchJob(jobId) ?: return Result(404, "no such job")
+        // Scope: main reads any job. An admitted agent reads
+        // only a job whose row signature verifies as its own
+        // key. The payload never names the owner, so naming
+        // another agent in a payload grants nothing.
+        val settings = loadSettings()
+        if (AgentTrust.storedRole(reader!!) !=
+            com.novainc.agt.core.AgentKey.ROLE_MAIN
+        ) {
+            val payloadEl = row.get("payload")
+            val jobSignature = text(row, "signature")
+            val submitter = if (payloadEl != null &&
+                payloadEl.isJsonObject && jobSignature.isNotEmpty()
+            ) {
+                AgentTrust.verifySigner(
+                    settings, payloadEl.asJsonObject, jobSignature
+                )
+            } else {
+                null
+            }
+            if (submitter == null ||
+                AgentTrust.agentIdOf(submitter) !=
+                AgentTrust.agentIdOf(reader)
+            ) {
+                return Result(403, "job belongs to another agent")
+            }
+        }
         val body = JsonObject().apply {
             addProperty(
                 "id",
@@ -511,12 +554,20 @@ class IntakeServer(
      * host row, telemetry and last_seen as the sync cycle
      * wrote them. */
     internal fun getTelemetry(request: Request): Result {
-        signedReadRefusal(request) { ts ->
+        val (refusal, reader) = signedReader(request) { ts ->
             JsonObject().apply {
                 addProperty("purpose", "telemetry")
                 addProperty("ts", ts)
             }
-        }?.let { return it }
+        }
+        refusal?.let { return it }
+        // Telemetry is the admin view of the whole phone and
+        // stays main only, however trusted the reader is.
+        if (AgentTrust.storedRole(reader!!) !=
+            com.novainc.agt.core.AgentKey.ROLE_MAIN
+        ) {
+            return Result(403, "telemetry is main agent only")
+        }
         val row = desk.fetchHost(hostId()) ?: return Result(404, "host row not found")
         return Result(200, row)
     }

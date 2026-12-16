@@ -5,6 +5,7 @@ import com.google.gson.JsonParser
 import com.novainc.agt.agent.AgentTrust
 import com.novainc.agt.agent.DeviceIdentity
 import com.novainc.agt.agent.JobEngine
+import com.novainc.agt.core.AgentKey
 import com.novainc.agt.core.AgtSettings
 import com.novainc.agt.features.FeatureVerifier
 import org.junit.Assert.assertEquals
@@ -88,8 +89,24 @@ class IntakeGateTest {
 
     private val mainSeed = seedOf(7)
     private val otherSeed = seedOf(42)
+    private val instinctSeed = seedOf(11)
+    private val peerSeed = seedOf(12)
 
-    private val settings = AgtSettings(phoenixPublicKey = pubOf(mainSeed))
+    private val settings = AgtSettings(
+        phoenixPublicKey = pubOf(mainSeed),
+        agents = listOf(
+            AgentKey(
+                "phoenix", pubOf(mainSeed), AgentKey.ROLE_MAIN, 0L
+            ),
+            AgentKey(
+                "instinct", pubOf(instinctSeed),
+                AgentKey.ROLE_AGENT, 0L
+            ),
+            AgentKey(
+                "peer", pubOf(peerSeed), AgentKey.ROLE_AGENT, 0L
+            )
+        )
+    )
 
     private class Fixture {
         val desk = FakeDesk()
@@ -375,5 +392,100 @@ class IntakeGateTest {
         // one, the baked key otherwise. The fixture's settings
         // pair the main key from the legacy field alone.
         assertEquals(pubOf(mainSeed), AgentTrust.mainPublicKey(settings))
+    }
+
+    // ---- agent scoped reads ----
+
+    private fun jobRead(id: String, seed: ByteArray): IntakeServer.Result {
+        val signed = JsonObject().apply {
+            addProperty("job_id", id)
+            addProperty("ts", nowSec)
+        }
+        return fixtureServer.getJob(
+            id, readRequest(nowSec, signB64(seed, signed))
+        )
+    }
+
+    private lateinit var fixtureServer: IntakeServer
+
+    @Test
+    fun admittedAgentReadsItsOwnJobResult() {
+        val f = fixture(); fixtureServer = f.server
+        val posted = f.server.postJob(jobEnvelope(instinctSeed))
+        assertEquals(200, posted.status)
+        val id = posted.body.get("id").asString
+        f.desk.jobs[id]!!.addProperty("status", "done")
+        val result = jobRead(id, instinctSeed)
+        assertEquals(200, result.status)
+        assertEquals("done", result.body.get("status").asString)
+    }
+
+    @Test
+    fun peerAgentCannotReadAnotherAgentJob() {
+        val f = fixture(); fixtureServer = f.server
+        val posted = f.server.postJob(jobEnvelope(instinctSeed))
+        val id = posted.body.get("id").asString
+        val result = jobRead(id, peerSeed)
+        assertEquals(403, result.status)
+        assertEquals(
+            "job belongs to another agent",
+            result.body.get("error").asString
+        )
+    }
+
+    @Test
+    fun mainReadsAnyAgentJob() {
+        val f = fixture(); fixtureServer = f.server
+        val posted = f.server.postJob(jobEnvelope(instinctSeed))
+        val id = posted.body.get("id").asString
+        assertEquals(200, jobRead(id, mainSeed).status)
+    }
+
+    @Test
+    fun admittedAgentCannotReadMainJob() {
+        val f = fixture(); fixtureServer = f.server
+        val posted = f.server.postJob(jobEnvelope(mainSeed))
+        val id = posted.body.get("id").asString
+        assertEquals(403, jobRead(id, instinctSeed).status)
+    }
+
+    @Test
+    fun payloadNamingAnotherAgentGrantsNothing() {
+        val f = fixture(); fixtureServer = f.server
+        val payload = JsonParser.parseString(
+            """{"command":"echo hi","agent":"instinct"}"""
+        ).asJsonObject
+        val posted = f.server.postJob(
+            jobEnvelope(peerSeed, payload = payload)
+        )
+        val id = posted.body.get("id").asString
+        assertEquals(403, jobRead(id, instinctSeed).status)
+        assertEquals(200, jobRead(id, peerSeed).status)
+    }
+
+    @Test
+    fun unknownSignerCannotReadAnyJob() {
+        val f = fixture(); fixtureServer = f.server
+        val posted = f.server.postJob(jobEnvelope(instinctSeed))
+        val id = posted.body.get("id").asString
+        assertEquals(403, jobRead(id, otherSeed).status)
+    }
+
+    @Test
+    fun admittedAgentCannotReadTelemetry() {
+        val f = fixture()
+        f.desk.hostRow = JsonObject()
+        val signed = JsonObject().apply {
+            addProperty("purpose", "telemetry")
+            addProperty("ts", nowSec)
+        }
+        val result = f.server.getTelemetry(
+            readRequest(nowSec, signB64(instinctSeed, signed))
+        )
+        assertEquals(403, result.status)
+        assertEquals(
+            "telemetry is main agent only",
+            result.body.get("error").asString
+        )
     }
 }

@@ -1585,6 +1585,7 @@ class AgtRuntime private constructor(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var syncJob: Job? = null
+    private var repinJob: Job? = null
     private var featurePollJob: Job? = null
     private var hostId: String? = null
 
@@ -2129,6 +2130,26 @@ class AgtRuntime private constructor(private val context: Context) {
      * protected core loads heal even in the dark. Every
      * heal writes a deployment log line and an audit line
      * with name, reason and time only. */
+
+    /** Processes the root pin protects: tunnel, desk and
+     * every running deployment launcher. MemoryGuard
+     * expands descendants and leaves browser subtrees
+     * killable, so Chromium sheds first and core never
+     * does. Nothing is killed on this road, ever. */
+    private fun criticalPids(): List<Long> {
+        val pids = mutableListOf<Long>()
+        try { pids.add(tunnel.processPid()) } catch (e: Exception) { }
+        try { pids.add(deskSupervisor.processPid()) } catch (e: Exception) { }
+        try {
+            for (record in store.loadProcesses()) {
+                if (supervisor.isRunning(record.deploymentId)) {
+                    pids.add(record.pid)
+                }
+            }
+        } catch (e: Exception) { }
+        return pids
+    }
+
     fun watchdogTick() {
         val now = System.currentTimeMillis()
         val protectedIds = deviceServices.protectedIds()
@@ -2169,16 +2190,7 @@ class AgtRuntime private constructor(private val context: Context) {
         }
         val fleet = try { fleetService.summary() }
             catch (e: Exception) { Triple(0, 0, 0) }
-        val criticalPids = mutableListOf<Long>()
-        try { criticalPids.add(tunnel.processPid()) } catch (e: Exception) { }
-        try { criticalPids.add(deskSupervisor.processPid()) } catch (e: Exception) { }
-        try {
-            for (record in store.loadProcesses()) {
-                if (supervisor.isRunning(record.deploymentId)) {
-                    criticalPids.add(record.pid)
-                }
-            }
-        } catch (e: Exception) { }
+        val criticalPids = criticalPids()
         val pin = try {
             MemoryGuard.pinSelfAndCritical(criticalPids)
         } catch (e: Exception) {
@@ -2495,6 +2507,25 @@ class AgtRuntime private constructor(private val context: Context) {
                     // pass retries on its normal cadence.
                 }
                 delay(60_000)
+            }
+        }
+        // Continuous root pin guard, its own short loop.
+        // The watchdog tick rides the sync cadence, far too
+        // slow against Android rewriting the app score in
+        // the background. This loop checks scores every
+        // few seconds and reapplies the pin only on drift,
+        // so a held pin costs proc reads alone.
+        repinJob?.cancel()
+        repinJob = scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                try {
+                    MemoryGuard.pinSelfAndCritical(criticalPids())
+                } catch (e: Exception) {
+                    // Pin failure never reaches the service.
+                    // The next pass retries on cadence and
+                    // watchdog telemetry names the score.
+                }
+                delay(CadencePolicy.repinMs(screenOn()))
             }
         }
         syncJob?.cancel()

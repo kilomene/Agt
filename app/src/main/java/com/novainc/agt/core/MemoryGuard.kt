@@ -144,22 +144,73 @@ object MemoryGuard {
         null
     }
 
+    /** Su homes in probe order. On the rooted owner phone
+     * su lives only under the ramdisk and is not on PATH,
+     * so a bare name alone would fail after install. */
+    val SU_CANDIDATES = listOf(
+        "su", "/system/bin/su", "/system/xbin/su",
+        "/sbin/su", "/debug_ramdisk/su"
+    )
+
+    fun chooseSu(exists: (String) -> Boolean): String =
+        SU_CANDIDATES.firstOrNull { exists(it) } ?: "su"
+
+    /** Critical roots plus every descendant, so desktop
+     * children under the XFCE launcher get pinned too.
+     * Browser subtrees stay unpinned on purpose. Chromium
+     * remains killable and sheds first under pressure. */
+    fun expandCriticalPids(
+        roots: List<Long>, procs: List<ProcEntry>
+    ): List<Long> {
+        val byPid = procs.associateBy { it.pid }
+        val byParent = procs.groupBy { it.ppid }
+        val out = LinkedHashSet<Long>()
+        val stack = ArrayDeque<Long>()
+        roots.filter { it > 0 }.forEach { stack.add(it) }
+        while (stack.isNotEmpty()) {
+            val pid = stack.removeLast()
+            if (pid in out) continue
+            val entry = byPid[pid]
+            if (entry != null && isBrowserComm(entry.comm)) {
+                continue
+            }
+            out.add(pid)
+            byParent[pid]?.forEach { stack.add(it.pid) }
+        }
+        return out.toList()
+    }
+
+    fun allPinned(
+        pids: List<Long>, scoreOf: (Long) -> Int?
+    ): Boolean {
+        val wanted = pids.distinct().filter { it > 0 }
+        return wanted.isNotEmpty() && wanted.all {
+            val score = scoreOf(it)
+            score != null && score <= PIN_SCORE
+        }
+    }
+
     /** Pin through the su road. AGT holds a Magisk grant,
      * so su answers without a prompt once granted. Every
      * failure is reported plainly and nothing is killed. */
     fun pinSelfAndCritical(criticalPids: List<Long>): PinResult {
         val self = android.os.Process.myPid().toLong()
+        val expanded = expandCriticalPids(
+            criticalPids, readProcs()
+        )
+        val pids = (listOf(self) + expanded).distinct()
         val before = readScore(self)
-        if (before != null && before <= PIN_SCORE) {
+        if (allPinned(pids) { readScore(it) }) {
             return PinResult(
                 attempted = false, selfScore = before,
-                pinnedCount = 1, detail = "already pinned"
+                pinnedCount = pids.size,
+                detail = "already pinned"
             )
         }
-        val pids = (listOf(self) + criticalPids).distinct()
         return try {
+            val su = chooseSu { File(it).exists() }
             val proc = ProcessBuilder(
-                "su", "-c", pinCommand(pids)
+                su, "-c", pinCommand(pids)
             ).redirectErrorStream(true).start()
             val finished = proc.waitFor(
                 10, java.util.concurrent.TimeUnit.SECONDS

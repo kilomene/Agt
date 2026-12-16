@@ -52,4 +52,16 @@ class CadencePolicyTest {
         assertFalse(CadencePolicy.refreshInstruments(false, 9))
         assertTrue(CadencePolicy.refreshInstruments(false, 10))
     }
+
+    @Test
+    fun repinGuardRunsShortAgainstScoreRewrite() {
+        assertEquals(5_000L, CadencePolicy.repinMs(true))
+        assertEquals(15_000L, CadencePolicy.repinMs(false))
+        // Always far inside the sync cadence the watchdog
+        // tick rides, or Android wins the rewrite race.
+        assertTrue(CadencePolicy.repinMs(true) < CadencePolicy.syncMs(true))
+        assertTrue(
+            CadencePolicy.repinMs(false) < CadencePolicy.syncMs(false)
+        )
+    }
 }
