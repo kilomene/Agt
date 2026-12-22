@@ -103,6 +103,17 @@ class DeskSupervisor(
     private val setupMarker = File(deskRoot, ".desk-setup-complete")
     private val migrationMarker = File(deskRoot, ".novabase-desk-migrated")
     private val preMigrationBackup = File(deskRoot, "pb_data.pre-novabase-backup")
+    /** Safety copy of pb_data taken before a newer desk bundle
+     * first opens existing desk data, named for the bundle it
+     * guards. It is never overwritten, and the previous bundle
+     * directory is left in place beside the new one, so rollback
+     * is reinstalling the previous APK, which points back at the
+     * previous bundle, with this copy held if the data itself
+     * ever needs restoring. */
+    private val preUpgradeBackup = File(
+        deskRoot,
+        "pb_data.pre-" + AgtConfig.DESK_BUNDLE_VERSION + "-backup"
+    )
     private val logFile = File(deskRoot, "desk.log")
 
     private val _state = MutableStateFlow(State.STOPPED)
@@ -250,28 +261,34 @@ class DeskSupervisor(
                     }
                 }
                 backupBeforeNovaBaseMigration()
+                backupBeforeBundleUpgrade()
                 process = processStarter.start(bundleDir, dataDir, logFile)
                 if (!waitHealthy()) {
                     throw IllegalStateException("desk did not become healthy")
                 }
-                if (!setupMarker.exists() || !migrationMarker.exists()) {
+                if (setupProofNeeded()) {
+                    // First start and every bundle upgrade both
+                    // earn the same proof: health alone is not
+                    // enough, the desk collections must answer
+                    // under the stored secret before the markers
+                    // advance to this bundle version. A marker
+                    // still naming the previous bundle keeps the
+                    // proof owed, so a failed upgrade retries the
+                    // proof instead of reading as complete.
                     if (!setupVerifier()) {
                         throw IllegalStateException(
                             "desk collections missing after NovaBase setup, " +
-                                "pre migration backup kept at " +
-                                preMigrationBackup.name
+                                "backups kept at " +
+                                preMigrationBackup.name + " and " +
+                                preUpgradeBackup.name
                         )
                     }
-                    if (!setupMarker.exists()) {
-                        setupMarker.writeText(
-                            AgtConfig.DESK_BUNDLE_VERSION + "\n"
-                        )
-                    }
-                    if (!migrationMarker.exists()) {
-                        migrationMarker.writeText(
-                            AgtConfig.DESK_BUNDLE_VERSION + "\n"
-                        )
-                    }
+                    setupMarker.writeText(
+                        AgtConfig.DESK_BUNDLE_VERSION + "\n"
+                    )
+                    migrationMarker.writeText(
+                        AgtConfig.DESK_BUNDLE_VERSION + "\n"
+                    )
                 }
                 _state.value = State.RUNNING
                 _lastError.value = null
@@ -327,6 +344,54 @@ class DeskSupervisor(
         }
     }
 
+    /** The bundle version a marker records, or null when the
+     * marker is absent or unreadable. */
+    private fun markerVersion(marker: File): String? {
+        if (!marker.exists()) return null
+        return try {
+            marker.readText().trim().takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Setup proof is owed on first start and on every bundle
+     * upgrade: either marker missing, or either marker still
+     * naming a bundle other than the one now installed. */
+    private fun setupProofNeeded(): Boolean =
+        markerVersion(setupMarker) != AgtConfig.DESK_BUNDLE_VERSION ||
+            markerVersion(migrationMarker) != AgtConfig.DESK_BUNDLE_VERSION
+
+    /**
+     * One time safety copy before a newer desk bundle first
+     * opens existing desk data. The copy is taken before the
+     * new binary starts, verified by its data.db size, and
+     * never overwritten, so the exact pre upgrade rows survive
+     * whatever the new bundle does. Fresh installs have no
+     * data.db yet and skip the copy, and a desk already proven
+     * on this bundle skips it too.
+     */
+    private fun backupBeforeBundleUpgrade() {
+        if (!setupProofNeeded()) return
+        val dataDb = File(dataDir, "data.db")
+        if (!dataDb.isFile || dataDb.length() == 0L) return
+        if (preUpgradeBackup.exists()) return
+        val staging = File(deskRoot, ".pb_data-upgrade-backup-staging")
+        staging.deleteRecursively()
+        dataDir.copyRecursively(staging, overwrite = true)
+        val copiedDb = File(staging, "data.db")
+        if (!copiedDb.isFile || copiedDb.length() != dataDb.length()) {
+            staging.deleteRecursively()
+            throw IllegalStateException(
+                "desk pre upgrade backup copy did not verify"
+            )
+        }
+        if (!staging.renameTo(preUpgradeBackup)) {
+            staging.copyRecursively(preUpgradeBackup, overwrite = true)
+            staging.deleteRecursively()
+        }
+    }
+
     private suspend fun waitHealthy(): Boolean {
         val deadline = System.currentTimeMillis() + healthTimeoutMs
         while (System.currentTimeMillis() <= deadline) {
@@ -338,6 +403,22 @@ class DeskSupervisor(
     }
 
     companion object {
+        /**
+         * The desk process environment, one source for every
+         * road that runs the desk binary: Android mode on, the
+         * NovaBase v0.1.10 quiet profile on, and one Go
+         * scheduler thread. hooksPool and hooksWatch ride the
+         * serve argv in NativeProvisioning.deskServeCommand.
+         * Together they are the screen off CPU diet for the
+         * desk, and the bundle start script sets the same
+         * values so a shell start runs identically.
+         */
+        fun deskEnvironment(): Map<String, String> = mapOf(
+            "NOVABASE_ANDROID" to "1",
+            "NOVABASE_QUIET" to "1",
+            "GOMAXPROCS" to "1"
+        )
+
         /**
          * Point a bundle directory's pb_data at the persistent
          * data directory. JVM implementation (the unit tests run
@@ -650,7 +731,7 @@ class NativeDeskFirstStartSetup(
             ". \"\$DESK_SECRET_FILE\" && \"\$DESK_BIN\" superuser upsert " +
                 "\"\$PB_EMAIL\" \"\$PB_PASS\" --dir=\"\$DESK_DATA_DIR\"",
             workdir = bundleDir.absolutePath,
-            env = mapOf(
+            env = DeskSupervisor.deskEnvironment() + mapOf(
                 "DESK_SECRET_FILE" to credentialsStore.file.absolutePath,
                 "DESK_BIN" to File(bundleDir, "novabase").absolutePath,
                 "DESK_DATA_DIR" to dataDir.absolutePath
@@ -701,11 +782,11 @@ class NativeDeskProcessStarter : DeskSupervisor.ProcessStarter {
         )
         pb.directory(bundleDir)
         pb.environment()["HOME"] = dataDir.absolutePath
-        pb.environment()["NOVABASE_ANDROID"] = "1"
-        // Quiet flags interim: one Go scheduler thread for
-        // the desk, hooksPool and hooksWatch already ride
-        // the serve argv. Screen off CPU budget.
-        pb.environment()["GOMAXPROCS"] = "1"
+        // Android mode, the v0.1.10 quiet profile and one Go
+        // scheduler thread, from the one shared source.
+        // hooksPool and hooksWatch already ride the serve
+        // argv. Screen off CPU budget.
+        pb.environment().putAll(DeskSupervisor.deskEnvironment())
         pb.redirectErrorStream(true)
         pb.redirectOutput(ProcessBuilder.Redirect.PIPE)
         val proc = pb.start()

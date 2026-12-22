@@ -1,5 +1,6 @@
 package com.novainc.agt.legs
 
+import com.novainc.agt.core.AgtConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -362,6 +363,94 @@ class DeskSupervisorTest {
             supervisor.stop()
             scope.cancel()
         }
+    }
+
+    @Test
+    fun bundleUpgradeBacksUpDataAndReprovesSetup() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val starter = FakeStarter()
+        val setupCalls = AtomicInteger(0)
+        val verifierCalls = AtomicInteger(0)
+        val root = File(tmp.root, "desk-upgrade-" + System.nanoTime())
+        // The previous bundle's proven desk: markers naming the
+        // old bundle and live rows in pb_data.
+        val dataDir = File(root, "pb_data").apply { mkdirs() }
+        File(dataDir, "data.db").writeText("desk rows before upgrade")
+        File(root, ".desk-setup-complete")
+            .writeText("novabase-0.1.9-desk-v1\n")
+        File(root, ".novabase-desk-migrated")
+            .writeText("novabase-0.1.9-desk-v1\n")
+        val supervisor = DeskSupervisor(
+            deskRoot = root,
+            installer = okInstaller(root),
+            firstStartSetup = DeskSupervisor.FirstStartSetup { _, _ ->
+                setupCalls.incrementAndGet()
+                true
+            },
+            processStarter = starter,
+            healthProbe = { true },
+            setupVerifier = {
+                verifierCalls.incrementAndGet()
+                true
+            },
+            dataLinker = { _, _ -> },
+            supervisorScope = scope,
+            monitorDelayMs = 20,
+            initialBackoffMs = 10,
+            maxBackoffMs = 20,
+            healthTimeoutMs = 1_000,
+            healthPollMs = 5
+        )
+        try {
+            supervisor.start()
+            waitUntil("upgraded desk running") {
+                starter.count() >= 1 &&
+                    supervisor.state.value == DeskSupervisor.State.RUNNING
+            }
+            // No first start setup on an upgrade, the superuser
+            // already exists, but the collection proof runs
+            // again and only then do the markers advance.
+            assertEquals(0, setupCalls.get())
+            assertEquals(1, verifierCalls.get())
+            assertEquals(
+                AgtConfig.DESK_BUNDLE_VERSION,
+                File(root, ".desk-setup-complete").readText().trim()
+            )
+            assertEquals(
+                AgtConfig.DESK_BUNDLE_VERSION,
+                File(root, ".novabase-desk-migrated").readText().trim()
+            )
+            // The pre upgrade rows stand copied aside, the
+            // rollback road if the new bundle ever misbehaves.
+            val backup = File(
+                root,
+                "pb_data.pre-" + AgtConfig.DESK_BUNDLE_VERSION + "-backup"
+            )
+            assertEquals(
+                "desk rows before upgrade",
+                File(backup, "data.db").readText()
+            )
+            // A restart on the proven bundle owes no new proof
+            // and takes no second backup over the first.
+            starter.last().alive = false
+            waitUntil("upgraded desk restarted") {
+                starter.count() >= 2 &&
+                    supervisor.state.value == DeskSupervisor.State.RUNNING
+            }
+            assertEquals(1, verifierCalls.get())
+        } finally {
+            supervisor.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun deskEnvironmentCarriesQuietProfile() {
+        val env = DeskSupervisor.deskEnvironment()
+        assertEquals("1", env["NOVABASE_ANDROID"])
+        assertEquals("1", env["NOVABASE_QUIET"])
+        assertEquals("1", env["GOMAXPROCS"])
+        assertEquals(3, env.size)
     }
 
     private fun elfBytes(machine: Int): ByteArray {

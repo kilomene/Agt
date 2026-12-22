@@ -68,12 +68,15 @@ object AgtConfig {
     // this string together with the sha so the pair cannot drift.
     const val BOOTSTRAP_VERSION = "agt-bootstrap-v6"
     // The NovaBase desk ships inside the APK as one compressed
-    // bundle asset: NovaBase v0.1.9 Linux ARM64 from the official
-    // release, verified against the release checksums file, with
-    // its start and setup scripts, migrations and hook. It
-    // replaces the PocketBase desk. The data directory keeps the
-    // pb_data name NovaBase itself uses, so existing desk rows
-    // migrate in place. The desk supervisor
+    // bundle asset: NovaBase v0.1.10 Linux ARM64 from the official
+    // release, verified against the release checksums file and
+    // its Sigstore provenance, with its start and setup scripts,
+    // migrations and hook. It replaces the v0.1.9 desk bundle and
+    // runs the v0.1.10 quiet profile. The data directory keeps
+    // the pb_data name NovaBase itself uses, so existing desk
+    // rows migrate in place, and the v0.1.10 release carries no
+    // schema migration, so the old bundle can reopen the same
+    // data on rollback. The desk supervisor
     // verifies this pin before extracting a single file, the same
     // discipline the Linux bootstrap uses. The version string must
     // change whenever the bundle contents change, for the same
@@ -82,8 +85,8 @@ object AgtConfig {
     // would never replace the old one on an updated phone.
     const val DESK_BUNDLE_ASSET = "desk.bundle"
     const val DESK_BUNDLE_SHA256 =
-        "8cbe16827a8de69565bad82a85c8338109ba4d6a41a73d028806bdd94ce6db42"
-    const val DESK_BUNDLE_VERSION = "novabase-0.1.9-desk-v1"
+        "2afcbf290a3f95509052f3b6980f8a7bd43baf70284b45a1a349bf5464cd739f"
+    const val DESK_BUNDLE_VERSION = "novabase-0.1.10-desk-v1"
     const val DESK_BASE_URL = "http://127.0.0.1:18090"
     // The dashboard's web server (deploy platform, item 15):
     // a plain socket HTTP server inside the app, bound to

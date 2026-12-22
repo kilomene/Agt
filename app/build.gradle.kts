@@ -26,8 +26,8 @@ android {
         // (Termux included) targets 28 for this reason.
         // compileSdk stays 34; only the target is pinned.
         targetSdk = 28
-        versionCode = 68
-        versionName = "1.7.32"
+        versionCode = 69
+        versionName = "1.7.33"
         // Client config injected at build time from CI secrets (GitHub
         // repo secrets SUPABASE_ANON_KEY and TUNNEL_TOKEN). Local builds
         // without the env vars build with empty values and the legs
@@ -257,7 +257,7 @@ val stageAgtNativeBinaries by tasks.registering {
         }
         pinned(
             deskBundle.readBytes(),
-            "8cbe16827a8de69565bad82a85c8338109ba4d6a41a73d028806bdd94ce6db42",
+            "2afcbf290a3f95509052f3b6980f8a7bd43baf70284b45a1a349bf5464cd739f",
             "NovaBase desk bundle"
         )
     }
