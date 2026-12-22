@@ -213,7 +213,7 @@ class RamStoresTest {
             RamCadence.checkIntervalMs(screenOn = false)
         )
         assertEquals(60_000L, RamCadence.checkIntervalMs(true))
-        assertEquals(300_000L, RamCadence.checkIntervalMs(false))
+        assertEquals(600_000L, RamCadence.checkIntervalMs(false))
     }
 
     @Test
@@ -232,14 +232,15 @@ class RamStoresTest {
         assertTrue(RamCadence.checkDue(true, start, start + 60_000L))
         assertFalse(RamCadence.checkDue(false, start, start + 60_000L))
         assertFalse(RamCadence.checkDue(false, start, start + 120_000L))
-        assertTrue(RamCadence.checkDue(false, start, start + 300_000L))
+        assertFalse(RamCadence.checkDue(false, start, start + 300_000L))
+        assertTrue(RamCadence.checkDue(false, start, start + 600_000L))
     }
 
     @Test
     fun cadenceSurvivesClockSkew() {
         val start = 1_000_000L
         assertEquals(
-            300_000L,
+            600_000L,
             RamCadence.nextCheckDelayMs(false, start, start - 500_000L)
         )
         assertFalse(RamCadence.checkDue(false, start, start - 1L))

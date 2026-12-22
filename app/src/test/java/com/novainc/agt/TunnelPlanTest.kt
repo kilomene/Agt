@@ -75,14 +75,17 @@ class TunnelPlanTest {
         // PRoot 5.3.0 rejects a "--" separator before the command.
         assertFalse(cmd.contains("--"))
         val cfIndex = cmd.indexOf("/data/app/lib/libcloudflared.so")
-        assertEquals(listOf("tunnel", "run"), cmd.subList(cfIndex + 1, cfIndex + 3))
+        assertEquals(
+            listOf("tunnel", "--ha-connections", "2", "--metrics-update-freq", "60s", "--no-autoupdate", "run"),
+            cmd.subList(cfIndex + 1, cfIndex + 8)
+        )
         assertEquals(
             listOf(
                 "--protocol", "quic",
                 "--dns-resolver-addrs", "192.168.1.1:53",
                 "--dns-resolver-addrs", "1.1.1.1:53"
             ),
-            cmd.subList(cfIndex + 3, cmd.size)
+            cmd.subList(cfIndex + 8, cmd.size)
         )
     }
 }
