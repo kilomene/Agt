@@ -5,7 +5,9 @@ import com.google.gson.JsonObject
 import com.novainc.agt.agent.DeviceIdentity
 import com.novainc.agt.agent.JobEngine
 import com.novainc.agt.deploy.DeploymentEngine
+import com.novainc.agt.legs.DeploymentLogSyncer
 import com.novainc.agt.legs.DeskSupervisor
+import com.novainc.agt.legs.LogOffsetStore
 import com.novainc.agt.legs.FirebaseLeg
 import com.novainc.agt.legs.NovaBaseLeg
 import com.novainc.agt.legs.SupabaseLeg
@@ -102,8 +104,10 @@ class AgtRuntime private constructor(private val context: Context) {
     /** This node family dashboard hostname once activation has
      * issued one, else the shared legacy hostname the live
      * phone has always answered as. */
-    fun nodeHostname(): String =
-        store.loadSettings().nodeTunnelHostname
+    fun nodeHostname(): String = nodeHostname(store.loadSettings())
+
+    private fun nodeHostname(settings: AgtSettings): String =
+        settings.nodeTunnelHostname
             ?.takeIf { com.novainc.agt.activation.NodeActivation.isNodeHostname(it) }
             ?: AgtConfig.TUNNEL_HOSTNAME
 
@@ -1448,6 +1452,9 @@ class AgtRuntime private constructor(private val context: Context) {
 
         override fun fetchRecent(hostId: String, limit: Int): List<RemoteSpec> =
             desk.fetchRecentFeatureSpecs(hostId, limit)
+
+        override fun latestVersion(hostId: String): Long? =
+            desk.fetchLatestFeatureVersion(hostId)
     }
 
     @Volatile
@@ -1588,15 +1595,37 @@ class AgtRuntime private constructor(private val context: Context) {
     private var syncJob: Job? = null
     private var watchdogJob: Job? = null
     private var repinJob: Job? = null
+
+    /** When a pin pass last ran, from either the watchdog
+     * tick or the repin loop. The dark repin pass skips
+     * while this stamp is fresh, because the watchdog
+     * pins on the same dark cadence. See
+     * CadencePolicy.shouldRepin for the full reasoning. */
+    @Volatile
+    private var lastPinAtMs: Long = 0L
     private var featurePollJob: Job? = null
     private var hostId: String? = null
 
-    /** Per deployment log upload offsets: how many characters of
-     * the deployment's local log have already been shipped to the
-     * desk. In memory only, on purpose: after a service restart
-     * the offset restarts at zero and uploadNewLogLines ships
-     * only the recent tail, never the whole log. */
-    private val logUploadOffsets = mutableMapOf<String, Long>()
+    /** Durable per deployment log offsets with file identity,
+     * so a restart resumes shipping instead of reshipping the
+     * tail, and the syncer that caps dark lines per sync. */
+    private val logOffsetStore = LogOffsetStore(
+        java.io.File(
+            context.applicationContext.filesDir,
+            "agt/log-offsets.json"
+        )
+    )
+    private val logSyncer = DeploymentLogSyncer(
+        store = logOffsetStore,
+        upload = { hostId, deploymentId, lines ->
+            desk.uploadLogs(hostId, deploymentId, lines)
+        },
+        redact = { text ->
+            com.novainc.agt.vault.SecretRedactor.redact(
+                text, vault.allValues()
+            )
+        }
+    )
     private val syncedDeploymentHashes = mutableMapOf<String, Int>()
     private var syncCycleCount: Long = 0L
     private var alertsWired = false
@@ -1712,7 +1741,18 @@ class AgtRuntime private constructor(private val context: Context) {
         }
     }
 
-    fun telemetryJson(): JsonObject {
+    fun telemetryJson(): JsonObject = telemetryJson(null)
+
+    /** Telemetry against a deployments list the caller
+     * already loaded this cycle, so the desk sync cycle
+     * loads deployments once and shares the list between
+     * the host row and the deployment upserts. Settings
+     * load once here either way. Before this, one call
+     * loaded settings four times and deployments twice. */
+    private fun telemetryJson(
+        knownDeployments: List<Deployment>?
+    ): JsonObject {
+        val settings = store.loadSettings()
         val t = Telemetry.read(context)
         return JsonObject().apply {
             addProperty("battery", t?.batteryPercent)
@@ -1720,16 +1760,16 @@ class AgtRuntime private constructor(private val context: Context) {
             addProperty("storageFreeGb", t?.storageFreeGb)
             addProperty("memoryAvailGb", t?.memoryAvailGb)
             addProperty("uptimeSec", (t?.deviceUptimeMs ?: 0L) / 1000)
-            addProperty("fcmToken", store.loadSettings().fcmToken)
+            addProperty("fcmToken", settings.fcmToken)
             addProperty("linuxReady", _linuxReady.value)
             addProperty("linuxConsoleOk", _linuxConsoleOk.value)
             addProperty("linuxDetail", _linuxDetail.value.take(160))
             addProperty("linuxLadder", _linuxLadder.value.take(1800))
             addProperty("appVersion", com.novainc.agt.BuildConfig.VERSION_NAME)
-            addProperty("firebaseKeySet", firebase.hasUsableKey())
+            addProperty("firebaseKeySet", firebase.hasUsableKey(settings))
             addProperty("activationState", activation.state.value.name)
             addProperty("activationDetail", activation.detail.value.take(160))
-            addProperty("nodeHostname", nodeHostname())
+            addProperty("nodeHostname", nodeHostname(settings))
             addProperty("nodeFingerprint", activation.fingerprint())
             addProperty("tunnelState", tunnel.state.value.name)
             addProperty("tunnelDetail", tunnel.detail.value.take(160))
@@ -1737,13 +1777,12 @@ class AgtRuntime private constructor(private val context: Context) {
             addProperty(
                 "tunnelProtocol",
                 com.novainc.agt.legs.TunnelPlan.protocolFromWord(
-                    store.loadSettings().tunnelProtocol
+                    settings.tunnelProtocol
                 ).flagValue
             )
             addProperty("tunnelConnections", tunnel.connectionCount.value)
             addProperty("tunnelDroppedLogLines", tunnel.droppedLogLines())
             add("tunnelStats", JsonObject().apply {
-                val settings = store.loadSettings()
                 add("quic", tunnelStatsJson(settings.tunnelStatsQuic))
                 add("http2", tunnelStatsJson(settings.tunnelStatsHttp2))
             })
@@ -1754,7 +1793,7 @@ class AgtRuntime private constructor(private val context: Context) {
             // slug, an explicit empty list when none run,
             // and the counts kept beside it for older
             // readers. No env values or secrets in a row.
-            val allDeployments = store.loadDeployments()
+            val allDeployments = knownDeployments ?: store.loadDeployments()
             add(
                 "deployments",
                 TelemetryDeployments.rowsJson(
@@ -1784,7 +1823,7 @@ class AgtRuntime private constructor(private val context: Context) {
                 add("exitWatch", ExitWatch.recentJson(context))
                 addProperty("lastExitReason", ExitWatch.lastReasonName(context))
             }
-            addProperty("running", store.loadDeployments().count { supervisor.displayStatus(it) == "running" })
+            addProperty("running", allDeployments.count { supervisor.displayStatus(it) == "running" })
             try {
                 val w = watchdog.state
                 add("watchdog", JsonObject().apply {
@@ -1882,9 +1921,11 @@ class AgtRuntime private constructor(private val context: Context) {
      * waits on it, and a shell that cannot run reports itself
      * within seconds instead of being discovered by the owner. A
      * failed verdict is not final: the retry loop below re-runs
-     * the probe every 30 seconds until the shell answers, because
-     * a shell that is not raised is a shell that does not exist,
-     * and nothing else in the app re-asks the question. */
+     * the probe on the CadencePolicy pace until the shell
+     * answers, thirty seconds lit and five minutes dark,
+     * because a shell that is not raised is a shell that does
+     * not exist, and nothing else in the app asks again the
+     * question. Screen on runs one attempt at once. */
     private fun runLinuxSelfTest() {
         scope.launch {
             runLinuxSelfTestAttempt()
@@ -1892,7 +1933,11 @@ class AgtRuntime private constructor(private val context: Context) {
                 selfTestRetrying = true
                 try {
                     while (!_linuxConsoleOk.value) {
-                        delay(30_000)
+                        delay(
+                            CadencePolicy.shellSelfTestRetryMs(
+                                screenOn()
+                            )
+                        )
                         runLinuxSelfTestAttempt()
                     }
                 } finally {
@@ -2012,7 +2057,8 @@ class AgtRuntime private constructor(private val context: Context) {
             // uniqueness discipline as before: hosts.name was
             // unique in the old store, and a fixed name made
             // every fresh install collide with an earlier row.
-            val telemetry = telemetryJson()
+            val deployments = store.loadDeployments()
+            val telemetry = telemetryJson(deployments)
             val recordId = desk.upsertHost(
                 id, "AGT host $id", identity.publicKeyBase64(), telemetry
             )
@@ -2020,7 +2066,6 @@ class AgtRuntime private constructor(private val context: Context) {
             hostId = recordId
             jobEngine.hostId = id
             ensureFeatureFetcher(id)
-            val deployments = store.loadDeployments()
             // Soft-deleted deployments (grammar generation 2) are
             // absent for sync purposes: they are not upserted, and
             // because localIds below is built from the live set,
@@ -2041,6 +2086,9 @@ class AgtRuntime private constructor(private val context: Context) {
                 uploadNewLogLines(id, d.id)
             }
             syncedDeploymentHashes.keys.retainAll(
+                liveDeployments.map { it.id }.toSet()
+            )
+            logOffsetStore.retain(
                 liveDeployments.map { it.id }.toSet()
             )
             // True reconciliation (v1.6.20, ghost-row root fix): the
@@ -2101,22 +2149,22 @@ class AgtRuntime private constructor(private val context: Context) {
      * sync cycle itself. */
     private suspend fun uploadNewLogLines(hostId: String, deploymentId: String) {
         try {
-            val from = logUploadOffsets[deploymentId] ?: 0L
-            val (segment, newOffset) =
-                supervisor.readLogSegment(deploymentId, from)
-            if (segment.isEmpty()) {
-                logUploadOffsets[deploymentId] = newOffset
-                return
+            val charging = try {
+                context.getSystemService(
+                    android.os.BatteryManager::class.java
+                )?.isCharging == true
+            } catch (e: Exception) {
+                false
             }
-            val lines = segment.lines().filter { it.isNotEmpty() }
-            if (lines.isEmpty()) {
-                logUploadOffsets[deploymentId] = newOffset
-                return
-            }
-            desk.uploadLogs(hostId, deploymentId, lines)
-            logUploadOffsets[deploymentId] = newOffset
+            logSyncer.sync(
+                hostId,
+                deploymentId,
+                store.logFileFor(deploymentId),
+                litOrCharging = screenOn() || charging
+            )
         } catch (e: Exception) {
-            // Offset untouched: the same lines retry next cycle.
+            // Offset untouched past the last landed chunk: the
+            // same lines retry next cycle.
         }
     }
 
@@ -2178,6 +2226,7 @@ class AgtRuntime private constructor(private val context: Context) {
             false
         }
         val batteryHolds = supervisor.batteryGuardHoldsNow()
+        val lit = screenOn()
         val deployments = store.loadDeployments()
         val loads = deployments.map { d ->
             val owner = DeploymentEngine.storedOwner(d)
@@ -2197,18 +2246,28 @@ class AgtRuntime private constructor(private val context: Context) {
                 fastExits = supervisor.fastExitsOf(d.id),
                 batteryGuard = d.batteryGuard,
                 batteryGuardHolds = batteryHolds,
-                screenOn = screenOn(), charging = charging
+                screenOn = lit, charging = charging
             )
         }
         val fleet = try { fleetService.summary() }
             catch (e: Exception) { Triple(0, 0, 0) }
         val criticalPids = criticalPids()
+        // One process snapshot for the whole tick. The pin
+        // expansion and the memory truth browser count
+        // each used to scan every pid stat and status
+        // file, twice per tick, on top of the repin loop
+        // scan this tick now also covers in the dark.
+        val procs = try { MemoryGuard.readProcs() }
+            catch (e: Exception) { emptyList() }
         val pin = try {
-            MemoryGuard.pinSelfAndCritical(criticalPids)
+            val result =
+                MemoryGuard.pinSelfAndCritical(criticalPids, procs)
+            lastPinAtMs = System.currentTimeMillis()
+            result
         } catch (e: Exception) {
             MemoryGuard.PinResult(true, null, 0, "pin failed")
         }
-        val memory = try { MemoryGuard.memoryTruth() }
+        val memory = try { MemoryGuard.memoryTruth(procs) }
             catch (e: Exception) { MemoryGuard.MemoryTruth() }
         val verdicts = watchdog.tick(
             loads, now, fleet.first, fleet.second, fleet.third,
@@ -2296,6 +2355,14 @@ class AgtRuntime private constructor(private val context: Context) {
                             deviceServices.noteScreenOff(true)
                         android.content.Intent.ACTION_SCREEN_ON -> {
                             deviceServices.noteScreenOff(false)
+                            // A shell probe that failed in the
+                            // dark retries at once when the
+                            // screen lights, so the stretched
+                            // dark retry pace never delays a
+                            // lit recovery.
+                            if (!_linuxConsoleOk.value) {
+                                runLinuxSelfTest()
+                            }
                             scope.launch(Dispatchers.IO) {
                                 try { supervisor.restoreDeferred() }
                                 catch (e: Exception) { }
@@ -2531,16 +2598,30 @@ class AgtRuntime private constructor(private val context: Context) {
             }
         }
         // Continuous root pin guard, its own short loop.
-        // The watchdog tick rides the sync cadence, far too
-        // slow against Android rewriting the app score in
-        // the background. This loop checks scores every
-        // few seconds and reapplies the pin only on drift,
-        // so a held pin costs proc reads alone.
+        // Lit, this loop checks scores every few seconds
+        // and reapplies the pin only on drift, so a held
+        // pin costs proc reads alone. Dark, the watchdog
+        // tick pins on the same two minute cadence, so
+        // this loop skips its pass while the watchdog pin
+        // stamp is fresh and pins only when the stamp
+        // ages out, which covers a stalled watchdog tick.
+        // The pin cadence on the phone is unchanged. The
+        // duplicate whole proc scan is what goes away.
         repinJob?.cancel()
         repinJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 try {
-                    MemoryGuard.pinSelfAndCritical(criticalPids())
+                    if (CadencePolicy.shouldRepin(
+                            screenOn(), lastPinAtMs,
+                            System.currentTimeMillis()
+                        )
+                    ) {
+                        MemoryGuard.pinSelfAndCritical(
+                            criticalPids()
+                        )
+                        lastPinAtMs =
+                            System.currentTimeMillis()
+                    }
                 } catch (e: Exception) {
                     // Pin failure never reaches the service.
                     // The next pass retries on cadence and

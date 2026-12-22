@@ -35,6 +35,17 @@ interface FeatureTransport {
      */
     fun fetchRecent(hostId: String, limit: Int): List<RemoteSpec> =
         listOfNotNull(fetchLatest(hostId))
+
+    /**
+     * The newest published version for this host, without any
+     * spec body, or null when the transport cannot answer
+     * cheaply or nothing is published. The default answers
+     * null, so existing transports keep the full poll; the
+     * desk transport overrides this with a version only list.
+     * A null answer never means up to date: the poll falls
+     * back to fetching bodies exactly as before.
+     */
+    fun latestVersion(hostId: String): Long? = null
 }
 
 /**
@@ -110,6 +121,20 @@ class FeatureFetcher(
      * every candidate.
      */
     fun poll(): Outcome {
+        // Version check first: when the transport can name the
+        // newest published version cheaply and it is at or
+        // below the watermark, no spec body is fetched at all.
+        // A newer version, or no cheap answer, takes the full
+        // scan below, so delivery and the poison record scan
+        // keep their exact shape.
+        val newest = try {
+            transport.latestVersion(hostId)
+        } catch (e: Exception) {
+            null
+        }
+        if (newest != null && newest <= cache.watermark()) {
+            return Outcome.UpToDate
+        }
         val candidates = try {
             transport.fetchRecent(hostId, POLL_SCAN_LIMIT)
         } catch (e: Exception) {

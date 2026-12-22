@@ -367,12 +367,12 @@ class DeviceServices(
      * count toward that load and browser work sheds
      * first with honest numbers. Protected core loads
      * are still never shed. */
-    private fun rssBytes(pid: Long): Long? {
+    private fun rssBytes(
+        pid: Long, procs: List<MemoryGuard.ProcEntry>
+    ): Long? {
         if (pid <= 0) return null
         return try {
-            val total = MemoryGuard.treeRssBytes(
-                pid, MemoryGuard.readProcs()
-            )
+            val total = MemoryGuard.treeRssBytes(pid, procs)
             if (total > 0) total else null
         } catch (e: Exception) {
             null
@@ -395,8 +395,27 @@ class DeviceServices(
         }
         val protectedIds = try { protectedStore.protectedIds() }
         catch (e: Exception) { emptySet() }
-        val loads = store.loadDeployments()
+        val deployments = store.loadDeployments()
             .filter { it.deletedAt == null }
+        // One process snapshot for the whole pass. Every
+        // running load used to trigger its own full proc
+        // scan inside rssBytes, so six running deployments
+        // meant six scans of every pid stat and status
+        // file on every relief check. The snapshot is
+        // taken only when a running load will read it,
+        // and every load in the pass is measured against
+        // the same instant, which is also the more honest
+        // comparison for the shed decision.
+        val procs = if (deployments.any {
+                supervisor.isRunning(it.id)
+            }
+        ) {
+            try { MemoryGuard.readProcs() }
+            catch (e: Exception) { emptyList() }
+        } else {
+            emptyList()
+        }
+        val loads = deployments
             .map { deployment ->
                 val record = processes.firstOrNull {
                     it.deploymentId == deployment.id
@@ -425,7 +444,11 @@ class DeviceServices(
                 val browser = kind == LoadKind.BROWSER
                 DeploymentLoad(
                     id = deployment.id, name = deployment.name,
-                    memoryBytes = if (running) rssBytes(record?.pid ?: 0L) else null,
+                    memoryBytes = if (running) {
+                        rssBytes(record?.pid ?: 0L, procs)
+                    } else {
+                        null
+                    },
                     lastActivityMs = if (lastActivity > 0) lastActivity else now,
                     kind = kind, browser = browser,
                     protectedByOwner = deployment.id in protectedIds,

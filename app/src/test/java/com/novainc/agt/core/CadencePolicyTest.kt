@@ -74,6 +74,52 @@ class CadencePolicyTest {
     }
 
     @Test
+    fun darkRepinSkipsOnlyWhileWatchdogPinIsFresh() {
+        // Lit always repins. The repin loop is the only
+        // frequent pin road while the screen stands lit.
+        assertTrue(CadencePolicy.shouldRepin(true, 1_000L, 1_001L))
+        // Dark with no pin proven yet repins at once.
+        assertTrue(CadencePolicy.shouldRepin(false, 0L, 500_000L))
+        // Dark inside one watchdog interval of the last
+        // pin skips. Watchdog and repin share the same
+        // dark cadence, so the pin pace is unchanged.
+        assertEquals(
+            CadencePolicy.watchdogMs(false),
+            CadencePolicy.repinMs(false)
+        )
+        assertFalse(
+            CadencePolicy.shouldRepin(false, 1_000L, 60_000L)
+        )
+        assertFalse(
+            CadencePolicy.shouldRepin(false, 1_000L, 120_999L)
+        )
+        // A watchdog tick stalled past one interval hands
+        // the pin back to the repin loop.
+        assertTrue(
+            CadencePolicy.shouldRepin(false, 1_000L, 121_000L)
+        )
+        assertTrue(
+            CadencePolicy.shouldRepin(false, 1_000L, 900_000L)
+        )
+    }
+
+    @Test
+    fun shellSelfTestRetryStretchesInTheDark() {
+        assertEquals(
+            30_000L, CadencePolicy.shellSelfTestRetryMs(true)
+        )
+        assertEquals(
+            300_000L, CadencePolicy.shellSelfTestRetryMs(false)
+        )
+        // One dark hour of a broken shell is twelve probe
+        // spawns, not one hundred and twenty.
+        assertEquals(
+            12L,
+            3_600_000L / CadencePolicy.shellSelfTestRetryMs(false)
+        )
+    }
+
+    @Test
     fun darkWakeBudgetStaysLean() {
         // Six running deployments, the measured phone shape.
         // Loop wakes only, one quiet dark hour.

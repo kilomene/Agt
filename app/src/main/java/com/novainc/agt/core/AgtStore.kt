@@ -336,8 +336,17 @@ class AgtStore(context: Context) {
          * instances. A load is a stat check while the file
          * stands still and a parse only when it moved. This
          * is the broadest power diet cut: telemetry, sync,
-         * watchers and instruments all load these files. */
-        private val PARSE_CACHE = HashMap<String, Pair<Long, Any>>()
+         * watchers and instruments all load these files.
+         * The stamp is the pair of modification time and
+         * size, kept as a pair so no arithmetic packing can
+         * make two different files share one stamp. */
+        private data class FileStamp(
+            val modifiedMs: Long,
+            val sizeBytes: Long
+        )
+
+        private val PARSE_CACHE =
+            HashMap<String, Pair<FileStamp, Any>>()
 
         /**
          * The safe id pattern for every externally supplied id that
@@ -392,13 +401,48 @@ class AgtStore(context: Context) {
         synchronized(PARSE_CACHE) { PARSE_CACHE.remove(file.absolutePath) }
     }
 
-    private fun stampOf(file: File): Long =
-        if (file.exists()) file.lastModified() * 1_000_003L + file.length() else -1L
+    private fun stampOf(file: File): FileStamp? =
+        if (file.exists()) {
+            FileStamp(file.lastModified(), file.length())
+        } else {
+            null
+        }
+
+    private fun cachePut(file: File, value: Any) {
+        val stamp = stampOf(file) ?: return
+        cachePut(file, stamp, value)
+    }
+
+    /** Cache under the stamp read before the parse, so a
+     * file that moved during the parse never lends its
+     * new stamp to the older parsed content. The next
+     * load sees the stamp differ and parses again. */
+    private fun cachePut(file: File, stamp: FileStamp, value: Any) {
+        synchronized(PARSE_CACHE) {
+            PARSE_CACHE[file.absolutePath] = stamp to value
+        }
+    }
+
+    private fun cacheEvict(file: File) {
+        synchronized(PARSE_CACHE) {
+            PARSE_CACHE.remove(file.absolutePath)
+        }
+    }
 
     fun loadSettings(): AgtSettings = synchronized(SETTINGS_LOCK) { loadSettingsLocked() }
 
     private fun loadSettingsLocked(): AgtSettings {
-        if (!settingsFile.exists()) return AgtSettings()
+        val stamp = stampOf(settingsFile)
+        if (stamp == null) {
+            cacheEvict(settingsFile)
+            return AgtSettings()
+        }
+        synchronized(PARSE_CACHE) {
+            val hit = PARSE_CACHE[settingsFile.absolutePath]
+            if (hit != null && hit.first == stamp) {
+                return copyOf(hit.second as AgtSettings)
+            }
+        }
         return try {
             val raw = gson.fromJson(settingsFile.readText(), AgtSettings::class.java)
                 ?: return AgtSettings()
@@ -409,8 +453,14 @@ class AgtStore(context: Context) {
             // list from then on; later loads find it already synced
             // and write nothing.
             val synced = com.novainc.agt.agent.AgentTrust.synced(raw)
-            if (synced != raw) saveSettings(synced)
-            synced
+            if (synced != raw) {
+                // The save below refreshes the cache with
+                // the stamp of the file it just wrote.
+                saveSettingsLocked(synced)
+            } else {
+                cachePut(settingsFile, stamp, synced)
+            }
+            copyOf(synced)
         } catch (e: Exception) {
             AgtSettings()
         }
@@ -420,11 +470,19 @@ class AgtStore(context: Context) {
         synchronized(SETTINGS_LOCK) { saveSettingsLocked(s) }
     }
 
+    /** A caller owned copy of a cached settings value.
+     * The agents list is copied too, so no caller can
+     * mutate the cached list and poison later loads. */
+    private fun copyOf(s: AgtSettings): AgtSettings =
+        s.copy(agents = s.agents?.toList())
+
     private fun saveSettingsLocked(s: AgtSettings) {
         // Every write passes through the trust sync, so no caller
         // can persist a settings copy whose agents list and legacy
         // phoenixPublicKey disagree about the main agent's key.
-        settingsFile.writeText(gson.toJson(com.novainc.agt.agent.AgentTrust.synced(s)))
+        val synced = com.novainc.agt.agent.AgentTrust.synced(s)
+        writeAtomic(settingsFile, gson.toJson(synced))
+        cachePut(settingsFile, synced)
     }
 
     /**
@@ -452,8 +510,11 @@ class AgtStore(context: Context) {
         synchronized(DEPLOYMENTS_LOCK) { loadDeploymentsLocked() }
 
     private fun loadDeploymentsLocked(): MutableList<Deployment> {
-        if (!deploymentsFile.exists()) return mutableListOf()
         val stamp = stampOf(deploymentsFile)
+        if (stamp == null) {
+            cacheEvict(deploymentsFile)
+            return mutableListOf()
+        }
         synchronized(PARSE_CACHE) {
             val hit = PARSE_CACHE[deploymentsFile.absolutePath]
             if (hit != null && hit.first == stamp) {
@@ -519,8 +580,11 @@ class AgtStore(context: Context) {
 
     @Synchronized
     fun loadProcesses(): MutableList<ProcessRecord> {
-        if (!processesFile.exists()) return mutableListOf()
         val stamp = stampOf(processesFile)
+        if (stamp == null) {
+            cacheEvict(processesFile)
+            return mutableListOf()
+        }
         synchronized(PARSE_CACHE) {
             val hit = PARSE_CACHE[processesFile.absolutePath]
             if (hit != null && hit.first == stamp) {

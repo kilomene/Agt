@@ -337,6 +337,7 @@ class SessionTerminals(
      * thread runs this on its interval, and tests run it
      * directly against the fake clock. */
     fun closeIdleSessions(): Int {
+        if (entries.isEmpty()) return 0
         val now = nowMs()
         var closed = 0
         for ((key, entry) in entries) {
@@ -387,6 +388,34 @@ class SessionTerminals(
                         break
                     }
                     try { closeIdleSessions() } catch (e: Exception) { }
+                    // No sessions, no sweeper. The thread
+                    // used to wake every interval for the
+                    // life of the process once any session
+                    // had ever stood, sweeping an empty
+                    // map through every dark hour. It now
+                    // exits here and the next session
+                    // raises a fresh one through
+                    // ensureSweeper. The empty check and
+                    // the reference clear hold the same
+                    // lock ensureSweeper takes, and a new
+                    // entry is always stored before
+                    // ensureSweeper runs, so a session
+                    // arriving beside this exit either
+                    // keeps this sweeper alive or starts
+                    // its own. It can never be left with
+                    // none.
+                    var done = false
+                    synchronized(this@SessionTerminals) {
+                        if (entries.isEmpty()) {
+                            if (sweeper ===
+                                Thread.currentThread()
+                            ) {
+                                sweeper = null
+                            }
+                            done = true
+                        }
+                    }
+                    if (done) break
                 }
             }, "agt-dashboard-terminal-sweeper")
             thread.isDaemon = true

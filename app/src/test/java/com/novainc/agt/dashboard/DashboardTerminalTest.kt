@@ -525,6 +525,43 @@ class DashboardTerminalTest {
     }
 
     @Test
+    fun sweeperExitsWhenNoSessionsStand() {
+        fun sweeperThreads(): Int =
+            Thread.getAllStackTraces().keys.count {
+                it.name == "agt-dashboard-terminal-sweeper" &&
+                    it.isAlive
+            }
+        val baseline = sweeperThreads()
+        val factory = FakeShellFactory()
+        val terminals = SessionTerminals(
+            shellFactory = factory::newSession,
+            sweepIntervalMs = 50L
+        )
+        try {
+            terminals.view("s1")
+            assertTrue(sweeperThreads() > baseline)
+            terminals.closeSession("s1")
+            // The sweeper wakes, finds no sessions, and
+            // exits instead of sweeping an empty map for
+            // the life of the process.
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (sweeperThreads() > baseline &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(25L)
+            }
+            assertEquals(baseline, sweeperThreads())
+            // The next session raises a fresh sweeper and
+            // a fresh shell.
+            terminals.view("s1")
+            assertEquals(2, factory.processes.size)
+            assertTrue(sweeperThreads() > baseline)
+        } finally {
+            terminals.closeAll()
+        }
+    }
+
+    @Test
     fun unansweredCommandReportsStillRunning() {
         val factory = FakeShellFactory(answerSentinel = false)
         val terminals = SessionTerminals(

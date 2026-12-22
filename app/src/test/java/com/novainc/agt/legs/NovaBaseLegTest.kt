@@ -60,6 +60,17 @@ class NovaBaseLegTest {
     @Volatile
     private var failDeployments = false
 
+    /** Last list query per collection, and request counts by
+     * method and collection, so query shape and cache
+     * behaviour are asserted, not assumed. */
+    private val lastListQuery = mutableMapOf<String, Map<String, String>>()
+    private val requestCounts = mutableMapOf<String, Int>()
+
+    private fun countOf(method: String, collection: String): Int =
+        synchronized(requestCounts) {
+            requestCounts["$method $collection"] ?: 0
+        }
+
     @Before
     fun startServer() {
         server = FakeDeskServer { request -> handle(request) }
@@ -304,7 +315,9 @@ class NovaBaseLegTest {
                             "deployments", "deployment_logs"
                         ).map { name ->
                             JsonObject().apply { addProperty("name", name) }
-                        }
+                        },
+                        skipTotal = parseQuery(request.rawQuery)
+                            .containsKey("skipTotal")
                     ))
                 path.startsWith("/api/collections/") ->
                     handleRecords(request, path, body)
@@ -326,6 +339,15 @@ class NovaBaseLegTest {
         val collection = parts[0]
         val recordId = parts.getOrNull(2)
         val query = parseQuery(request.rawQuery)
+        synchronized(requestCounts) {
+            val key = request.method + " " + collection
+            requestCounts[key] = (requestCounts[key] ?: 0) + 1
+        }
+        if (request.method == "GET" && recordId == null) {
+            synchronized(lastListQuery) {
+                lastListQuery[collection] = query
+            }
+        }
         when (collection) {
             "jobs" -> if (failJobs) {
                 return respond(500, JsonObject().apply {
@@ -351,7 +373,7 @@ class NovaBaseLegTest {
                         else -> null
                     }
                     if (row == null) respond(404, JsonObject())
-                    else respond(200, row)
+                    else respond(200, project(row, query["fields"]))
                 } else {
                     val filter = query["filter"] ?: ""
                     val sort = query["sort"]
@@ -399,7 +421,12 @@ class NovaBaseLegTest {
                         else -> emptyList()
                     }
                     val perPage = query["perPage"]?.toIntOrNull() ?: 100
-                    respond(200, listResponse(rows.take(perPage)))
+                    respond(200, listResponse(
+                        rows.take(perPage).map {
+                            project(it, query["fields"])
+                        },
+                        skipTotal = query.containsKey("skipTotal")
+                    ))
                 }
             }
             "POST" -> {
@@ -416,7 +443,7 @@ class NovaBaseLegTest {
                         deploymentLogs.add(row)
                     }
                 }
-                respond(200, row)
+                respond(200, project(row, query["fields"]))
             }
             "PATCH" -> {
                 val row = when (collection) {
@@ -437,7 +464,7 @@ class NovaBaseLegTest {
                     synchronized(row) {
                         for ((key, value) in body.entrySet()) row.add(key, value)
                     }
-                    respond(200, row)
+                    respond(200, project(row, query["fields"]))
                 }
             }
             "DELETE" -> {
@@ -528,15 +555,33 @@ class NovaBaseLegTest {
         return true
     }
 
-    private fun listResponse(rows: List<JsonObject>): JsonObject {
+    private fun listResponse(
+        rows: List<JsonObject>,
+        skipTotal: Boolean = false
+    ): JsonObject {
         val items = JsonArray()
         rows.forEach { items.add(it) }
         return JsonObject().apply {
             addProperty("page", 1)
             addProperty("perPage", rows.size)
-            addProperty("totalItems", rows.size)
+            if (!skipTotal) {
+                addProperty("totalItems", rows.size)
+                addProperty("totalPages", 1)
+            }
             add("items", items)
         }
+    }
+
+    /** The desk fields projection: only the named fields ride
+     * the response. No fields parameter means the whole row. */
+    private fun project(row: JsonObject, fields: String?): JsonObject {
+        if (fields.isNullOrBlank()) return row
+        val out = JsonObject()
+        for (name in fields.split(",")) {
+            val key = name.trim()
+            row.get(key)?.let { out.add(key, it) }
+        }
+        return out
     }
 
     private fun parseQuery(raw: String?): Map<String, String> {
@@ -809,5 +854,83 @@ class NovaBaseLegTest {
             }
         }
         failDeployments = false
+    }
+
+    @Test
+    fun listsSkipTotalsAndProjectFields() = runBlocking {
+        leg.upsertDeployment("agt-test", deployment("dep-1"))
+        val ids = leg.listDeploymentIds("agt-test")
+        assertEquals(setOf("dep-1"), ids)
+        val query = synchronized(lastListQuery) {
+            lastListQuery["deployments"]
+        }
+        assertEquals("1", query?.get("skipTotal"))
+        assertEquals("deployment_id", query?.get("fields"))
+
+        leg.pollJobs("agt-test")
+        val jobsQuery = synchronized(lastListQuery) {
+            lastListQuery["jobs"]
+        }
+        assertEquals("1", jobsQuery?.get("skipTotal"))
+        // Job rows ride whole: the engine reads the payload.
+        assertNull(jobsQuery?.get("fields"))
+    }
+
+    @Test
+    fun hostRecordIdCacheSkipsLookupAndHealsOn404() = runBlocking {
+        val telemetry = JsonObject().apply { addProperty("battery", 82) }
+        val first = leg.upsertHost(
+            "agt-test", "AGT host agt-test", "pubkey", telemetry
+        )
+        assertEquals(1, countOf("GET", "hosts"))
+        // Second upsert patches the cached record id directly.
+        val second = leg.upsertHost(
+            "agt-test", "AGT host agt-test", "pubkey", telemetry
+        )
+        assertEquals(first, second)
+        assertEquals(1, countOf("GET", "hosts"))
+        // Heartbeat by device id also rides the cache.
+        leg.heartbeat("agt-test", telemetry)
+        assertEquals(1, countOf("GET", "hosts"))
+        synchronized(hosts) { assertEquals(1, hosts.size) }
+
+        // The row vanishes under the cache: the patch answers
+        // 404, the cache clears, and the upsert recreates.
+        synchronized(hosts) { hosts.clear() }
+        val third = leg.upsertHost(
+            "agt-test", "AGT host agt-test", "pubkey", telemetry
+        )
+        synchronized(hosts) {
+            assertEquals(1, hosts.size)
+            assertEquals(third, hosts[0].get("id").asString)
+        }
+    }
+
+    @Test
+    fun featureVersionProbeReadsVersionOnly() {
+        fun spec(version: Long): JsonObject = JsonObject().apply {
+            addProperty("id", "spec-$version")
+            addProperty("host_id", "agt-test")
+            addProperty("spec_version", version)
+            add("body", JsonObject().apply {
+                addProperty("specVersion", version)
+            })
+            addProperty("signature", "sig-$version")
+            addProperty("sha256", "sha-$version")
+        }
+        synchronized(specs) {
+            specs.add(spec(1))
+            specs.add(spec(3))
+        }
+        assertEquals(3L, leg.fetchLatestFeatureVersion("agt-test"))
+        val query = synchronized(lastListQuery) {
+            lastListQuery["feature_specs"]
+        }
+        assertEquals("spec_version", query?.get("fields"))
+        assertEquals("1", query?.get("skipTotal"))
+        assertNull(leg.fetchLatestFeatureVersion("agt-other"))
+        failSpecs = true
+        assertNull(leg.fetchLatestFeatureVersion("agt-test"))
+        failSpecs = false
     }
 }

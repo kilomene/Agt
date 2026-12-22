@@ -22,6 +22,19 @@ class FeatureFetcherTest {
         var byVersion = mutableMapOf<Long, RemoteSpec>()
         var latest: RemoteSpec? = null
         var failFetch = false
+        var newestVersion: Long? = null
+        var recentCalls = 0
+
+        override fun latestVersion(hostId: String): Long? =
+            newestVersion
+
+        override fun fetchRecent(
+            hostId: String,
+            limit: Int
+        ): List<RemoteSpec> {
+            recentCalls++
+            return listOfNotNull(fetchLatest(hostId))
+        }
 
         override fun pointerVersion(hostId: String): Long? = pointer
 
@@ -89,6 +102,33 @@ class FeatureFetcherTest {
         val f = fetcher(transport, cache)
         transport.latest = FeatureTestSupport.remote(3)
         assertTrue(f.poll() is FeatureFetcher.Outcome.Accepted)
+        assertTrue(f.poll() is FeatureFetcher.Outcome.UpToDate)
+    }
+
+    @Test
+    fun pollVersionCheckSkipsBodyFetchWhenCurrent() {
+        val transport = FakeTransport()
+        val cache = newCache()
+        val f = fetcher(transport, cache)
+        transport.latest = FeatureTestSupport.remote(3)
+        assertTrue(f.poll() is FeatureFetcher.Outcome.Accepted)
+        val callsAfterAccept = transport.recentCalls
+
+        // The cheap version answer says nothing newer exists:
+        // the poll returns up to date with no body fetch.
+        transport.newestVersion = 3
+        assertTrue(f.poll() is FeatureFetcher.Outcome.UpToDate)
+        assertEquals(callsAfterAccept, transport.recentCalls)
+
+        // A newer version takes the full scan and delivers.
+        transport.latest = FeatureTestSupport.remote(4)
+        transport.newestVersion = 4
+        assertTrue(f.poll() is FeatureFetcher.Outcome.Accepted)
+        assertEquals(4L, cache.watermark())
+        assertTrue(transport.recentCalls > callsAfterAccept)
+
+        // No cheap answer falls back to the full scan.
+        transport.newestVersion = null
         assertTrue(f.poll() is FeatureFetcher.Outcome.UpToDate)
     }
 

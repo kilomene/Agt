@@ -90,6 +90,18 @@ class FirebaseLeg(
     @Volatile private var idToken: String = ""
     @Volatile private var idTokenExpiryMs: Long = 0
 
+    /** ETag of the last dark host node answer. The dark
+     * read asks for the whole host node, which carries
+     * the telemetry this leg itself wrote, so an
+     * unchanged node is the common case between presence
+     * writes. A conditional request lets the server
+     * answer with no body at all in that case, and the
+     * signals from the last full answer stand, since
+     * every signal apply is already guarded by its own
+     * newest stamp. A server that ignores the condition
+     * simply answers in full, exactly as before. */
+    @Volatile private var hostNodeEtag: String = ""
+
     // Start parameters, kept so refreshNow() can restart the loop the
     // instant a fresh token is saved by JobEngine.
     private var startScope: CoroutineScope? = null
@@ -115,6 +127,12 @@ class FirebaseLeg(
      * still know this key worked). Persisted only when it changes,
      * so the presence cadence does not rewrite settings forever. */
     private fun markProven(custom: String) {
+        // Already proven in this process means the
+        // persisted copy was written when the proof first
+        // landed, so the settings update below would only
+        // reload settings to learn nothing changed. It
+        // ran on every cycle, every two seconds lit.
+        if (provenCustomToken == custom) return
         provenCustomToken = custom
         try {
             store.updateSettings { s ->
@@ -174,7 +192,8 @@ class FirebaseLeg(
         loop = scope.launch(Dispatchers.IO) {
             var cycle = 0
             while (isActive) {
-                val custom = store.loadSettings().firebaseToken
+                val settings = store.loadSettings()
+                val custom = settings.firebaseToken
                 if (custom != lastCustomToken) {
                     // A fresh key landed: drop the cached ID token so
                     // the next exchange uses the new key, not the old.
@@ -214,7 +233,10 @@ class FirebaseLeg(
                     if (presenceCycle) {
                         lastPresenceAtMs = nowMs
                         val t0 = System.currentTimeMillis()
-                        writePresence(deviceId, token, telemetry())
+                        writePresence(
+                            deviceId, token, telemetry(),
+                            settings.nodeTunnelHostname
+                        )
                         _latencyMs.value = System.currentTimeMillis() - t0
                         // The write landed: the key is proven right
                         // now, before the doorbell and alert reads
@@ -240,11 +262,13 @@ class FirebaseLeg(
                     _detail.value = "Presence live, doorbell listening"
                 } catch (e: Exception) {
                     consecutiveFailures++
-                    val persisted = try {
-                        store.loadSettings().provenFirebaseToken
-                    } catch (loadError: Exception) {
-                        ""
-                    }
+                    // The cycle start settings snapshot
+                    // carries the persisted proof. A proof
+                    // landed during this cycle is already
+                    // in memory, so the snapshot is enough
+                    // and no second settings load runs on
+                    // the failure road.
+                    val persisted = settings.provenFirebaseToken
                     val proven = hasProof(custom, persisted)
                     if (shouldReportError(consecutiveFailures, proven)) {
                         _state.value = State.ERROR
@@ -302,8 +326,14 @@ class FirebaseLeg(
      * a stored-but-dead key is still caught. The proof is read from
      * memory and from the persisted copy in settings, so it also
      * survives the process dying mid-outage and restarting. */
-    fun hasUsableKey(): Boolean {
-        val settings = store.loadSettings()
+    fun hasUsableKey(): Boolean = hasUsableKey(store.loadSettings())
+
+    /** The same verdict against a settings value the
+     * caller already loaded this cycle, so telemetry
+     * loads settings once for the whole host row. */
+    fun hasUsableKey(
+        settings: com.novainc.agt.core.AgtSettings
+    ): Boolean {
         val custom = settings.firebaseToken
         if (custom.isBlank()) return false
         val expiry = tokenExpiryMs(custom)
@@ -311,13 +341,16 @@ class FirebaseLeg(
         return hasProof(custom, settings.provenFirebaseToken)
     }
 
-    private fun writePresence(deviceId: String, token: String, telemetry: JsonObject) {
+    private fun writePresence(
+        deviceId: String, token: String,
+        telemetry: JsonObject, nodeHostname: String?
+    ) {
         val body = JsonObject().apply {
             addProperty("online", true)
             addProperty("lastSeen", System.currentTimeMillis())
             addProperty(
                 "hostname",
-                store.loadSettings().nodeTunnelHostname
+                nodeHostname
                     ?.takeIf { it.isNotBlank() }
                     ?: AgtConfig.TUNNEL_HOSTNAME
             )
@@ -359,12 +392,22 @@ class FirebaseLeg(
      * node, carrying wake, alert and feature pointer in a
      * single answer instead of three separate reads. */
     private fun checkHostNode(deviceId: String, token: String) {
-        val req = Request.Builder()
+        val builder = Request.Builder()
             .url("${AgtConfig.FIREBASE_RTDB_URL}/agt/hosts/$deviceId.json?auth=$token")
             .get()
-            .build()
-        client.newCall(req).execute().use { resp ->
+        builder.header("X-Firebase-ETag", "true")
+        val etag = hostNodeEtag
+        if (etag.isNotEmpty()) {
+            builder.header("If-None-Match", etag)
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            // Unchanged since the last full answer. The
+            // signals already applied stand and no body
+            // crossed the wire or reached the parser.
+            if (resp.code == 304) return
             if (!resp.isSuccessful) return
+            resp.header("ETag")?.takeIf { it.isNotBlank() }
+                ?.let { hostNodeEtag = it }
             val signals = parseHostNode(resp.body?.string() ?: "") ?: return
             signals.wakeAt?.let { applyWake(it) }
             signals.alert?.let { applyAlert(it) }

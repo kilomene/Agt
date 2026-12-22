@@ -702,6 +702,10 @@ class NativeDeskProcessStarter : DeskSupervisor.ProcessStarter {
         pb.directory(bundleDir)
         pb.environment()["HOME"] = dataDir.absolutePath
         pb.environment()["NOVABASE_ANDROID"] = "1"
+        // Quiet flags interim: one Go scheduler thread for
+        // the desk, hooksPool and hooksWatch already ride
+        // the serve argv. Screen off CPU budget.
+        pb.environment()["GOMAXPROCS"] = "1"
         pb.redirectErrorStream(true)
         pb.redirectOutput(ProcessBuilder.Redirect.PIPE)
         val proc = pb.start()

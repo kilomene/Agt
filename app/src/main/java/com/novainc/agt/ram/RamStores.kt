@@ -66,17 +66,44 @@ private fun cleanId(loadId: String): String {
 class FileProtectedMarkStore(private val file: File) :
     ProtectedMarkStore {
 
+    // Stamp keyed cache, the same discipline as the core
+    // store: modification time plus size. The relief
+    // runner asks this store before every candidate stop
+    // so a mark set mid pass still saves its load, and
+    // the watchdog asks on every tick. While the file
+    // stands still those asks are one stat check, and a
+    // mark written by any road moves the stamp and is
+    // read fresh on the next ask.
+    private var cachedStamp: Pair<Long, Long>? = null
+    private var cachedIds: Set<String> = emptySet()
+
+    private fun stamp(): Pair<Long, Long>? =
+        if (file.exists()) {
+            file.lastModified() to file.length()
+        } else {
+            null
+        }
+
     @Synchronized
     override fun protectedIds(): Set<String> {
-        if (!file.exists()) return emptySet()
-        return try {
+        val stamp = stamp()
+        if (stamp == null) {
+            cachedStamp = null
+            cachedIds = emptySet()
+            return emptySet()
+        }
+        if (stamp == cachedStamp) return cachedIds
+        val read = try {
             file.readLines()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() && !it.startsWith("#") }
                 .toSet()
         } catch (fault: Exception) {
-            emptySet()
+            return emptySet()
         }
+        cachedStamp = stamp
+        cachedIds = read
+        return read
     }
 
     override fun isProtected(loadId: String): Boolean =
@@ -90,6 +117,8 @@ class FileProtectedMarkStore(private val file: File) :
         val text = current.sorted().joinToString("\n")
             .let { if (it.isEmpty()) it else it + "\n" }
         writeAtomically(file, text)
+        cachedStamp = stamp()
+        cachedIds = current
     }
 }
 

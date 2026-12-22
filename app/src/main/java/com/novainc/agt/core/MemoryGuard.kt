@@ -73,6 +73,7 @@ object MemoryGuard {
      * loads are counted where they belong. */
     fun treeRssBytes(rootPid: Long, procs: List<ProcEntry>): Long {
         if (rootPid <= 0) return 0L
+        val byPid = procs.associateBy { it.pid }
         val byParent = procs.groupBy { it.ppid }
         val seen = HashSet<Long>()
         var total = 0L
@@ -81,7 +82,7 @@ object MemoryGuard {
         while (stack.isNotEmpty()) {
             val pid = stack.removeLast()
             if (!seen.add(pid)) continue
-            val entry = procs.firstOrNull { it.pid == pid }
+            val entry = byPid[pid]
             if (entry != null) total += entry.rssBytes
             byParent[pid]?.forEach { stack.add(it.pid) }
         }
@@ -121,13 +122,18 @@ object MemoryGuard {
         return out
     }
 
-    fun memoryTruth(): MemoryTruth {
+    fun memoryTruth(): MemoryTruth = memoryTruth(readProcs())
+
+    /** Memory truth against a process snapshot the caller
+     * already holds, so one tick can pin and report from
+     * a single proc scan instead of scanning twice. */
+    fun memoryTruth(procs: List<ProcEntry>): MemoryTruth {
         val base = try {
             parseMeminfo(File("/proc/meminfo").readText())
         } catch (e: Exception) {
             MemoryTruth()
         }
-        val (count, bytes) = browserStats(readProcs())
+        val (count, bytes) = browserStats(procs)
         return base.copy(browserCount = count, browserBytes = bytes)
     }
 
@@ -193,11 +199,18 @@ object MemoryGuard {
     /** Pin through the su road. AGT holds a Magisk grant,
      * so su answers without a prompt once granted. Every
      * failure is reported plainly and nothing is killed. */
-    fun pinSelfAndCritical(criticalPids: List<Long>): PinResult {
+    fun pinSelfAndCritical(criticalPids: List<Long>): PinResult =
+        pinSelfAndCritical(criticalPids, readProcs())
+
+    /** Pin against a process snapshot the caller already
+     * holds. The snapshot decides descendant expansion
+     * only. Score reads and any su write still read and
+     * write the live proc files, exactly as before. */
+    fun pinSelfAndCritical(
+        criticalPids: List<Long>, procs: List<ProcEntry>
+    ): PinResult {
         val self = android.os.Process.myPid().toLong()
-        val expanded = expandCriticalPids(
-            criticalPids, readProcs()
-        )
+        val expanded = expandCriticalPids(criticalPids, procs)
         val pids = (listOf(self) + expanded).distinct()
         val before = readScore(self)
         if (allPinned(pids) { readScore(it) }) {

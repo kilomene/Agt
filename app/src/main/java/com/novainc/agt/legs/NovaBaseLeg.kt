@@ -69,6 +69,26 @@ class NovaBaseLeg(
     @Volatile
     private var token: String? = null
 
+    /**
+     * Device id to desk host record id, learned from the first
+     * upsert or lookup. The sync cycle upserts the host row
+     * every cycle; with the record id cached that is one patch
+     * instead of a list plus a patch, every cycle, lit or dark.
+     * A patch that answers 404 (row deleted, desk data reset)
+     * clears the entry and the caller falls back to the lookup
+     * road, so a stale cache can never wedge the sync.
+     */
+    private val hostRecordIds = mutableMapOf<String, String>()
+
+    /** A desk refusal carrying its HTTP status, so callers can
+     * tell a missing row from a real failure. Still an
+     * IllegalStateException with the same message shape every
+     * existing catcher already reads. */
+    class DeskHttpException(
+        val status: Int,
+        message: String
+    ) : IllegalStateException(message)
+
     private fun url(
         path: String,
         query: Map<String, String> = emptyMap()
@@ -141,7 +161,9 @@ class NovaBaseLeg(
             return call(method, path, query, body, retryAuth = false)
         }
         if (code !in 200..299) {
-            throw IllegalStateException("Desk HTTP $code: ${text.take(200)}")
+            throw DeskHttpException(
+                code, "Desk HTTP $code: ${text.take(200)}"
+            )
         }
         if (text.isBlank()) return JsonObject()
         return try {
@@ -172,33 +194,115 @@ class NovaBaseLeg(
             ?: throw IllegalStateException("Desk response was not a JSON object")
     }
 
+    /**
+     * One page of records. Every list this leg makes reads the
+     * items only and never the totals, so skipTotal rides every
+     * list and the desk skips its count query. [fields] narrows
+     * the returned rows to the fields the caller actually
+     * reads, where that set is known and small. Both are
+     * standard desk list parameters. If the desk ever refuses
+     * the shaped query with a 400, the same list retries once
+     * plain, so a shape the server does not support degrades
+     * to the old query instead of breaking the caller.
+     */
     private fun listRecords(
         collection: String,
         filter: String? = null,
         sort: String? = null,
         page: Int = 1,
-        perPage: Int = 100
+        perPage: Int = 100,
+        fields: String? = null
     ): List<JsonObject> {
-        val query = mutableMapOf(
-            "page" to page.coerceAtLeast(1).toString(),
-            "perPage" to perPage.coerceIn(1, 500).toString()
-        )
-        if (!filter.isNullOrBlank()) query["filter"] = filter
-        if (!sort.isNullOrBlank()) query["sort"] = sort
-        val result = callObject("GET", "/api/collections/$collection/records", query)
+        fun query(shaped: Boolean): Map<String, String> {
+            val q = mutableMapOf(
+                "page" to page.coerceAtLeast(1).toString(),
+                "perPage" to perPage.coerceIn(1, 500).toString()
+            )
+            if (!filter.isNullOrBlank()) q["filter"] = filter
+            if (!sort.isNullOrBlank()) q["sort"] = sort
+            if (shaped) {
+                q["skipTotal"] = "1"
+                if (!fields.isNullOrBlank()) q["fields"] = fields
+            }
+            return q
+        }
+        val result = try {
+            callObject(
+                "GET", "/api/collections/$collection/records",
+                query(shaped = true)
+            )
+        } catch (e: DeskHttpException) {
+            if (e.status != 400) throw e
+            callObject(
+                "GET", "/api/collections/$collection/records",
+                query(shaped = false)
+            )
+        }
         val items = result.get("items")?.takeIf { it.isJsonArray }?.asJsonArray
             ?: throw IllegalStateException("Desk list response for $collection carried no items")
         return items.mapNotNull { it.takeIf { e -> e.isJsonObject }?.asJsonObject }
     }
 
-    private fun createRecord(collection: String, body: JsonObject): JsonObject =
-        callObject("POST", "/api/collections/$collection/records", body = body)
+    /**
+     * Create one record. [fields] narrows the echoed row where
+     * the caller ignores it or reads only the id, so the desk
+     * does not serialize the whole record back. A 400 retries
+     * once plain; a refused create created nothing, so the
+     * retry can never duplicate the row.
+     */
+    private fun createRecord(
+        collection: String,
+        body: JsonObject,
+        fields: String? = null
+    ): JsonObject {
+        val path = "/api/collections/$collection/records"
+        if (fields.isNullOrBlank()) {
+            return callObject("POST", path, body = body)
+        }
+        return try {
+            callObject("POST", path, mapOf("fields" to fields), body)
+        } catch (e: DeskHttpException) {
+            if (e.status != 400) throw e
+            callObject("POST", path, body = body)
+        }
+    }
 
-    private fun updateRecord(collection: String, id: String, body: JsonObject): JsonObject =
-        callObject("PATCH", "/api/collections/$collection/records/$id", body = body)
+    /** Patch one record, with the same fields discipline as
+     * [createRecord]. A patch retry is idempotent. */
+    private fun updateRecord(
+        collection: String,
+        id: String,
+        body: JsonObject,
+        fields: String? = null
+    ): JsonObject {
+        val path = "/api/collections/$collection/records/$id"
+        if (fields.isNullOrBlank()) {
+            return callObject("PATCH", path, body = body)
+        }
+        return try {
+            callObject("PATCH", path, mapOf("fields" to fields), body)
+        } catch (e: DeskHttpException) {
+            if (e.status != 400) throw e
+            callObject("PATCH", path, body = body)
+        }
+    }
 
-    private fun getRecord(collection: String, id: String): JsonObject =
-        callObject("GET", "/api/collections/$collection/records/$id")
+    /** Read one record, narrowed to [fields] where the caller
+     * reads a known small set, with the same plain retry. */
+    private fun getRecord(
+        collection: String,
+        id: String,
+        fields: String? = null
+    ): JsonObject {
+        val path = "/api/collections/$collection/records/$id"
+        if (fields.isNullOrBlank()) return callObject("GET", path)
+        return try {
+            callObject("GET", path, mapOf("fields" to fields))
+        } catch (e: DeskHttpException) {
+            if (e.status != 400) throw e
+            callObject("GET", path)
+        }
+    }
 
     private fun deleteRecord(collection: String, id: String) {
         call("DELETE", "/api/collections/$collection/records/$id")
@@ -228,7 +332,10 @@ class NovaBaseLeg(
         return try {
             val result = callObject(
                 "GET", "/api/collections",
-                mapOf("page" to "1", "perPage" to "100")
+                mapOf(
+                    "page" to "1", "perPage" to "100",
+                    "skipTotal" to "1"
+                )
             )
             val items = result.get("items")?.takeIf { it.isJsonArray }?.asJsonArray
                 ?: return false
@@ -269,17 +376,37 @@ class NovaBaseLeg(
             add("telemetry", telemetry)
             addProperty("last_seen", Instant.now().toString())
         }
-        val existing = listRecords("hosts", "device_id=${literal(deviceId)}", perPage = 1)
-        if (existing.isEmpty()) {
-            val created = createRecord("hosts", body)
+        val cached = synchronized(hostRecordIds) {
+            hostRecordIds[deviceId]
+        }
+        if (cached != null) {
+            try {
+                updateRecord("hosts", cached, body, fields = "id")
+                return@withContext cached
+            } catch (e: DeskHttpException) {
+                if (e.status != 404) throw e
+                synchronized(hostRecordIds) {
+                    hostRecordIds.remove(deviceId)
+                }
+            }
+        }
+        val existing = listRecords(
+            "hosts", "device_id=${literal(deviceId)}",
+            perPage = 1, fields = "id"
+        )
+        val id = if (existing.isEmpty()) {
+            val created = createRecord("hosts", body, fields = "id")
             created.get("id")?.takeIf { it.isJsonPrimitive }?.asString
                 ?: throw IllegalStateException("Desk host insert returned no row id")
         } else {
-            val id = existing[0].get("id")?.takeIf { it.isJsonPrimitive }?.asString
+            val found = existing[0].get("id")
+                ?.takeIf { it.isJsonPrimitive }?.asString
                 ?: throw IllegalStateException("Desk host row carried no id")
-            updateRecord("hosts", id, body)
-            id
+            updateRecord("hosts", found, body, fields = "id")
+            found
         }
+        synchronized(hostRecordIds) { hostRecordIds[deviceId] = id }
+        id
     }
 
     /** Refresh one host row's telemetry and last_seen. [hostId] is
@@ -287,19 +414,54 @@ class NovaBaseLeg(
      * too and resolved to its row, so a caller holding either id
      * lands on the same row. */
     suspend fun heartbeat(hostId: String, telemetry: JsonObject) = withContext(Dispatchers.IO) {
-        val byId = listRecords("hosts", "id=${literal(hostId)}", perPage = 1)
-        val row = byId.firstOrNull()
-            ?: listRecords("hosts", "device_id=${literal(hostId)}", perPage = 1).firstOrNull()
-            ?: throw IllegalStateException("Desk host row not found: $hostId")
-        val id = row.get("id")?.takeIf { it.isJsonPrimitive }?.asString
-            ?: throw IllegalStateException("Desk host row carried no id")
         // The write carries exactly the fields the desk schema
         // holds: telemetry and last_seen (there is no online field).
         val body = JsonObject().apply {
             addProperty("last_seen", Instant.now().toString())
             add("telemetry", telemetry)
         }
-        updateRecord("hosts", id, body)
+        // A cached record id, or a device id whose record id is
+        // cached, patches directly with no lookup list at all.
+        val cached = synchronized(hostRecordIds) {
+            when {
+                hostRecordIds[hostId] != null -> hostRecordIds[hostId]
+                hostRecordIds.values.contains(hostId) -> hostId
+                else -> null
+            }
+        }
+        if (cached != null) {
+            try {
+                updateRecord("hosts", cached, body, fields = "id")
+                return@withContext
+            } catch (e: DeskHttpException) {
+                if (e.status != 404) throw e
+                synchronized(hostRecordIds) {
+                    hostRecordIds.entries.removeAll {
+                        it.value == cached
+                    }
+                }
+            }
+        }
+        val byId = listRecords(
+            "hosts", "id=${literal(hostId)}",
+            perPage = 1, fields = "id,device_id"
+        )
+        val row = byId.firstOrNull()
+            ?: listRecords(
+                "hosts", "device_id=${literal(hostId)}",
+                perPage = 1, fields = "id,device_id"
+            ).firstOrNull()
+            ?: throw IllegalStateException("Desk host row not found: $hostId")
+        val id = row.get("id")?.takeIf { it.isJsonPrimitive }?.asString
+            ?: throw IllegalStateException("Desk host row carried no id")
+        val deviceId = row.get("device_id")
+            ?.takeIf { it.isJsonPrimitive }?.asString
+        if (deviceId != null) {
+            synchronized(hostRecordIds) {
+                hostRecordIds[deviceId] = id
+            }
+        }
+        updateRecord("hosts", id, body, fields = "id")
         Unit
     }
 
@@ -357,13 +519,13 @@ class NovaBaseLeg(
      * comment describes.
      */
     suspend fun claimJob(jobId: String): Boolean = withContext(Dispatchers.IO) {
-        val row = getRecord("jobs", jobId)
+        val row = getRecord("jobs", jobId, fields = "status")
         val status = row.get("status")?.takeIf { it.isJsonPrimitive }?.asString
         if (status != "pending" && status != "queued") return@withContext false
         updateRecord("jobs", jobId, JsonObject().apply {
             addProperty("status", "claimed")
-        })
-        val after = getRecord("jobs", jobId)
+        }, fields = "id")
+        val after = getRecord("jobs", jobId, fields = "status")
         after.get("status")?.takeIf { it.isJsonPrimitive }?.asString == "claimed"
     }
 
@@ -371,25 +533,25 @@ class NovaBaseLeg(
      * owns, mirroring the leg it replaces: a row already terminal
      * is left exactly as it stands. */
     suspend fun completeJob(jobId: String, result: JsonObject) = withContext(Dispatchers.IO) {
-        val row = getRecord("jobs", jobId)
+        val row = getRecord("jobs", jobId, fields = "status")
         val status = row.get("status")?.takeIf { it.isJsonPrimitive }?.asString
         if (status == "claimed") {
             updateRecord("jobs", jobId, JsonObject().apply {
                 addProperty("status", "done")
                 add("result", result)
-            })
+            }, fields = "id")
         }
         Unit
     }
 
     suspend fun failJob(jobId: String, error: String) = withContext(Dispatchers.IO) {
-        val row = getRecord("jobs", jobId)
+        val row = getRecord("jobs", jobId, fields = "status")
         val status = row.get("status")?.takeIf { it.isJsonPrimitive }?.asString
         if (status == "claimed") {
             updateRecord("jobs", jobId, JsonObject().apply {
                 addProperty("status", "failed")
                 add("result", JsonObject().apply { addProperty("error", error) })
-            })
+            }, fields = "id")
         }
         Unit
     }
@@ -450,17 +612,18 @@ class NovaBaseLeg(
                 "deployments",
                 "host_id=${literal(hostId)} && " +
                     "deployment_id=${literal(deployment.id)}",
-                perPage = 1
+                perPage = 1,
+                fields = "id"
             )
             if (existing.isEmpty()) {
-                createRecord("deployments", body)
+                createRecord("deployments", body, fields = "id")
             } else {
                 val id = existing[0].get("id")
                     ?.takeIf { it.isJsonPrimitive }?.asString
                     ?: throw IllegalStateException(
                         "Desk deployment row carried no id"
                     )
-                updateRecord("deployments", id, body)
+                updateRecord("deployments", id, body, fields = "id")
             }
             Unit
         }
@@ -481,7 +644,8 @@ class NovaBaseLeg(
             "deployments",
             "host_id=${literal(hostId)} && " +
                 "deployment_id=${literal(deploymentId)}",
-            perPage = 1
+            perPage = 1,
+            fields = "id"
         )
         val row = rows.firstOrNull() ?: return@withContext false
         val id = row.get("id")?.takeIf { it.isJsonPrimitive }?.asString
@@ -503,7 +667,8 @@ class NovaBaseLeg(
                     "deployments",
                     "host_id=${literal(hostId)}",
                     page = page,
-                    perPage = 500
+                    perPage = 500,
+                    fields = "deployment_id"
                 )
                 rows.forEach { row ->
                     row.get("deployment_id")
@@ -526,7 +691,14 @@ class NovaBaseLeg(
      * empty batch is a no-op, mirroring the leg it replaces.
      * Lines are written one record each: the desk is on
      * loopback, and per record writes need no batch facility
-     * enabled on the server.
+     * enabled on the server. The batch endpoint stays unused
+     * until it is proven on a throwaway desk; the bundle
+     * binary is arm64 and cannot run on the build host, so
+     * that proof is still owed. Volume is bounded by the
+     * caller instead: DeploymentLogSyncer caps dark lines
+     * per deployment per sync and defers the rest. The echoed
+     * row is narrowed to its id, since the caller reads
+     * nothing back and the line text need not travel twice.
      */
     suspend fun uploadLogs(
         hostId: String,
@@ -539,7 +711,7 @@ class NovaBaseLeg(
                 addProperty("host_id", hostId)
                 addProperty("deployment_id", deploymentId)
                 addProperty("line", line)
-            })
+            }, fields = "id")
         }
         Unit
     }
@@ -574,6 +746,32 @@ class NovaBaseLeg(
                 perPage = 1
             )
             rows.firstOrNull()?.let { featureSpecRow(it) }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * The newest published spec version for this host, or null
+     * when nothing is published or the desk cannot be reached.
+     * The list is narrowed to the version field alone, so the
+     * poll can ask whether anything newer exists without the
+     * desk serializing spec bodies it will only throw away.
+     * Blocking, like the other spec fetches, and null on any
+     * failure: the fetcher then falls back to its full poll.
+     */
+    fun fetchLatestFeatureVersion(hostId: String): Long? {
+        return try {
+            val rows = listRecords(
+                "feature_specs",
+                filter = "host_id=${literal(hostId)}",
+                sort = "-spec_version",
+                perPage = 1,
+                fields = "spec_version"
+            )
+            rows.firstOrNull()
+                ?.get("spec_version")
+                ?.takeIf { it.isJsonPrimitive }?.asLong
         } catch (e: Exception) {
             null
         }
@@ -627,9 +825,17 @@ class NovaBaseLeg(
      * telemetry read serves it to the signed caller. */
     suspend fun fetchHost(deviceId: String): JsonObject? =
         withContext(Dispatchers.IO) {
-            listRecords(
+            val row = listRecords(
                 "hosts", "device_id=${literal(deviceId)}", perPage = 1
             ).firstOrNull()
+            val id = row?.get("id")
+                ?.takeIf { it.isJsonPrimitive }?.asString
+            if (id != null) {
+                synchronized(hostRecordIds) {
+                    hostRecordIds[deviceId] = id
+                }
+            }
+            row
         }
 
     private fun featureSpecRow(row: JsonObject): RemoteSpec? {

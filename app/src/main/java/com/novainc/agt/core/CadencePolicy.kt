@@ -47,6 +47,40 @@ object CadencePolicy {
     fun repinMs(screenOn: Boolean): Long =
         if (screenOn) 5_000L else 120_000L
 
+    /**
+     * Whether the repin loop must run its pin pass now.
+     * Lit, the loop is the only frequent pin road, so it
+     * always runs. Dark, the watchdog tick pins on the
+     * same two minute cadence as this loop, proven by
+     * watchdogMs and repinMs above, so a pin pass that
+     * lands while the watchdog pin is still fresh would
+     * repeat the same whole proc scan for nothing. The
+     * loop still wakes on cadence and still pins the
+     * moment the last proven pin ages past one dark
+     * interval, which covers a watchdog tick stalled
+     * inside a long heal. The pin cadence on the phone
+     * therefore never stretches past the watchdog pace,
+     * and the duplicate scan is the only thing removed.
+     */
+    fun shouldRepin(
+        screenOn: Boolean, lastPinAtMs: Long, nowMs: Long
+    ): Boolean =
+        screenOn || lastPinAtMs <= 0L ||
+            nowMs - lastPinAtMs >= repinMs(false)
+
+    /** Shell self test retry pace while the shell probe
+     * keeps failing. Lit retries stay at thirty seconds
+     * so the owner watching the phone sees the shell
+     * raise itself promptly. Dark retries stretch to
+     * five minutes, the desk sync pace, because each
+     * attempt spawns a real shell probe. Screen on runs
+     * one attempt at once through the runtime receiver,
+     * so the dark stretch never delays a lit recovery.
+     * This loop only exists while the shell is broken,
+     * so the quiet wake model below does not count it. */
+    fun shellSelfTestRetryMs(screenOn: Boolean): Long =
+        if (screenOn) 30_000L else 300_000L
+
     /** Desk sync cycle: telemetry host row, deployment
      * rows, logs. Five dark minutes, coalesced. */
     fun syncMs(screenOn: Boolean): Long =
@@ -150,7 +184,14 @@ object CadencePolicy {
      * loop wakes only. Event roads add nothing while quiet.
      * Six running deployments is the measured phone shape.
      * The model exists so a future cadence change must face
-     * its wake cost in a test, not on the phone.
+     * its wake cost in a test, not on the phone. The repin
+     * wake stays counted even though its dark pin pass is
+     * skipped while the watchdog pin is fresh, because the
+     * loop still wakes to check the pin age. Conditional
+     * loops stay out of the quiet count: the shell self
+     * test retry runs only while the shell is broken, and
+     * the dashboard terminal sweeper now exits when no
+     * session stands, so a quiet phone carries neither.
      */
     fun darkWakesPerHour(runningDeployments: Int): Long {
         val hour = 3_600_000L

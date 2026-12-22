@@ -54,6 +54,24 @@ class RamStoresTest {
     }
 
     @Test
+    fun protectedMarksReadFreshWhenTheFileMoves() {
+        val file = File(folder.root, "protected.txt")
+        file.writeText("web\n")
+        val store = FileProtectedMarkStore(file)
+        assertEquals(setOf("web"), store.protectedIds())
+        // A mark written outside this store instance, by
+        // any road, moves the stamp and the next read
+        // sees it. The cache never hides a fresh mark.
+        file.writeText("web\nshell\n")
+        assertEquals(setOf("web", "shell"), store.protectedIds())
+        assertTrue(store.isProtected("shell"))
+        store.setProtected("shell", false)
+        assertEquals(setOf("web"), store.protectedIds())
+        file.delete()
+        assertTrue(store.protectedIds().isEmpty())
+    }
+
+    @Test
     fun protectedStoreRejectsLineBreakingIds() {
         val store = InMemoryProtectedMarkStore()
         try {
