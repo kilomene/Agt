@@ -58,6 +58,13 @@ object CadencePolicy {
     fun watchdogMs(screenOn: Boolean): Long =
         if (screenOn) 30_000L else 120_000L
 
+    /** RAM reliever idle check. Lit runs every two desk
+     * sync cycles. Dark runs once per desk sync cycle, so
+     * the hard power diet carries this loop to five dark
+     * minutes with sync. */
+    fun ramCheckMs(screenOn: Boolean): Long =
+        if (screenOn) syncMs(true) * 2L else syncMs(false)
+
     /** Tunnel edge latency probe. The probe opens a fresh
      * TCP connection, so it never runs at heartbeat pace:
      * half a minute lit, ten minutes dark. Tunnel death is
@@ -153,6 +160,7 @@ object CadencePolicy {
         wakes += hour / repinMs(false)
         wakes += hour / syncMs(false)
         wakes += hour / watchdogMs(false)
+        wakes += hour / ramCheckMs(false)
         wakes += hour / tunnelProbeMs(false)
         wakes += hour / jobPollMs(false)
         wakes += hour / deskMonitorMs(false)

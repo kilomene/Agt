@@ -10,21 +10,16 @@ import com.novainc.agt.core.CadencePolicy
  *
  * Screen on, the check runs every two desk sync cycles,
  * which is about once a minute. Screen off, it runs once
- * per desk sync cycle in the dark, about every two
- * minutes, which stays light on the screen off CPU budget
- * while still catching the five minute screen off grace
- * promptly. The check itself is a list walk. The expensive
- * work happens only when a pass actually rests something.
+ * per desk sync cycle in the dark, about every five
+ * minutes under the hard power diet. The check itself is
+ * a list walk. The expensive work happens only when a
+ * pass actually rests something.
  */
 object RamCadence {
 
     /** Interval between idle checks for the screen state. */
     fun checkIntervalMs(screenOn: Boolean): Long =
-        if (screenOn) {
-            CadencePolicy.syncMs(true) * 2L
-        } else {
-            CadencePolicy.syncMs(false)
-        }
+        CadencePolicy.ramCheckMs(screenOn)
 
     /**
      * Delay until the next check is due. A last check stamp

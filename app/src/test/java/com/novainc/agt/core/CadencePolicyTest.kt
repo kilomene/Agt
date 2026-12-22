@@ -26,6 +26,8 @@ class CadencePolicyTest {
         assertEquals(30_000L, CadencePolicy.deploymentWatchMs(false))
         assertEquals(60_000L, CadencePolicy.gitWatchMs(true))
         assertEquals(600_000L, CadencePolicy.gitWatchMs(false))
+        assertEquals(60_000L, CadencePolicy.ramCheckMs(true))
+        assertEquals(300_000L, CadencePolicy.ramCheckMs(false))
     }
 
     @Test
@@ -76,7 +78,7 @@ class CadencePolicyTest {
         // Six running deployments, the measured phone shape.
         // Loop wakes only, one quiet dark hour.
         val wakes = CadencePolicy.darkWakesPerHour(6)
-        assertEquals(1_020L, wakes)
+        assertEquals(1_032L, wakes)
         // The pre diet shape woke several thousand times an
         // hour across the same loops. The budget ceiling
         // keeps future cadence changes honest.
