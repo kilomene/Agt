@@ -22,9 +22,9 @@ package com.novainc.agt.core
  */
 object CadencePolicy {
     /** Heartbeat log line and wake lock check. Dark beats
-     * batch to one log write every two minutes. */
+     * batch to one log write every five minutes. */
     fun heartbeatMs(screenOn: Boolean): Long =
-        if (screenOn) 5_000L else 120_000L
+        if (screenOn) 5_000L else 300_000L
 
     /** Notification and widget refresh rides every beat
      * with the screen on. In the dark it never rides the
@@ -45,7 +45,7 @@ object CadencePolicy {
      * check itself reads proc files only, no root call
      * while all pinned. */
     fun repinMs(screenOn: Boolean): Long =
-        if (screenOn) 5_000L else 120_000L
+        if (screenOn) 5_000L else 300_000L
 
     /**
      * Whether the repin loop must run its pin pass now.
@@ -66,7 +66,7 @@ object CadencePolicy {
         screenOn: Boolean, lastPinAtMs: Long, nowMs: Long
     ): Boolean =
         screenOn || lastPinAtMs <= 0L ||
-            nowMs - lastPinAtMs >= repinMs(false)
+            nowMs - lastPinAtMs >= watchdogMs(false)
 
     /** Shell self test retry pace while the shell probe
      * keeps failing. Lit retries stay at thirty seconds
@@ -82,50 +82,50 @@ object CadencePolicy {
         if (screenOn) 30_000L else 300_000L
 
     /** Desk sync cycle: telemetry host row, deployment
-     * rows, logs. Five dark minutes, coalesced. */
+     * rows, logs. Ten dark minutes, coalesced. */
     fun syncMs(screenOn: Boolean): Long =
-        if (screenOn) 30_000L else 300_000L
+        if (screenOn) 30_000L else 600_000L
 
-    /** Watchdog reconciler tick. Healing stays inside two
-     * dark minutes even though sync sleeps five, because a
+    /** Watchdog reconciler tick. Healing stays inside three
+     * dark minutes even though sync sleeps ten, because a
      * dead deployment must come back promptly. */
     fun watchdogMs(screenOn: Boolean): Long =
-        if (screenOn) 30_000L else 120_000L
+        if (screenOn) 30_000L else 180_000L
 
     /** RAM reliever idle check. Lit runs every two desk
      * sync cycles. Dark runs once per desk sync cycle, so
-     * the hard power diet carries this loop to five dark
+     * the hard power diet carries this loop to ten dark
      * minutes with sync. */
     fun ramCheckMs(screenOn: Boolean): Long =
         if (screenOn) syncMs(true) * 2L else syncMs(false)
 
     /** Tunnel edge latency probe. The probe opens a fresh
      * TCP connection, so it never runs at heartbeat pace:
-     * half a minute lit, ten minutes dark. Tunnel death is
+     * one minute lit, thirty minutes dark. Tunnel death is
      * an event from the connector process, not this probe. */
     fun tunnelProbeMs(screenOn: Boolean): Long =
-        if (screenOn) 30_000L else 600_000L
+        if (screenOn) 60_000L else 1_800_000L
 
     /** Job poll fallback. Doorbell and FCM wake cut the
      * sleep short in any screen state, so the dark fallback
-     * can stretch to two minutes without delaying rung
+     * can stretch to five minutes without delaying rung
      * jobs. */
     fun jobPollMs(screenOn: Boolean): Long =
-        if (screenOn) 15_000L else 120_000L
+        if (screenOn) 15_000L else 300_000L
 
     /** Desk supervisor monitor pace. Process death is seen
      * at once by process state; the monitor only proves
-     * health, so dark checks stretch to thirty seconds and
-     * the health probe rides every sixth cycle. */
+     * health, so dark checks stretch to sixty seconds and
+     * the health probe rides every second dark cycle. */
     fun deskMonitorMs(screenOn: Boolean): Long =
-        if (screenOn) 5_000L else 30_000L
+        if (screenOn) 5_000L else 60_000L
 
     /** Deployment watcher pace per deployment. Lit stays
      * five seconds for earned running promotion. Dark
-     * stretches to thirty seconds; death healing delay in
+     * stretches to sixty seconds; death healing delay in
      * the dark stays inside the watchdog window. */
     fun deploymentWatchMs(screenOn: Boolean): Long =
-        if (screenOn) 5_000L else 30_000L
+        if (screenOn) 5_000L else 60_000L
 
     /** Git auto deploy watcher pass. Each deployment owns
      * its due time; the pass itself sleeps ten dark
@@ -142,11 +142,12 @@ object CadencePolicy {
      * road carries instant rings, so the doorbell no longer
      * needs a short poll while the phone sleeps.
      *
-     * Saving arithmetic for one dark hour: before this diet
-     * a cycle every thirty seconds is 120 cycles and 120
-     * combined reads. After, a cycle every two minutes is
-     * 30 cycles and 30 reads. Presence writes fall from 60
-     * to 12 in the same hour.
+     * Saving arithmetic for one dark hour: a cycle every
+     * five minutes is 12 cycles, aligned with the five
+     * minute presence write. The dark signal read below
+     * takes only the small wake node and the alert to
+     * feature key range, never the whole host node with
+     * its telemetry body.
      */
     const val FIREBASE_LAUNCH_FAST_CYCLES: Int = 5
 
@@ -154,7 +155,7 @@ object CadencePolicy {
         if (screenOn || cycleIndex < FIREBASE_LAUNCH_FAST_CYCLES) {
             2_000L
         } else {
-            120_000L
+            300_000L
         }
 
     /** Presence write pace. Ten seconds lit, five minutes
@@ -166,10 +167,11 @@ object CadencePolicy {
 
     /** Reads per Firebase cycle. Screen on reads wake,
      * alert and feature pointer as three small nodes. The
-     * dark cycle reads the host node once and takes all
-     * three signals from that single answer. */
+     * dark cycle reads two small answers, the wake node
+     * and the alert to feature key range, and never the
+     * whole host node with its telemetry body. */
     fun firebaseReadsPerCycle(screenOn: Boolean, cycleIndex: Int): Int =
-        if (screenOn || cycleIndex < FIREBASE_LAUNCH_FAST_CYCLES) 3 else 1
+        if (screenOn || cycleIndex < FIREBASE_LAUNCH_FAST_CYCLES) 3 else 2
 
     /** Dashboard page poll pace in the browser. A visible
      * page keeps its live pace. A hidden page, or a page
@@ -178,6 +180,30 @@ object CadencePolicy {
      * the browser at all until the page shows again. */
     fun dashboardPollMs(visible: Boolean, liveMs: Long): Long =
         if (visible) liveMs else 60_000L
+
+    /**
+     * Delay to the next shared cadence boundary. Dark
+     * deployment watchers and the desk monitor ride the
+     * same minute boundary, with a small per deployment
+     * slot inside the first seconds so their work lands
+     * in one short wake cluster instead of scattered
+     * wakes across the minute. Lit pace returns the plain
+     * interval, because the owner watching the phone
+     * keeps the fast earned running road. A boundary
+     * already reached waits one full interval, never a
+     * zero delay spin.
+     */
+    fun alignedDelayMs(
+        nowMs: Long,
+        intervalMs: Long,
+        slotMs: Long = 0L
+    ): Long {
+        if (intervalMs <= 0L) return 0L
+        val slot = ((slotMs % intervalMs) + intervalMs) % intervalMs
+        val phase = ((nowMs % intervalMs) + intervalMs) % intervalMs
+        val wait = slot - phase
+        return if (wait > 0L) wait else wait + intervalMs
+    }
 
     /**
      * Wake budget model for one quiet dark hour, counting

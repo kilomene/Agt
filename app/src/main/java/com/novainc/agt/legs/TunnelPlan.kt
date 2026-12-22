@@ -77,6 +77,33 @@ object TunnelPlan {
 
     val DEFAULT_PROTOCOL = Protocol.QUIC
 
+    /** Quiet tunnel shape, measured target from the dark
+     * window where cloudflared carried 2.025 percent of
+     * one core. Two edge connections keep one live road
+     * when the other drops, while halving the default
+     * four connection keepalive and QUIC work. Metrics
+     * refresh stretches from the five second default to
+     * one minute because no AGT surface reads the metrics
+     * endpoint. Autoupdate stays off because the binary
+     * is bundled and updates only through a signed AGT
+     * build. Log level stays info on purpose: registered
+     * connection lines are info lines and the connection
+     * tracker truth rides them, so warn would blind the
+     * leg. Heartbeat timing stays default on purpose:
+     * stretching it would delay dead edge detection and
+     * weaken reconnect speed for a small saving. */
+    const val HA_CONNECTIONS: Int = 2
+    const val METRICS_UPDATE_FREQ: String = "60s"
+
+    /** Go runtime environment for cloudflared. One
+     * scheduler thread matches the NovaBase quiet
+     * wrappers and stops Go thread churn under PRoot on
+     * the small phone. Door traffic is request work on
+     * that thread, not parallel batch work. */
+    fun tunnelEnvironment(): Map<String, String> = mapOf(
+        "GOMAXPROCS" to "1"
+    )
+
     fun prootCommand(
         prootPath: String,
         hostsPath: String,
@@ -94,7 +121,11 @@ object TunnelPlan {
             "-b", "/proc",
             "-b", "/sys",
             cloudflaredPath,
-            "tunnel", "run",
+            "tunnel",
+            "--ha-connections", HA_CONNECTIONS.toString(),
+            "--metrics-update-freq", METRICS_UPDATE_FREQ,
+            "--no-autoupdate",
+            "run",
             "--protocol", protocol.flagValue
         )
         for (addr in dnsResolverAddrs) {

@@ -707,9 +707,21 @@ class ProcessSupervisor(
         watchers[deployment.id]?.cancel()
         watchers[deployment.id] = scope.launch {
             while (isActive) {
+                val lit = screenOn()
+                val watchMs = com.novainc.agt.core.CadencePolicy
+                    .deploymentWatchMs(lit)
                 delay(
-                    com.novainc.agt.core.CadencePolicy
-                        .deploymentWatchMs(screenOn())
+                    if (lit) {
+                        watchMs
+                    } else {
+                        com.novainc.agt.core.CadencePolicy
+                            .alignedDelayMs(
+                                System.currentTimeMillis(),
+                                watchMs,
+                                (deployment.id.hashCode() and 0x7fffffff)
+                                    .toLong() % 5_000L
+                            )
+                    }
                 )
                 val proc = running[deployment.id] ?: break
                 if (proc.isAlive) {

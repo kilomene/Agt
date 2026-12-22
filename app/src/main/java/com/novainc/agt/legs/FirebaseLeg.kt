@@ -249,8 +249,8 @@ class FirebaseLeg(
                     // on top of the presence proof: a failed
                     // read must never fail the cycle, block
                     // the proof, or flip the state.
-                    if (CadencePolicy.firebaseReadsPerCycle(lit, cycleIndex) == 1) {
-                        try { checkHostNode(deviceId, token) } catch (e: Exception) { }
+                    if (CadencePolicy.firebaseReadsPerCycle(lit, cycleIndex) == 2) {
+                        try { checkDarkSignals(deviceId, token) } catch (e: Exception) { }
                     } else {
                         try { checkWake(deviceId, token) } catch (e: Exception) { }
                         try { checkAlert(deviceId, token) } catch (e: Exception) { }
@@ -388,12 +388,19 @@ class FirebaseLeg(
         }
     }
 
-    /** The dark cycle read: one request for the whole host
-     * node, carrying wake, alert and feature pointer in a
-     * single answer instead of three separate reads. */
-    private fun checkHostNode(deviceId: String, token: String) {
+    /** The dark cycle read, shrunk. The whole host node
+     * carries the telemetry body this leg itself wrote,
+     * so reading it back every dark cycle paid a large
+     * download and parse for three small signals. Now
+     * the wake node reads alone and one key range read
+     * takes alert through feature, the two signal keys
+     * that sort before hostname and telemetry. Two small
+     * answers replace one large answer, and the ETag
+     * road still skips unchanged range bodies. */
+    private fun checkDarkSignals(deviceId: String, token: String) {
+        checkWake(deviceId, token)
         val builder = Request.Builder()
-            .url("${AgtConfig.FIREBASE_RTDB_URL}/agt/hosts/$deviceId.json?auth=$token")
+            .url(darkSignalRangeUrl(AgtConfig.FIREBASE_RTDB_URL, deviceId, token))
             .get()
         builder.header("X-Firebase-ETag", "true")
         val etag = hostNodeEtag
@@ -401,15 +408,11 @@ class FirebaseLeg(
             builder.header("If-None-Match", etag)
         }
         client.newCall(builder.build()).execute().use { resp ->
-            // Unchanged since the last full answer. The
-            // signals already applied stand and no body
-            // crossed the wire or reached the parser.
             if (resp.code == 304) return
             if (!resp.isSuccessful) return
             resp.header("ETag")?.takeIf { it.isNotBlank() }
                 ?.let { hostNodeEtag = it }
             val signals = parseHostNode(resp.body?.string() ?: "") ?: return
-            signals.wakeAt?.let { applyWake(it) }
             signals.alert?.let { applyAlert(it) }
             signals.featureVersion?.let { applyFeaturePointer(it) }
         }
@@ -464,6 +467,20 @@ class FirebaseLeg(
     )
 
     companion object {
+        /** Dark signal range address. RTDB key order puts
+         * alert and feature before hostname, lastSeen,
+         * online, telemetry and wake, so this range takes
+         * exactly the two small signal nodes and leaves
+         * the telemetry body on the server. */
+        fun darkSignalRangeUrl(
+            baseUrl: String,
+            deviceId: String,
+            token: String
+        ): String =
+            "$baseUrl/agt/hosts/$deviceId.json?auth=$token" +
+                "&orderBy=%22%24key%22" +
+                "&startAt=%22alert%22&endAt=%22feature%22"
+
         /** Parse one combined host node answer into its
          * three signals. Wake may ride as a bare number or
          * an object carrying at. Alert and feature pointer

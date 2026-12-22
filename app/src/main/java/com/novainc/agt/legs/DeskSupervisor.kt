@@ -60,6 +60,7 @@ class DeskSupervisor(
     private val healthTimeoutMs: Long = 15_000L,
     private val healthPollMs: Long = 100L,
     private val healthEveryCycles: Int = 6,
+    private val healthEveryCyclesProvider: (() -> Int)? = null,
     private val healthFailureLimit: Int = 3,
     private val stableRunMs: Long = 60_000L,
     val baseUrl: String = AgtConfig.DESK_BASE_URL,
@@ -192,7 +193,11 @@ class DeskSupervisor(
                     // stays small, failures are counted,
                     // state moves truthfully, and a wedged
                     // desk is restarted on the backoff.
-                    if (monitorCycle % healthEveryCycles.coerceAtLeast(1) == 0) {
+                    val healthEvery = (
+                        healthEveryCyclesProvider?.invoke()
+                            ?: healthEveryCycles
+                        ).coerceAtLeast(1)
+                    if (monitorCycle % healthEvery == 0) {
                         val healthy = try {
                             healthProbe()
                         } catch (e: Exception) {
@@ -505,8 +510,25 @@ class DeskSupervisor(
                     val pm = context.applicationContext
                         .getSystemService(Context.POWER_SERVICE)
                         as? android.os.PowerManager
-                    com.novainc.agt.core.CadencePolicy
-                        .deskMonitorMs(pm?.isInteractive ?: true)
+                    val lit = pm?.isInteractive ?: true
+                    val monitorMs = com.novainc.agt.core
+                        .CadencePolicy.deskMonitorMs(lit)
+                    if (lit) {
+                        monitorMs
+                    } else {
+                        com.novainc.agt.core.CadencePolicy
+                            .alignedDelayMs(
+                                System.currentTimeMillis(),
+                                monitorMs,
+                                5_500L
+                            )
+                    }
+                },
+                healthEveryCyclesProvider = {
+                    val pm = context.applicationContext
+                        .getSystemService(Context.POWER_SERVICE)
+                        as? android.os.PowerManager
+                    if (pm?.isInteractive ?: true) 6 else 2
                 },
                 firstStartPrerequisite = {
                     if (linux.isInstalled()) {

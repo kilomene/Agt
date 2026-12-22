@@ -64,6 +64,38 @@ class TunnelPlanTest {
     }
 
     @Test
+    fun quietTunnelShapeIsExplicit() {
+        val cmd = TunnelPlan.prootCommand(
+            "/proot", "/hosts", "/resolv", "/cloudflared",
+            listOf("1.1.1.1:53")
+        )
+        // Two edge connections, metrics refresh stretched,
+        // autoupdate off, all before the run word so the
+        // bundled cloudflared parses them as tunnel flags.
+        val run = cmd.indexOf("run")
+        assertTrue(run > 0)
+        assertEquals(
+            "2", cmd[cmd.indexOf("--ha-connections") + 1]
+        )
+        assertTrue(cmd.indexOf("--ha-connections") < run)
+        assertEquals(
+            "60s",
+            cmd[cmd.indexOf("--metrics-update-freq") + 1]
+        )
+        assertTrue(cmd.indexOf("--metrics-update-freq") < run)
+        assertTrue(cmd.indexOf("--no-autoupdate") in 0 until run)
+        // Log level stays info by omission: registered
+        // lines are info lines and tracker truth rides
+        // them. Heartbeat timing stays default by
+        // omission so dead edge detection keeps its pace.
+        assertFalse(cmd.contains("--loglevel"))
+        assertFalse(cmd.contains("--heartbeat-interval"))
+        assertEquals(
+            "1", TunnelPlan.tunnelEnvironment()["GOMAXPROCS"]
+        )
+    }
+
+    @Test
     fun originRequestErrorsDoNotFlipTunnelState() {
         // Live shaped lines from the field. A legacy port with
         // nothing listening, SSH among them, made cloudflared log

@@ -330,6 +330,7 @@ class TunnelLeg(
             )
             val pb = ProcessBuilder(cmd)
             pb.environment()["TUNNEL_TOKEN"] = token
+            pb.environment().putAll(TunnelPlan.tunnelEnvironment())
             pb.environment()["PROOT_TMP_DIR"] = prootTmpDir.absolutePath
             pb.environment()["HOME"] = tunnelDir.absolutePath
             pb.redirectErrorStream(true)
