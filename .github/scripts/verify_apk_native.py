@@ -34,7 +34,7 @@ EXPECTED = {
     "assets/bootstrap-aarch64.zip":
         "b1efb4dd1277e58e068a470b1234f90507e0c921af9d45cc7356aee2e4be535e",
     "assets/desk.bundle":
-        "8cbe16827a8de69565bad82a85c8338109ba4d6a41a73d028806bdd94ce6db42",
+        "2afcbf290a3f95509052f3b6980f8a7bd43baf70284b45a1a349bf5464cd739f",
 }
 
 ELF_MACHINE_AARCH64 = 183
