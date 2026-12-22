@@ -22,7 +22,7 @@ import com.novainc.agt.core.BoundedConnectionPool
  * The desk intake door: a plain socket HTTP server inside
  * the app, bound to loopback on [port] (AgtConfig.INTAKE_PORT
  * in production), through which Phoenix delivers work into
- * the PocketBase desk now that the desk is the job plane,
+ * the NovaBase desk now that the desk is the job plane,
  * the telemetry desk and the spec store. The old inbound
  * channel was the hosted database Phoenix wrote to directly;
  * the desk lives inside the app and its superuser secret

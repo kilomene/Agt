@@ -6,12 +6,15 @@ package com.novainc.agt.core
  * killed the whole process (the one death onDestroy never sees).
  * Pure decision logic, unit tested; the alarm plumbing lives in
  * AgtService.armWatchdog and RestartReceiver.
+ *
+ * The decision reads durable owner desire, not a volatile flag.
+ * Null desire is legacy unknown from before the tile existed and
+ * keeps the always on history. Desire false is a deliberate
+ * owner stop and no automatic road may undo it.
  */
 object WatchdogPolicy {
     const val INTERVAL_MS = 120_000L
 
-    /** Restart only when the owner did not stop the host on purpose
-     * and the service is not already running. */
-    fun shouldRestart(userStopped: Boolean, serviceRunning: Boolean): Boolean =
-        !userStopped && !serviceRunning
+    fun shouldRestart(desiredRunning: Boolean?, serviceRunning: Boolean): Boolean =
+        desiredRunning != false && !serviceRunning
 }

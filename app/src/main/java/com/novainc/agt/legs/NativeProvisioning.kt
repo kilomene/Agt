@@ -6,7 +6,7 @@ import java.io.File
  * Fresh install proof for the native binaries AGT executes.
  *
  * Every native binary in the APK (cloudflared, proot, the PTY
- * library, the Linux bootstrap and the PocketBase desk) is an
+ * library, the Linux bootstrap and the NovaBase desk) is an
  * arm64 build. There is no armv7 or x86 variant in the tree, so
  * the build declares arm64-v8a as its only ABI and this object is
  * the runtime half of that contract: before a leg tries to exec a
@@ -174,19 +174,23 @@ object NativeProvisioning {
     }
 
     /**
-     * The PocketBase serve command, exactly the start.sh line
+     * The NovaBase serve command, exactly the start.sh line
      * owned by the app so the desk process no longer depends on
      * the Linux bootstrap shell being installed first. The desk
      * binary is a static AArch64 executable; it execs directly.
      */
     fun deskServeCommand(bundleDir: File, dataDir: File): List<String> =
         listOf(
-            File(bundleDir, "pocketbase").absolutePath,
+            File(bundleDir, "novabase").absolutePath,
             "serve",
             "--http=127.0.0.1:18090",
             "--dir=" + dataDir.absolutePath,
             "--hooksDir=" + File(bundleDir, "pb_hooks").absolutePath,
             "--migrationsDir=" +
-                File(bundleDir, "pb_migrations").absolutePath
+                File(bundleDir, "pb_migrations").absolutePath,
+            // Quiet control plane profile: small hooks pool,
+            // no hooks file watching in the dark.
+            "--hooksPool=2",
+            "--hooksWatch=false"
         )
 }

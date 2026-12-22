@@ -29,6 +29,7 @@ data class WatchdogLoad(
     val id: String,
     val name: String,
     val status: String,
+    val desiredRunning: Boolean,
     val autoRestart: Boolean,
     val deleted: Boolean,
     val ownerAdmitted: Boolean,
@@ -42,12 +43,16 @@ data class WatchdogLoad(
     val screenOn: Boolean,
     val charging: Boolean
 ) {
-    /** Meant to be up: not deliberately stopped, not shed
-     * to resting (a shed writes stopped), auto restart on,
-     * owner still admitted, row still live. */
+    /** Meant to be up: desired state says up, auto restart
+     * on, owner still admitted, row still live. The
+     * observed status never decides this. A failed start
+     * can leave status stopped while desire stands, and
+     * that deployment must heal, while a deliberate stop
+     * or a reliever rest clears desire and is respected
+     * whatever the status says. */
     val desired: Boolean
         get() = !deleted && autoRestart && ownerAdmitted &&
-            status != "stopped"
+            desiredRunning
 }
 
 enum class WatchdogDecision {
@@ -136,6 +141,10 @@ class WatchdogReconciler {
             val account = accounts.getOrPut(load.id) { HealAccount() }
             if (!load.desired) {
                 account.firstMissingAtMs = 0L
+                account.nextHealAtMs = 0L
+                account.backoffMs =
+                    DesiredStatePolicy.HEAL_FIRST_BACKOFF_MS
+                account.crashHoldUntilMs = 0L
                 verdicts.add(
                     WatchdogVerdict(
                         load, WatchdogDecision.NOT_DESIRED,

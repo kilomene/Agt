@@ -31,7 +31,7 @@ import com.novainc.agt.installs.InstallProgress
 import com.novainc.agt.installs.InstallProgressStore
 import com.novainc.agt.installs.UpdateAll
 import com.novainc.agt.installs.UpdateAllService
-import com.novainc.agt.legs.PocketBaseLeg
+import com.novainc.agt.legs.NovaBaseLeg
 import com.novainc.agt.linux.ProcessSupervisor
 import com.novainc.agt.linux.NativeLinux
 import com.novainc.agt.runtimes.RuntimeCatalog
@@ -46,6 +46,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 /**
@@ -60,7 +62,7 @@ import java.util.UUID
  */
 class JobEngine(
     private val store: AgtStore,
-    private val desk: PocketBaseLeg,
+    private val desk: NovaBaseLeg,
     private val linux: NativeLinux,
     private val supervisor: ProcessSupervisor,
     private val deployEngine: DeploymentEngine,
@@ -74,7 +76,8 @@ class JobEngine(
     private val installProgress: InstallProgressStore,
     private val updates: UpdateAllService,
     private val candidates: AddonCandidatesStore,
-    private val deviceJobs: ((String, JsonObject) -> JsonObject)? = null
+    private val deviceJobs: ((String, JsonObject) -> JsonObject)? = null,
+    private val screenOn: () -> Boolean = { true }
 ) {
     private val gson = Gson()
     private var loop: Job? = null
@@ -97,6 +100,7 @@ class JobEngine(
     var onFirebaseTokenSaved: (() -> Unit)? = null
 
     private val pollRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val pollSignal = Channel<Unit>(Channel.CONFLATED)
 
     /**
      * Job ids this process has already taken ownership of. The
@@ -125,6 +129,7 @@ class JobEngine(
      * jobs are picked up within a quarter second. */
     fun requestPoll() {
         pollRequested.set(true)
+        pollSignal.trySend(Unit)
     }
 
     fun start(scope: CoroutineScope) {
@@ -145,13 +150,15 @@ class JobEngine(
                     lastPollError =
                         (e.message ?: e.javaClass.simpleName).take(180)
                 }
-                // Sleep in short slices so a doorbell ring cuts the
-                // wait short: worst case pickup stays 15s, rung pickup
-                // is about 250ms.
-                var waited = 0L
-                while (waited < 15_000 && !pollRequested.get()) {
-                    delay(250)
-                    waited += 250
+                // Signal wait, never slice polling. A doorbell
+                // ring or FCM wake cuts the wait at once.
+                // Unrung fallback pickup is 15 seconds lit
+                // and two minutes dark, the hard power diet
+                // pace, with zero wakes between.
+                val pollMs = com.novainc.agt.core.CadencePolicy
+                    .jobPollMs(screenOn())
+                if (!pollRequested.get()) {
+                    withTimeoutOrNull(pollMs) { pollSignal.receive() }
                 }
                 pollRequested.set(false)
             }

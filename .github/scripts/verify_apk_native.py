@@ -9,7 +9,7 @@ against the same sha256 pins the Gradle staging task verifies:
   lib/arm64-v8a/libproot.so         the tunnel resolver road
   lib/arm64-v8a/libagtpty.so        the shell PTY library
   assets/bootstrap-aarch64.zip      the built in Linux
-  assets/desk.bundle                the PocketBase desk
+  assets/desk.bundle                the NovaBase desk
 
 It also proves no other ABI directory rides along (the build
 declares arm64-v8a only, because every native binary in the
@@ -34,7 +34,7 @@ EXPECTED = {
     "assets/bootstrap-aarch64.zip":
         "b1efb4dd1277e58e068a470b1234f90507e0c921af9d45cc7356aee2e4be535e",
     "assets/desk.bundle":
-        "ce593931a2cf596ab210b046ee1d380955518bb2c8305c53d468f0b31310fdbd",
+        "8cbe16827a8de69565bad82a85c8338109ba4d6a41a73d028806bdd94ce6db42",
 }
 
 ELF_MACHINE_AARCH64 = 183

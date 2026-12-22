@@ -30,7 +30,7 @@ object InstanceGroups {
 
     fun isValidName(name: String): Boolean = NAME.matches(name)
 
-    /** The PocketBase desk's own loopback port (AgtConfig
+    /** The NovaBase desk's own loopback port (AgtConfig
      * DESK_BASE_URL): a group may never claim it, because the
      * balancer binding there would fight the desk for its port
      * and the desk is the channel every job arrives on. */

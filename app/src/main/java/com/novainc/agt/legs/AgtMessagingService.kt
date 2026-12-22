@@ -74,7 +74,7 @@ class AgtMessagingService : FirebaseMessagingService() {
             )
             if (accepted != null) {
                 store.updateSettings { s -> s.copy(firebaseToken = accepted) }
-                AgtService.start(applicationContext)
+                AgtService.startIfDesired(applicationContext)
                 svcScope.launch {
                     try {
                         com.novainc.agt.core.AgtRuntime.peek()?.firebase?.refreshNow()
@@ -87,7 +87,7 @@ class AgtMessagingService : FirebaseMessagingService() {
         }
         if (data["type"] == "wake" && message.notification == null) {
             // Silent wake: bring the host service up now.
-            AgtService.start(applicationContext)
+            AgtService.startIfDesired(applicationContext)
             return
         }
         val (title, body) = FcmPayload.resolve(
@@ -95,7 +95,7 @@ class AgtMessagingService : FirebaseMessagingService() {
         )
         AlertNotifier.notify(applicationContext, title, body, data["kind"] ?: "alert")
         if (data["type"] == "wake") {
-            AgtService.start(applicationContext)
+            AgtService.startIfDesired(applicationContext)
         }
     }
 }

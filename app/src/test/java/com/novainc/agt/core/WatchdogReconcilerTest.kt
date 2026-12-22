@@ -10,6 +10,7 @@ class WatchdogReconcilerTest {
     private fun load(
         name: String = "xfce phoenix",
         status: String = "running",
+        desiredRunning: Boolean = true,
         autoRestart: Boolean = true,
         running: Boolean = false,
         watcherActive: Boolean = false,
@@ -24,6 +25,7 @@ class WatchdogReconcilerTest {
         deleted: Boolean = false
     ) = WatchdogLoad(
         id = name, name = name, status = status,
+        desiredRunning = desiredRunning,
         autoRestart = autoRestart, deleted = deleted,
         ownerAdmitted = ownerAdmitted,
         protectedByOwner = protectedByOwner, heavy = heavy,
@@ -61,8 +63,14 @@ class WatchdogReconcilerTest {
         val r = WatchdogReconciler()
         val verdicts = r.tick(
             listOf(
-                load(name = "stopped one", status = "stopped"),
-                load(name = "resting one", status = "stopped"),
+                load(
+                    name = "stopped one", status = "stopped",
+                    desiredRunning = false
+                ),
+                load(
+                    name = "resting one", status = "stopped",
+                    desiredRunning = false
+                ),
                 load(name = "manual one", autoRestart = false),
                 load(name = "revoked one", ownerAdmitted = false),
                 load(name = "deleted one", deleted = true)
@@ -75,6 +83,87 @@ class WatchdogReconcilerTest {
             }
         )
         assertEquals(0, r.state.desiredCount)
+    }
+
+    @Test
+    fun failedStartWithStoppedStatusStillHeals() {
+        // The 2026-12-21 field failure: a start that failed
+        // after its internal stop left status stopped, and
+        // status alone read as a deliberate stop forever.
+        // Desire stands apart now, so this heals.
+        val r = WatchdogReconciler()
+        val verdict = r.tick(
+            listOf(
+                load(
+                    name = "novabase", status = "stopped",
+                    desiredRunning = true, heavy = false,
+                    protectedByOwner = false
+                )
+            ),
+            1_000
+        ).single()
+        assertEquals(WatchdogDecision.HEAL, verdict.decision)
+        assertEquals(1, r.state.desiredCount)
+    }
+
+    @Test
+    fun childKillRevivesAndIntentionalStopStaysStopped() {
+        val r = WatchdogReconciler()
+        val alive = load(
+            name = "api", heavy = false, protectedByOwner = false,
+            running = true, watcherActive = true
+        )
+        assertEquals(
+            WatchdogDecision.RUNNING,
+            r.tick(listOf(alive), 1_000).single().decision
+        )
+        // Child killed, watcher still standing: grace first,
+        // then the reconciler heals what the watcher missed.
+        val killed = load(
+            name = "api", heavy = false, protectedByOwner = false,
+            running = false, watcherActive = true
+        )
+        assertEquals(
+            WatchdogDecision.WAIT_WATCHER,
+            r.tick(listOf(killed), 2_000).single().decision
+        )
+        assertEquals(
+            WatchdogDecision.HEAL,
+            r.tick(listOf(killed), 60_000).single().decision
+        )
+        // Intentional stop clears desire and stays stopped
+        // across every later tick.
+        val stopped = load(
+            name = "api", status = "stopped",
+            desiredRunning = false, heavy = false,
+            protectedByOwner = false
+        )
+        for (now in listOf(61_000L, 200_000L, 900_000L)) {
+            assertEquals(
+                WatchdogDecision.NOT_DESIRED,
+                r.tick(listOf(stopped), now).single().decision
+            )
+        }
+    }
+
+    @Test
+    fun heavySessionalWaitsDarkAndHealsLitOrProtected() {
+        val r = WatchdogReconciler()
+        val dark = load(protectedByOwner = false)
+        assertEquals(
+            WatchdogDecision.HELD_HEAVY_DARK,
+            r.tick(listOf(dark), 1_000).single().decision
+        )
+        val lit = load(protectedByOwner = false, screenOn = true)
+        assertEquals(
+            WatchdogDecision.HEAL,
+            r.tick(listOf(lit), 2_000).single().decision
+        )
+        val protectedDark = load(protectedByOwner = true)
+        assertEquals(
+            WatchdogDecision.HEAL,
+            r.tick(listOf(protectedDark), 3_000).single().decision
+        )
     }
 
     @Test
@@ -127,6 +216,45 @@ class WatchdogReconcilerTest {
             WatchdogDecision.HEAL,
             r.tick(listOf(plain), 40_000).single().decision
         )
+    }
+
+    @Test
+    fun deliberateStopClearsHealBackoffAndCrashHold() {
+        val r = WatchdogReconciler()
+        val crashy = load(name = "api", fastExits = 3, heavy = false)
+        assertEquals(
+            WatchdogDecision.HEAL,
+            r.tick(listOf(crashy), 1_000).single().decision
+        )
+        r.noteHealOutcome(crashy, started = false, nowMs = 1_000)
+        assertEquals(
+            WatchdogDecision.HELD_CRASH_LOOP,
+            r.tick(listOf(crashy), 2_000).single().decision
+        )
+        val stopped = load(
+            name = "api", status = "stopped",
+            desiredRunning = false, fastExits = 3, heavy = false
+        )
+        assertEquals(
+            WatchdogDecision.NOT_DESIRED,
+            r.tick(listOf(stopped), 3_000).single().decision
+        )
+        // A fresh manual start that fails heals at once,
+        // never inside the old crash hold.
+        assertEquals(
+            WatchdogDecision.HEAL,
+            r.tick(listOf(crashy), 4_000).single().decision
+        )
+    }
+
+    @Test
+    fun desiredFalseWithRunningStatusIsNotDesired() {
+        val r = WatchdogReconciler()
+        val verdict = r.tick(
+            listOf(load(status = "running", desiredRunning = false)),
+            1_000
+        ).single()
+        assertEquals(WatchdogDecision.NOT_DESIRED, verdict.decision)
     }
 
     @Test

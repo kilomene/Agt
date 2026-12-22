@@ -124,7 +124,21 @@ data class Deployment(
     // in the deployment log carries the profile name and the
     // source only, never a profile value.
     val profileSwitchedAt: Long? = null,
-    val profileSwitchedBy: String? = null
+    val profileSwitchedBy: String? = null,
+    // Desired state, kept apart from the observed status.
+    // True means this deployment is meant to be up: the
+    // supervisor watcher, the watchdog reconciler and the
+    // service restore all heal toward it. False means a
+    // deliberate stop or a RAM reliever rest, which no
+    // automatic road may fight. Null on rows written before
+    // this field existed; every read goes through
+    // ProcessSupervisor.storedDesiredRunning, which derives
+    // the legacy meaning from the stored status once. The
+    // split exists because status alone erased desire: a
+    // start that failed after its internal stop wrote
+    // stopped, and every automatic road then read the
+    // deployment as deliberately stopped forever.
+    val desiredRunning: Boolean? = null
 )
 
 /**
@@ -311,6 +325,20 @@ class AgtStore(context: Context) {
          * this lock. */
         private val SETTINGS_LOCK = Any()
 
+        /** One lock for deployments.json across every store
+         * instance, the same discipline as settings. Desire,
+         * status, profile and trigger writers all ride it, so
+         * no writer can clobber another with a stale whole
+         * list save. */
+        private val DEPLOYMENTS_LOCK = Any()
+
+        /** Stamp keyed parse cache, shared across store
+         * instances. A load is a stat check while the file
+         * stands still and a parse only when it moved. This
+         * is the broadest power diet cut: telemetry, sync,
+         * watchers and instruments all load these files. */
+        private val PARSE_CACHE = HashMap<String, Pair<Long, Any>>()
+
         /**
          * The safe id pattern for every externally supplied id that
          * becomes a path segment (remediation P0.8): letters,
@@ -350,6 +378,22 @@ class AgtStore(context: Context) {
     private val groupsFile = File(dir, "groups.json")
     private val processesFile = File(dir, "processes.json")
     private val jobsFile = File(dir, "jobs.json")
+
+    /** Atomic file replace: write beside the target, then
+     * rename over it. A torn write can never leave a half
+     * file for the next load to read as empty. */
+    private fun writeAtomic(file: File, text: String) {
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text)
+            tmp.delete()
+        }
+        synchronized(PARSE_CACHE) { PARSE_CACHE.remove(file.absolutePath) }
+    }
+
+    private fun stampOf(file: File): Long =
+        if (file.exists()) file.lastModified() * 1_000_003L + file.length() else -1L
 
     fun loadSettings(): AgtSettings = synchronized(SETTINGS_LOCK) { loadSettingsLocked() }
 
@@ -404,20 +448,57 @@ class AgtStore(context: Context) {
             com.novainc.agt.agent.AgentTrust.synced(updated)
         }
 
-    @Synchronized
-    fun loadDeployments(): MutableList<Deployment> {
+    fun loadDeployments(): MutableList<Deployment> =
+        synchronized(DEPLOYMENTS_LOCK) { loadDeploymentsLocked() }
+
+    private fun loadDeploymentsLocked(): MutableList<Deployment> {
         if (!deploymentsFile.exists()) return mutableListOf()
+        val stamp = stampOf(deploymentsFile)
+        synchronized(PARSE_CACHE) {
+            val hit = PARSE_CACHE[deploymentsFile.absolutePath]
+            if (hit != null && hit.first == stamp) {
+                @Suppress("UNCHECKED_CAST")
+                return ArrayList(hit.second as List<Deployment>)
+            }
+        }
         return try {
             val type = object : TypeToken<MutableList<Deployment>>() {}.type
-            gson.fromJson(deploymentsFile.readText(), type) ?: mutableListOf()
+            val parsed: MutableList<Deployment> =
+                gson.fromJson(deploymentsFile.readText(), type) ?: mutableListOf()
+            synchronized(PARSE_CACHE) {
+                PARSE_CACHE[deploymentsFile.absolutePath] =
+                    stamp to ArrayList(parsed)
+            }
+            ArrayList(parsed)
         } catch (e: Exception) {
+            // A corrupt deployments file is preserved for
+            // recovery, never silently read as no deployments
+            // and then overwritten by the next save.
+            try {
+                val kept = File(dir, "deployments.json.corrupt")
+                if (!kept.exists()) deploymentsFile.copyTo(kept)
+            } catch (ignored: Exception) {
+            }
             mutableListOf()
         }
     }
 
-    @Synchronized
     fun saveDeployments(list: List<Deployment>) {
-        deploymentsFile.writeText(gson.toJson(list))
+        synchronized(DEPLOYMENTS_LOCK) {
+            writeAtomic(deploymentsFile, gson.toJson(list))
+        }
+    }
+
+    /** Atomic deployment update: load, transform and save
+     * under the one process wide lock. Every desire, status
+     * and profile writer rides here. */
+    fun updateDeployments(
+        transform: (MutableList<Deployment>) -> Unit
+    ): MutableList<Deployment> = synchronized(DEPLOYMENTS_LOCK) {
+        val list = loadDeploymentsLocked()
+        transform(list)
+        writeAtomic(deploymentsFile, gson.toJson(list))
+        list
     }
 
     @Synchronized
@@ -439,9 +520,23 @@ class AgtStore(context: Context) {
     @Synchronized
     fun loadProcesses(): MutableList<ProcessRecord> {
         if (!processesFile.exists()) return mutableListOf()
+        val stamp = stampOf(processesFile)
+        synchronized(PARSE_CACHE) {
+            val hit = PARSE_CACHE[processesFile.absolutePath]
+            if (hit != null && hit.first == stamp) {
+                @Suppress("UNCHECKED_CAST")
+                return ArrayList(hit.second as List<ProcessRecord>)
+            }
+        }
         return try {
             val type = object : TypeToken<MutableList<ProcessRecord>>() {}.type
-            gson.fromJson(processesFile.readText(), type) ?: mutableListOf()
+            val parsed: MutableList<ProcessRecord> =
+                gson.fromJson(processesFile.readText(), type) ?: mutableListOf()
+            synchronized(PARSE_CACHE) {
+                PARSE_CACHE[processesFile.absolutePath] =
+                    stamp to ArrayList(parsed)
+            }
+            ArrayList(parsed)
         } catch (e: Exception) {
             mutableListOf()
         }
@@ -449,7 +544,7 @@ class AgtStore(context: Context) {
 
     @Synchronized
     fun saveProcesses(list: List<ProcessRecord>) {
-        processesFile.writeText(gson.toJson(list))
+        writeAtomic(processesFile, gson.toJson(list))
     }
 
     @Synchronized

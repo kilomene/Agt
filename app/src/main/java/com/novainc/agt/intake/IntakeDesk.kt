@@ -1,14 +1,14 @@
 package com.novainc.agt.intake
 
 import com.google.gson.JsonObject
-import com.novainc.agt.legs.PocketBaseLeg
+import com.novainc.agt.legs.NovaBaseLeg
 import kotlinx.coroutines.runBlocking
 
 /**
  * The intake door's desk seam: the four desk operations the
  * door needs, nothing more. The server speaks only to this
  * interface, so its tests run against a fake that keeps rows
- * in memory; production delegates to the PocketBase desk leg,
+ * in memory; production delegates to the NovaBase desk leg,
  * the same leg the job engine polls and the sync cycle writes.
  *
  * Every method is synchronous from the server's side (the
@@ -49,13 +49,13 @@ interface IntakeDesk {
 }
 
 /**
- * The production seam: every call delegates to the PocketBase
+ * The production seam: every call delegates to the NovaBase
  * desk leg, blocking the calling connection thread on the
  * leg's own IO dispatcher, the same way the dashboard's
  * update walk blocks its request thread on runBlocking.
  */
-class PocketBaseIntakeDesk(
-    private val desk: PocketBaseLeg
+class NovaBaseIntakeDesk(
+    private val desk: NovaBaseLeg
 ) : IntakeDesk {
 
     override fun submitJob(

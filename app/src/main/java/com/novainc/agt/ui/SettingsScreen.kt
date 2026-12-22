@@ -112,7 +112,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Text(
                 "The tunnel token lives in the repo's GitHub secrets and is baked into the build. " +
-                    "The PocketBase desk inside the app makes its own key on this phone. " +
+                    "The NovaBase desk inside the app makes its own key on this phone. " +
                     "No pasting, no typing, nothing to set up.",
                 color = AgtColors.TextPrimary, fontSize = 13.sp
             )
@@ -123,7 +123,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 if (AgtConfig.TUNNEL_TOKEN.isNotEmpty()) AgtColors.Emerald else AgtColors.Danger
             )
             StatusRow(
-                "PocketBase desk",
+                "NovaBase desk",
                 when (deskState) {
                     com.novainc.agt.legs.DeskSupervisor.State.RUNNING ->
                         "Running inside this app"

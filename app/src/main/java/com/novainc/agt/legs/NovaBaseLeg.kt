@@ -16,11 +16,12 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.Proxy
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 /**
- * The PocketBase desk leg: the local desk the app itself runs
+ * The NovaBase desk leg: the local desk the app itself runs
  * (see DeskSupervisor) is the truth for signed jobs, host telemetry
  * rows, FeatureHost specs, deployment rows and deployment log
  * lines. It speaks the desk's REST API on
@@ -34,7 +35,7 @@ import java.util.concurrent.TimeUnit
  * signature, and JobEngine verifies it exactly as it always has.
  * This leg only moves rows.
  */
-class PocketBaseLeg(
+class NovaBaseLeg(
     private val baseUrl: String = AgtConfig.DESK_BASE_URL,
     private val credentialProvider: () -> Credentials?,
     private val availability: () -> Boolean = { true },
@@ -331,7 +332,7 @@ class PocketBaseLeg(
      * pending status is "pending" (the stage 1 writer's word);
      * "queued" is accepted as well so rows written in the older
      * vocabulary are never stranded. No sort is sent: the desk
-     * schema carries no created field, and PocketBase refuses the
+     * schema carries no created field, and the desk refuses the
      * whole list with HTTP 400 when asked to sort on a field it
      * does not know, which is what stranded every job on 1.7.5.
      * Without a sort the desk answers in insertion order, which
@@ -398,7 +399,7 @@ class PocketBaseLeg(
     /**
      * Create or update one deployment row for this host, carrying
      * the app's full deployment record. The desk's own record id
-     * is PocketBase's; the app's deployment id rides in
+     * is the desk row id; the app's deployment id rides in
      * deployment_id, the same discipline as hosts keying on
      * device_id, and the row is found by (host_id, deployment_id)
      * before it is written. The slug written is the effective one
@@ -657,6 +658,9 @@ class PocketBaseLeg(
         private val JSON_MEDIA = "application/json".toMediaType()
 
         private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            // The desk is loopback only. A system proxy must never
+            // carry desk traffic or reset it before the desk sees it.
+            .proxy(Proxy.NO_PROXY)
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .build()

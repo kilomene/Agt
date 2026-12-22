@@ -162,7 +162,7 @@ fun AgentScreen(onOpenConsole: () -> Unit, onSettings: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(14.dp))
-            AgentRow("Channel", "Outbound realtime · Firebase + PocketBase", AgtColors.TextPrimary)
+            AgentRow("Channel", "Outbound realtime · Firebase + NovaBase", AgtColors.TextPrimary)
             AgentDivider()
             AgentRow("Job signing", "Ed25519 · verified", AgtColors.Gold)
             AgentDivider()

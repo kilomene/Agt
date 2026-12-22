@@ -64,7 +64,7 @@ class DashboardWebAppTest {
         )
 
         override fun connections() = listOf(
-            ConnectionView("PocketBase", "running", "the desk inside this app")
+            ConnectionView("NovaBase", "running", "the desk inside this app")
         )
     }
 
@@ -253,7 +253,7 @@ class DashboardWebAppTest {
             )
             assertTrue(ok.body.contains("\"cpuPercent\":8.6"))
             assertTrue(ok.body.contains("\"running\":4"))
-            assertTrue(ok.body.contains("\"name\":\"PocketBase\""))
+            assertTrue(ok.body.contains("\"name\":\"NovaBase\""))
         } finally {
             f.stop()
             f.dir.deleteRecursively()

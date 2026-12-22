@@ -425,7 +425,7 @@ class DashboardPagesTest {
         val connections = listOf(
             ConnectionView("Cloudflare tunnel", "connected", "tunnel.example"),
             ConnectionView("Firebase", "connected", "wake, presence and the spec pointer"),
-            ConnectionView("PocketBase", "running", "the desk inside this app")
+            ConnectionView("NovaBase", "running", "the desk inside this app")
         )
         val html = DashboardPages.home(
             plainStatus(), fullMetrics(), "dark", connections = connections
@@ -433,7 +433,7 @@ class DashboardPagesTest {
         assertTrue(html.contains("Connections"))
         assertTrue(html.contains("Cloudflare tunnel"))
         assertTrue(html.contains("Firebase"))
-        assertTrue(html.contains("PocketBase"))
+        assertTrue(html.contains("NovaBase"))
         assertTrue(html.contains(">connected</span>"))
         assertTrue(html.contains(">running</span>"))
         // Supabase is gone from the dashboard: the desk replaced it.

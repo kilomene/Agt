@@ -145,13 +145,15 @@ class NativeProvisioningTest {
         val data = File("/data/files/desk/pb_data")
         assertEquals(
             listOf(
-                "/data/files/desk/bundles/v2/pocketbase",
+                "/data/files/desk/bundles/v2/novabase",
                 "serve",
                 "--http=127.0.0.1:18090",
                 "--dir=/data/files/desk/pb_data",
                 "--hooksDir=/data/files/desk/bundles/v2/pb_hooks",
                 "--migrationsDir=" +
-                    "/data/files/desk/bundles/v2/pb_migrations"
+                    "/data/files/desk/bundles/v2/pb_migrations",
+                "--hooksPool=2",
+                "--hooksWatch=false"
             ),
             NativeProvisioning.deskServeCommand(bundle, data)
         )

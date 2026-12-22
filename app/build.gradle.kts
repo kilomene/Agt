@@ -1,5 +1,6 @@
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
+import org.gradle.api.tasks.testing.Test
 
 plugins {
     id("com.android.application")
@@ -25,8 +26,8 @@ android {
         // (Termux included) targets 28 for this reason.
         // compileSdk stays 34; only the target is pinned.
         targetSdk = 28
-        versionCode = 66
-        versionName = "1.7.30"
+        versionCode = 67
+        versionName = "1.7.31"
         // Client config injected at build time from CI secrets (GitHub
         // repo secrets SUPABASE_ANON_KEY and TUNNEL_TOKEN). Local builds
         // without the env vars build with empty values and the legs
@@ -35,7 +36,7 @@ android {
         buildConfigField("String", "TUNNEL_TOKEN", "\"${System.getenv("TUNNEL_TOKEN") ?: ""}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Every native binary in the tree (cloudflared, proot,
-        // libagtpty, the Linux bootstrap, the PocketBase desk) is
+        // libagtpty, the Linux bootstrap, the NovaBase desk) is
         // an arm64 build; there is no armv7 or x86 variant. The
         // APK therefore declares arm64-v8a as its only ABI, so it
         // cannot install on a phone where the native library dir
@@ -55,7 +56,7 @@ android {
     // APK with no libcloudflared.so, no libproot.so, no
     // libagtpty.so and no bootstrap zip, and a fresh phone
     // install of that APK could never start the tunnel or the
-    // PocketBase desk. Staging here, with sha256 pins verified
+    // NovaBase desk. Staging here, with sha256 pins verified
     // before packaging, makes a binary-less APK unbuildable.
     sourceSets {
         getByName("main") {
@@ -252,12 +253,12 @@ val stageAgtNativeBinaries by tasks.registering {
             )
         )
         check(deskBundle.isFile) {
-            "PocketBase desk bundle missing from assets: $deskBundle"
+            "NovaBase desk bundle missing from assets: $deskBundle"
         }
         pinned(
             deskBundle.readBytes(),
-            "ce593931a2cf596ab210b046ee1d380955518bb2c8305c53d468f0b31310fdbd",
-            "PocketBase desk bundle"
+            "8cbe16827a8de69565bad82a85c8338109ba4d6a41a73d028806bdd94ce6db42",
+            "NovaBase desk bundle"
         )
     }
 }
@@ -271,6 +272,16 @@ tasks.matching {
             (it.name.contains("Assets") || it.name.contains("JniLibFolders")))
 }.configureEach {
     dependsOn(stageAgtNativeBinaries)
+}
+
+// Unit tests run fake desk servers on 127.0.0.1. The test worker
+// must use the IPv4 stack from process start, matching the Gradle
+// daemon setting in gradle.properties. Without it, some Linux
+// network namespaces accept the client connection into a dual
+// stack socket that the Java server socket never delivers, and
+// OkHttp reports connection reset against a healthy fake desk.
+tasks.withType<Test>().configureEach {
+    systemProperty("java.net.preferIPv4Stack", "true")
 }
 
 dependencies {

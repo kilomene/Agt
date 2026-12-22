@@ -7,7 +7,7 @@ import com.novainc.agt.agent.JobEngine
 import com.novainc.agt.deploy.DeploymentEngine
 import com.novainc.agt.legs.DeskSupervisor
 import com.novainc.agt.legs.FirebaseLeg
-import com.novainc.agt.legs.PocketBaseLeg
+import com.novainc.agt.legs.NovaBaseLeg
 import com.novainc.agt.legs.SupabaseLeg
 import com.novainc.agt.legs.TunnelLeg
 import com.novainc.agt.linux.NativeLinux
@@ -80,11 +80,11 @@ class AgtRuntime private constructor(private val context: Context) {
      * the stage after that. */
     val supabase = SupabaseLeg(store)
 
-    /** The PocketBase desk: its supervisor (bundle, process,
+    /** The NovaBase desk: its supervisor (bundle, process,
      * first start setup, health) and the client the active job,
      * telemetry and spec paths now talk to. */
     val deskSupervisor = DeskSupervisor.create(context.applicationContext, linux)
-    val desk = PocketBaseLeg(deskSupervisor)
+    val desk = NovaBaseLeg(deskSupervisor)
     val tunnel = TunnelLeg(
         context.applicationContext,
         protocolProvider = {
@@ -1134,7 +1134,7 @@ class AgtRuntime private constructor(private val context: Context) {
      * desk through, and reads job results and host telemetry
      * back from, now that the desk inside the app has replaced
      * the hosted store Phoenix used to write to directly. Its
-     * desk seam delegates to the same PocketBase leg the job
+     * desk seam delegates to the same NovaBase leg the job
      * engine polls, its host id is this device's id (the key
      * job and spec rows carry), and its gate is the Ed25519
      * signature verification the job plane and the feature
@@ -1143,7 +1143,7 @@ class AgtRuntime private constructor(private val context: Context) {
      * foreground service down; its own failures land in the
      * heartbeat log beside the dashboard's. */
     val intakeDesk: com.novainc.agt.intake.IntakeDesk =
-        com.novainc.agt.intake.PocketBaseIntakeDesk(desk)
+        com.novainc.agt.intake.NovaBaseIntakeDesk(desk)
     val intakeServer = com.novainc.agt.intake.IntakeServer(
         desk = intakeDesk,
         loadSettings = { store.loadSettings() },
@@ -1242,7 +1242,8 @@ class AgtRuntime private constructor(private val context: Context) {
         store, desk, linux, supervisor, deployEngine, identity, vault, addons,
         groupService, runtimeManager, dashboardStore, macroService,
         installProgressStore, updateAll, addonCandidatesStore,
-        deviceJobs = { kind, payload -> deviceServices.deviceJob(kind, payload) }
+        deviceJobs = { kind, payload -> deviceServices.deviceJob(kind, payload) },
+        screenOn = { screenOn() }
     )
 
     /** The live candidate ports for one group's balancer, in
@@ -1585,6 +1586,7 @@ class AgtRuntime private constructor(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var syncJob: Job? = null
+    private var watchdogJob: Job? = null
     private var repinJob: Job? = null
     private var featurePollJob: Job? = null
     private var hostId: String? = null
@@ -1594,7 +1596,9 @@ class AgtRuntime private constructor(private val context: Context) {
      * desk. In memory only, on purpose: after a service restart
      * the offset restarts at zero and uploadNewLogLines ships
      * only the recent tail, never the whole log. */
-    private val logUploadOffsets = mutableMapOf<String, Int>()
+    private val logUploadOffsets = mutableMapOf<String, Long>()
+    private val syncedDeploymentHashes = mutableMapOf<String, Int>()
+    private var syncCycleCount: Long = 0L
     private var alertsWired = false
 
     /** Linux readiness, and it means exactly one thing: a real
@@ -2008,14 +2012,14 @@ class AgtRuntime private constructor(private val context: Context) {
             // uniqueness discipline as before: hosts.name was
             // unique in the old store, and a fixed name made
             // every fresh install collide with an earlier row.
+            val telemetry = telemetryJson()
             val recordId = desk.upsertHost(
-                id, "AGT host $id", identity.publicKeyBase64(), telemetryJson()
+                id, "AGT host $id", identity.publicKeyBase64(), telemetry
             )
             desk.noteLatency(System.currentTimeMillis() - t0)
             hostId = recordId
             jobEngine.hostId = id
             ensureFeatureFetcher(id)
-            desk.heartbeat(recordId, telemetryJson())
             val deployments = store.loadDeployments()
             // Soft-deleted deployments (grammar generation 2) are
             // absent for sync purposes: they are not upserted, and
@@ -2024,14 +2028,21 @@ class AgtRuntime private constructor(private val context: Context) {
             // their routes drop. Restoring one re-upserts it on
             // the next cycle and its route returns.
             val liveDeployments = deployments.filter { it.deletedAt == null }
+            syncCycleCount += 1
             for (d in liveDeployments) {
-                try {
-                    desk.upsertDeployment(
-                        id, d.copy(status = supervisor.displayStatus(d))
-                    )
-                } catch (e: Exception) { }
+                val shown = d.copy(status = supervisor.displayStatus(d))
+                val hash = shown.hashCode()
+                if (syncedDeploymentHashes[d.id] != hash) {
+                    try {
+                        desk.upsertDeployment(id, shown)
+                        syncedDeploymentHashes[d.id] = hash
+                    } catch (e: Exception) { }
+                }
                 uploadNewLogLines(id, d.id)
             }
+            syncedDeploymentHashes.keys.retainAll(
+                liveDeployments.map { it.id }.toSet()
+            )
             // True reconciliation (v1.6.20, ghost-row root fix): the
             // local store is the single source of truth, so any
             // desk deployment id with no local row is a ghost and
@@ -2041,7 +2052,11 @@ class AgtRuntime private constructor(private val context: Context) {
             // cycle and self-heals every existing ghost. A failed
             // delete is retried next cycle; one bad id never fails
             // the sync.
-            try {
+            // Ghost reconciliation rides every lit cycle
+            // and every eighth dark cycle. A delete still
+            // converges, without a list request every
+            // dark sync.
+            if (screenOn() || syncCycleCount % 8L == 0L) try {
                 val localIds = liveDeployments.map { it.id }.toSet()
                 val remoteIds = desk.listDeploymentIds(id)
                 for (ghost in remoteIds - localIds) {
@@ -2086,25 +2101,20 @@ class AgtRuntime private constructor(private val context: Context) {
      * sync cycle itself. */
     private suspend fun uploadNewLogLines(hostId: String, deploymentId: String) {
         try {
-            val text = supervisor.readLog(deploymentId)
-            val from = logUploadOffsets[deploymentId] ?: 0
-            if (text.length < from) {
-                logUploadOffsets[deploymentId] = 0
+            val from = logUploadOffsets[deploymentId] ?: 0L
+            val (segment, newOffset) =
+                supervisor.readLogSegment(deploymentId, from)
+            if (segment.isEmpty()) {
+                logUploadOffsets[deploymentId] = newOffset
                 return
-            }
-            if (text.length == from) return
-            val segment = if (from == 0 && text.length > 4000) {
-                text.takeLast(4000)
-            } else {
-                text.substring(from)
             }
             val lines = segment.lines().filter { it.isNotEmpty() }
             if (lines.isEmpty()) {
-                logUploadOffsets[deploymentId] = text.length
+                logUploadOffsets[deploymentId] = newOffset
                 return
             }
             desk.uploadLogs(hostId, deploymentId, lines)
-            logUploadOffsets[deploymentId] = text.length
+            logUploadOffsets[deploymentId] = newOffset
         } catch (e: Exception) {
             // Offset untouched: the same lines retry next cycle.
         }
@@ -2173,6 +2183,8 @@ class AgtRuntime private constructor(private val context: Context) {
             val owner = DeploymentEngine.storedOwner(d)
             WatchdogLoad(
                 id = d.id, name = d.name, status = d.status,
+                desiredRunning =
+                    ProcessSupervisor.storedDesiredRunning(d),
                 autoRestart = d.autoRestart,
                 deleted = d.deletedAt != null,
                 ownerAdmitted = owner.isEmpty() ||
@@ -2215,7 +2227,9 @@ class AgtRuntime private constructor(private val context: Context) {
                     "watchdog heal: " + verdict.reason +
                         ". Starting " + deployment.name + "."
                 )
-                supervisor.start(deployment)
+                supervisor.startIfDesired(
+                    deployment.id, requireAutoRestart = true
+                )
                 started = supervisor.isRunning(deployment.id)
                 detail = if (started) "started" else "start did not hold"
             } catch (e: Exception) {
@@ -2285,12 +2299,16 @@ class AgtRuntime private constructor(private val context: Context) {
                             scope.launch(Dispatchers.IO) {
                                 try { supervisor.restoreDeferred() }
                                 catch (e: Exception) { }
+                                try { watchdogTick() } catch (e: Exception) { }
+                                jobEngine.requestPoll()
                             }
                         }
                         android.content.Intent.ACTION_POWER_CONNECTED ->
                             scope.launch(Dispatchers.IO) {
                                 try { supervisor.restoreDeferred() }
                                 catch (e: Exception) { }
+                                try { watchdogTick() } catch (e: Exception) { }
+                                jobEngine.requestPoll()
                             }
                     }
                 }
@@ -2381,7 +2399,7 @@ class AgtRuntime private constructor(private val context: Context) {
             installLinux()
         }
         // The desk: bundle install, first start setup and the
-        // PocketBase process all start under their supervisor,
+        // NovaBase desk process all start under their supervisor,
         // which catches its own failures and retries on its
         // backoff. A desk that cannot start never holds up the
         // host's start; the job engine and the sync cycle simply
@@ -2409,6 +2427,9 @@ class AgtRuntime private constructor(private val context: Context) {
                 .filter { AgentTrust.storedRole(it) == AgentKey.ROLE_AGENT }
                 .map { it.agentId }
                 .toSet()
+        }
+        supervisor.protectedIdsProvider = {
+            deviceServices.protectedIds()
         }
         supervisor.screenOnProvider = { screenOn() }
         supervisor.chargingProvider = {
@@ -2506,7 +2527,7 @@ class AgtRuntime private constructor(private val context: Context) {
                     // A watcher failure is not fatal: the next
                     // pass retries on its normal cadence.
                 }
-                delay(60_000)
+                delay(CadencePolicy.gitWatchMs(screenOn()))
             }
         }
         // Continuous root pin guard, its own short loop.
@@ -2547,12 +2568,23 @@ class AgtRuntime private constructor(private val context: Context) {
                 try { dashboardServer.ensureAccepting() } catch (e: Exception) { }
                 try { intakeServer.ensureAccepting() } catch (e: Exception) { }
                 try { groupBalancers.reconcile() } catch (e: Exception) { }
-                try { supervisor.restoreDeferred() } catch (e: Exception) { }
-                try { watchdogTick() } catch (e: Exception) { }
                 scope.launch(Dispatchers.IO) {
                     try { fleetService.tick() } catch (e: Exception) { }
                 }
                 delay(CadencePolicy.syncMs(screenOn()))
+            }
+        }
+        // Desired state healing rides its own loop, never
+        // the sync loop. A sync cycle that hangs on a dead
+        // road must not starve the watchdog, because the
+        // watchdog is the road that brings deployments
+        // back when every other road is having a bad day.
+        watchdogJob?.cancel()
+        watchdogJob = scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                try { watchdogTick() } catch (e: Exception) { }
+                try { supervisor.restoreDeferred() } catch (e: Exception) { }
+                delay(CadencePolicy.watchdogMs(screenOn()))
             }
         }
     }
@@ -2639,6 +2671,7 @@ class AgtRuntime private constructor(private val context: Context) {
         try { deviceServices.stop() } catch (e: Exception) { }
         featurePollJob?.cancel()
         syncJob?.cancel()
+        watchdogJob?.cancel()
         triggersJob?.cancel()
         jobEngine.stop()
         try { groupBalancers.stopAll() } catch (e: Exception) { }

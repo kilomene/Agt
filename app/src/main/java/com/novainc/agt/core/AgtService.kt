@@ -161,6 +161,8 @@ class AgtService : Service() {
         if (heartbeatJob?.isActive != true) {
             startedAtMs = SystemClock.elapsedRealtime()
             _running.value = true
+            HostStateStore(applicationContext).clearTransition()
+            AgtTileService.refresh(applicationContext)
             _serviceUptimeBaseMs.value = startedAtMs
             HeartbeatLog.append(applicationContext, "service started")
             AgtRuntime.get(applicationContext).startAll()
@@ -221,7 +223,7 @@ class AgtService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiped away from recents is not a stop order: schedule the
         // comeback before Android finishes tearing the task down.
-        if (!userStopped) scheduleRestart()
+        if (HostStateStore(applicationContext).desiredRunning() != false) scheduleRestart()
         super.onTaskRemoved(rootIntent)
     }
 
@@ -247,12 +249,14 @@ class AgtService : Service() {
     }
 
     override fun onDestroy() {
-        if (!userStopped) scheduleRestart()
+        if (HostStateStore(applicationContext).desiredRunning() != false) scheduleRestart()
         HeartbeatLog.append(applicationContext, "service stopped")
-        _running.value = false
         releaseWakeLock()
         releaseWifiLock()
         AgtRuntime.get(applicationContext).stopAll()
+        _running.value = false
+        HostStateStore(applicationContext).clearTransition()
+        AgtTileService.refresh(applicationContext)
         networkMonitor?.stop()
         networkMonitor = null
         network = null
@@ -305,20 +309,64 @@ class AgtService : Service() {
         var network: NetworkMonitor? = null
             private set
 
-        /** True only when the owner deliberately stopped the host;
-         * every comeback road (sticky, alarm, boot) respects it. */
-        @Volatile
-        var userStopped: Boolean = false
+        /**
+         * Owner start road, used by the tile tap and the Home
+         * start button. Desire is written durably first, then
+         * the foreground service starts. No activity opens.
+         */
+        fun startByOwner(context: Context) {
+            val app = context.applicationContext
+            val store = HostStateStore(app)
+            store.setDesiredRunning(true)
+            store.setTransition(AgtTilePolicy.Transition.STARTING)
+            try {
+                startServiceNow(app)
+            } catch (e: Exception) {
+                // Desire stands, the starting claim clears, and
+                // the tile stays gray with tap as retry. A failed
+                // start never paints a lit tile over a dead host.
+                store.clearTransition()
+                HeartbeatLog.append(app, "owner start failed: ${e.message}")
+            }
+            AgtTileService.refresh(app)
+        }
 
         /**
-         * Arm the next watchdog alarm, 2 minutes out, exact where the
-         * platform allows it. RestartReceiver re-arms on every firing,
-         * so the chain survives process death; a deliberate stop ends
-         * it because the receiver checks userStopped first.
+         * Automatic start road for boot, watchdog, comeback,
+         * wake push, and app open. A deliberate owner stop is
+         * durable desire false and blocks every automatic road.
+         * Legacy null desire keeps the always on history.
          */
+        fun startIfDesired(context: Context) {
+            val app = context.applicationContext
+            if (HostStateStore(app).desiredRunning() == false) return
+            try {
+                startServiceNow(app)
+            } catch (e: Exception) {
+                HeartbeatLog.append(app, "automatic start failed: ${e.message}")
+            }
+        }
+
+        /**
+         * Owner stop road, reached only from the confirm
+         * screen. Desire false is committed before stopService,
+         * so no automatic road can resurrect the host.
+         */
+        fun stopByOwner(context: Context) {
+            val app = context.applicationContext
+            val store = HostStateStore(app)
+            store.setDesiredRunning(false)
+            store.setTransition(AgtTilePolicy.Transition.STOPPING)
+            app.stopService(Intent(app, AgtService::class.java))
+            AgtTileService.refresh(app)
+        }
+
+        /** Alarm chain comeback road. A deliberate owner
+         * stop never arms it. */
         fun armWatchdog(context: Context) {
             try {
                 val app = context.applicationContext
+                if (HostStateStore(app).desiredRunning() == false) return
                 val am = app.getSystemService(AlarmManager::class.java) ?: return
                 val intent = Intent(app, RestartReceiver::class.java).apply {
                     action = "com.novainc.agt.WATCHDOG"
@@ -328,30 +376,28 @@ class AgtService : Service() {
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
                 val at = System.currentTimeMillis() + WatchdogPolicy.INTERVAL_MS
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && am.canScheduleExactAlarms()) {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    am.canScheduleExactAlarms()
+                ) {
+                    am.setExactAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP, at, pending
+                    )
                 } else {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+                    am.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP, at, pending
+                    )
                 }
             } catch (e: Exception) {
             }
         }
 
-        fun start(context: Context) {
-            userStopped = false
-            val intent = Intent(context.applicationContext, AgtService::class.java)
+        private fun startServiceNow(app: Context) {
+            val intent = Intent(app, AgtService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.applicationContext.startForegroundService(intent)
+                app.startForegroundService(intent)
             } else {
-                context.applicationContext.startService(intent)
+                app.startService(intent)
             }
-        }
-
-        fun stop(context: Context) {
-            userStopped = true
-            context.applicationContext.stopService(
-                Intent(context.applicationContext, AgtService::class.java)
-            )
         }
     }
 }

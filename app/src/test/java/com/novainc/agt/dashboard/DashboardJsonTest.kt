@@ -49,7 +49,7 @@ class DashboardJsonTest {
     fun overviewCarriesEveryReading() {
         val json = DashboardJson.overview(
             status, metrics,
-            listOf(ConnectionView("PocketBase", "running", "the desk"))
+            listOf(ConnectionView("NovaBase", "running", "the desk"))
         )
         assertTrue(json.contains("\"running\":4"))
         assertTrue(json.contains("\"total\":5"))
@@ -63,7 +63,7 @@ class DashboardJsonTest {
         assertTrue(json.contains("\"downSeries\":[3200.0,6900.0]"))
         assertTrue(json.contains("\"upSeries\":[2100.0,7600.0]"))
         assertTrue(json.contains("\"memorySeries\":[55.0,61.1]"))
-        assertTrue(json.contains("\"name\":\"PocketBase\""))
+        assertTrue(json.contains("\"name\":\"NovaBase\""))
         assertTrue(json.contains("\"state\":\"running\""))
     }
 

@@ -1007,7 +1007,7 @@ internal fun HomeScreen(
         ) {
             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        AgtService.start(context)
+        AgtService.startByOwner(context)
     }
 
     var tickMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
@@ -1022,7 +1022,7 @@ internal fun HomeScreen(
         // The host starts itself: opening the app is enough. Linux
         // extraction and every leg come up inside the service with no
         // setup steps left for the owner.
-        if (!AgtService.running.value) startService()
+        if (!AgtService.running.value) AgtService.startIfDesired(context)
         while (true) {
             tickMs = SystemClock.elapsedRealtime()
             // P2.6: disk reads run on the IO dispatcher and the
@@ -1157,7 +1157,7 @@ internal fun HomeScreen(
             Spacer(Modifier.height(14.dp))
             if (serviceRunning) {
                 Button(
-                    onClick = { AgtService.stop(context) },
+                    onClick = { context.startActivity(android.content.Intent(context, com.novainc.agt.ui.AgtTileConfirmActivity::class.java)) },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = AgtColors.SurfaceHigh, contentColor = AgtColors.TextPrimary
                     ),
@@ -1239,7 +1239,7 @@ internal fun HomeScreen(
             )
             LegDivider()
             LegRow(
-                IconKind.Database, "PocketBase", "The desk inside this app: mailbox, reports and specs",
+                IconKind.Database, "NovaBase", "The desk inside this app: mailbox, reports and specs",
                 legStateLabel(
                     deskLive,
                     deskState == DeskSupervisor.State.STARTING,

@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The desk client against a fake local server that speaks the
- * PocketBase shapes the stage 1 bundle proved: superuser auth,
+ * NovaBase shapes the stage 1 bundle proved: superuser auth,
  * record lists with filters, record create, read and patch for
  * hosts, jobs and feature_specs. The fake keeps real state, so
  * submit, poll, claim, complete and read back are exercised as a
@@ -35,11 +35,11 @@ import java.util.concurrent.atomic.AtomicInteger
  * com.sun.net.httpserver is not available here. Only java.net
  * and java.io are used, which the unit test runtime always has.
  */
-class PocketBaseLegTest {
+class NovaBaseLegTest {
 
     private val gson = Gson()
     private lateinit var server: FakeDeskServer
-    private lateinit var leg: PocketBaseLeg
+    private lateinit var leg: NovaBaseLeg
 
     private val hosts = mutableListOf<JsonObject>()
     private val jobs = LinkedHashMap<String, JsonObject>()
@@ -64,10 +64,10 @@ class PocketBaseLegTest {
     fun startServer() {
         server = FakeDeskServer { request -> handle(request) }
         server.start()
-        leg = PocketBaseLeg(
+        leg = NovaBaseLeg(
             baseUrl = "http://127.0.0.1:${server.port}",
             credentialProvider = {
-                PocketBaseLeg.Credentials("desk@agt.local", "test-secret")
+                NovaBaseLeg.Credentials("desk@agt.local", "test-secret")
             },
             availability = { true }
         )

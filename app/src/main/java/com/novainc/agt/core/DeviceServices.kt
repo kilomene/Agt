@@ -441,7 +441,13 @@ class DeviceServices(
             val deployment = store.loadDeployments()
                 .firstOrNull { it.id == loadId && it.deletedAt == null }
                 ?: return StopOutcome.Failed("No such deployment.")
-            if (!supervisor.isRunning(loadId)) return StopOutcome.Stopped
+            if (!supervisor.isRunning(loadId)) {
+                // A rest decision clears desire even when
+                // the child already died, so the watchdog
+                // never revives work the reliever rested.
+                supervisor.restDeployment(loadId)
+                return StopOutcome.Stopped
+            }
             return try {
                 supervisor.stop(loadId)
                 if (supervisor.isRunning(loadId)) {

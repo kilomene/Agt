@@ -380,7 +380,7 @@ class DeskSupervisorTest {
     private fun bundleBytes(machine: Int): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         java.util.zip.ZipOutputStream(out).use { zip ->
-            zip.putNextEntry(java.util.zip.ZipEntry("pocketbase"))
+            zip.putNextEntry(java.util.zip.ZipEntry("novabase"))
             zip.write(elfBytes(machine))
             zip.closeEntry()
             zip.putNextEntry(java.util.zip.ZipEntry("start.sh"))
@@ -405,7 +405,7 @@ class DeskSupervisorTest {
             sha256 = sha256Hex(bytes)
         )
         val dir = installer.ensureBundle()
-        val binary = File(dir, "pocketbase")
+        val binary = File(dir, "novabase")
         assertTrue(binary.isFile)
         assertTrue(binary.canExecute())
         // A restored files tree can lose the exec bit while the

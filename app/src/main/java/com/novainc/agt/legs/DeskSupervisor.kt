@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 /**
- * The desk's keep: the supervisor that installs the PocketBase
+ * The desk's keep: the supervisor that installs the NovaBase
  * bundle inside the app, starts it as a native process, and keeps
  * it alive for the life of the foreground service.
  *
@@ -54,6 +54,7 @@ class DeskSupervisor(
     private val supervisorScope: CoroutineScope =
         CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val monitorDelayMs: Long = 5_000L,
+    private val monitorDelayProvider: (() -> Long)? = null,
     private val initialBackoffMs: Long = 1_000L,
     private val maxBackoffMs: Long = 30_000L,
     private val healthTimeoutMs: Long = 15_000L,
@@ -100,6 +101,8 @@ class DeskSupervisor(
     val dataDir: File = File(deskRoot, "pb_data")
     val credentialsFile: File get() = credentialsStore.file
     private val setupMarker = File(deskRoot, ".desk-setup-complete")
+    private val migrationMarker = File(deskRoot, ".novabase-desk-migrated")
+    private val preMigrationBackup = File(deskRoot, "pb_data.pre-novabase-backup")
     private val logFile = File(deskRoot, "desk.log")
 
     private val _state = MutableStateFlow(State.STOPPED)
@@ -124,7 +127,7 @@ class DeskSupervisor(
     /** The desk superuser credentials, read from the secret file
      * the first start setup generated. Null until setup has run;
      * the value is never logged anywhere. */
-    fun credentials(): PocketBaseLeg.Credentials? = credentialsStore.load()
+    fun credentials(): NovaBaseLeg.Credentials? = credentialsStore.load()
 
     /** The live desk pid for CPU counters, or zero. */
     fun processPid(): Long {
@@ -213,7 +216,7 @@ class DeskSupervisor(
                     ) {
                         backoffMs = initialBackoffMs
                     }
-                    delay(monitorDelayMs)
+                    delay(monitorDelayProvider?.invoke() ?: monitorDelayMs)
                     continue
                 }
                 runningSinceMs = 0L
@@ -246,17 +249,29 @@ class DeskSupervisor(
                         throw IllegalStateException("desk first start setup failed")
                     }
                 }
+                backupBeforeNovaBaseMigration()
                 process = processStarter.start(bundleDir, dataDir, logFile)
                 if (!waitHealthy()) {
                     throw IllegalStateException("desk did not become healthy")
                 }
-                if (!setupMarker.exists()) {
+                if (!setupMarker.exists() || !migrationMarker.exists()) {
                     if (!setupVerifier()) {
                         throw IllegalStateException(
-                            "desk collections missing after first start setup"
+                            "desk collections missing after NovaBase setup, " +
+                                "pre migration backup kept at " +
+                                preMigrationBackup.name
                         )
                     }
-                    setupMarker.writeText(AgtConfig.DESK_BUNDLE_VERSION + "\n")
+                    if (!setupMarker.exists()) {
+                        setupMarker.writeText(
+                            AgtConfig.DESK_BUNDLE_VERSION + "\n"
+                        )
+                    }
+                    if (!migrationMarker.exists()) {
+                        migrationMarker.writeText(
+                            AgtConfig.DESK_BUNDLE_VERSION + "\n"
+                        )
+                    }
                 }
                 _state.value = State.RUNNING
                 _lastError.value = null
@@ -265,7 +280,7 @@ class DeskSupervisor(
                 // earns the reset after real uptime.
                 runningSinceMs = System.currentTimeMillis()
                 healthFailures = 0
-                delay(monitorDelayMs)
+                delay(monitorDelayProvider?.invoke() ?: monitorDelayMs)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -280,6 +295,35 @@ class DeskSupervisor(
                 delay(backoffMs)
                 backoffMs = (backoffMs * 2).coerceAtMost(maxBackoffMs)
             }
+        }
+    }
+
+    /**
+     * One time safety copy before NovaBase first opens an
+     * existing PocketBase desk data directory. The copy is the
+     * rollback road: restore it over pb_data and the old desk
+     * data stands exactly as it was. Fresh installs have no
+     * data.db yet and skip the copy. An existing backup is
+     * never overwritten.
+     */
+    private fun backupBeforeNovaBaseMigration() {
+        if (migrationMarker.exists()) return
+        val dataDb = File(dataDir, "data.db")
+        if (!dataDb.isFile || dataDb.length() == 0L) return
+        if (preMigrationBackup.exists()) return
+        val staging = File(deskRoot, ".pb_data-backup-staging")
+        staging.deleteRecursively()
+        dataDir.copyRecursively(staging, overwrite = true)
+        val copiedDb = File(staging, "data.db")
+        if (!copiedDb.isFile || copiedDb.length() != dataDb.length()) {
+            staging.deleteRecursively()
+            throw IllegalStateException(
+                "desk pre migration backup copy did not verify"
+            )
+        }
+        if (!staging.renameTo(preMigrationBackup)) {
+            staging.copyRecursively(preMigrationBackup, overwrite = true)
+            staging.deleteRecursively()
         }
     }
 
@@ -360,7 +404,7 @@ class DeskSupervisor(
                 version = AgtConfig.DESK_BUNDLE_VERSION,
                 sha256 = AgtConfig.DESK_BUNDLE_SHA256
             )
-            val rawClient = PocketBaseLeg(
+            val rawClient = NovaBaseLeg(
                 baseUrl = AgtConfig.DESK_BASE_URL,
                 credentialProvider = { credentialsStore.load() },
                 availability = { true }
@@ -376,6 +420,13 @@ class DeskSupervisor(
                     linkDataDirWithOs(bundleDir, dataDir)
                 },
                 credentialsStore = credentialsStore,
+                monitorDelayProvider = {
+                    val pm = context.applicationContext
+                        .getSystemService(Context.POWER_SERVICE)
+                        as? android.os.PowerManager
+                    com.novainc.agt.core.CadencePolicy
+                        .deskMonitorMs(pm?.isInteractive ?: true)
+                },
                 firstStartPrerequisite = {
                     if (linux.isInstalled()) {
                         null
@@ -391,15 +442,15 @@ class DeskSupervisor(
 
 /**
  * The desk superuser secret: generated once on first start into
- * .superuser-secret under the desk root, in the stage 1 bundle's
- * own format (PB_EMAIL and PB_PASS lines), owner readable only as
+ * .superuser-secret under the desk root, in NB_EMAIL and NB_PASS lines, with the legacy
+ * PocketBase desk PB_EMAIL and PB_PASS lines still read, owner readable only as
  * far as the platform allows, and never printed or logged.
  */
 class DeskCredentialsStore(private val root: File) {
     val file: File = File(root, ".superuser-secret")
 
     @Synchronized
-    fun load(): PocketBaseLeg.Credentials? {
+    fun load(): NovaBaseLeg.Credentials? {
         if (!file.exists()) return null
         return try {
             var email: String? = null
@@ -407,13 +458,15 @@ class DeskCredentialsStore(private val root: File) {
             file.readLines().forEach { line ->
                 val t = line.trim()
                 when {
-                    t.startsWith("PB_EMAIL=") -> email = t.removePrefix("PB_EMAIL=")
-                    t.startsWith("PB_PASS=") -> password = t.removePrefix("PB_PASS=")
+                    t.startsWith("NB_EMAIL=") -> email = t.removePrefix("NB_EMAIL=")
+                    t.startsWith("PB_EMAIL=") -> email = email ?: t.removePrefix("PB_EMAIL=")
+                    t.startsWith("NB_PASS=") -> password = t.removePrefix("NB_PASS=")
+                    t.startsWith("PB_PASS=") -> password = password ?: t.removePrefix("PB_PASS=")
                 }
             }
             val e = email?.takeIf { it.isNotEmpty() } ?: return null
             val p = password?.takeIf { it.isNotEmpty() } ?: return null
-            PocketBaseLeg.Credentials(e, p)
+            NovaBaseLeg.Credentials(e, p)
         } catch (e: Exception) {
             null
         }
@@ -423,15 +476,15 @@ class DeskCredentialsStore(private val root: File) {
      * generation is the only place the password ever exists
      * outside the file and the desk's own account store. */
     @Synchronized
-    fun ensure(): PocketBaseLeg.Credentials {
+    fun ensure(): NovaBaseLeg.Credentials {
         load()?.let { return it }
         root.mkdirs()
         val bytes = ByteArray(32)
         SecureRandom().nextBytes(bytes)
         val password = bytes.joinToString("") { "%02x".format(it) }
-        val creds = PocketBaseLeg.Credentials("desk@agt.local", password)
+        val creds = NovaBaseLeg.Credentials("desk@agt.local", password)
         val tmp = File(root, ".superuser-secret.tmp")
-        tmp.writeText("PB_EMAIL=${creds.email}\nPB_PASS=${creds.password}\n")
+        tmp.writeText("NB_EMAIL=${creds.email}\nNB_PASS=${creds.password}\n")
         restrictToOwner(tmp)
         if (!tmp.renameTo(file)) {
             tmp.copyTo(file, overwrite = true)
@@ -472,7 +525,7 @@ class AssetDeskBundleInstaller(
         val bundlesRoot = File(deskRoot, "bundles").apply { mkdirs() }
         val target = File(bundlesRoot, version.replace(Regex("[^A-Za-z0-9._-]"), "_"))
         val marker = File(target, MARKER)
-        if (marker.exists() && File(target, "pocketbase").exists()) {
+        if (marker.exists() && File(target, "novabase").exists()) {
             val recorded = try { marker.readText() } catch (e: Exception) { "" }
             if (recorded.contains(version) && recorded.contains(sha256)) {
                 // Trusted extraction, untrusted exec bit: a
@@ -481,7 +534,7 @@ class AssetDeskBundleInstaller(
                 // fails to start on an install that reads as
                 // complete. Prove the architecture and repair
                 // the bit in place instead of re-extracting.
-                proveDeskBinary(File(target, "pocketbase"))
+                proveDeskBinary(File(target, "novabase"))
                 return target
             }
         }
@@ -519,7 +572,7 @@ class AssetDeskBundleInstaller(
                                 stream.write(buffer, 0, n)
                             }
                         }
-                        if (entry.name == "pocketbase" || entry.name.endsWith(".sh")) {
+                        if (entry.name == "novabase" || entry.name.endsWith(".sh")) {
                             out.setExecutable(true, false)
                         }
                     }
@@ -529,7 +582,7 @@ class AssetDeskBundleInstaller(
             // The bundle pin proves the bytes; this proves the
             // extracted desk can actually run on this phone
             // before it is swapped into place as installed.
-            proveDeskBinary(File(staging, "pocketbase"))
+            proveDeskBinary(File(staging, "novabase"))
             File(staging, MARKER).writeText("$version\n$sha256\n")
             target.deleteRecursively()
             if (!staging.renameTo(target)) {
@@ -551,13 +604,13 @@ class AssetDeskBundleInstaller(
     private fun proveDeskBinary(binary: File) {
         if (!binary.isFile || binary.length() == 0L) {
             throw IllegalStateException(
-                "pocketbase binary missing from the desk bundle"
+                "novabase binary missing from the desk bundle"
             )
         }
         val machine = NativeProvisioning.elfMachine(binary)
         if (machine != NativeProvisioning.ELF_MACHINE_AARCH64) {
             throw IllegalStateException(
-                "pocketbase binary in the desk bundle is not an " +
+                "novabase binary in the desk bundle is not an " +
                     "AArch64 ELF" +
                     (machine?.let { " (ELF machine $it)" } ?: "")
             )
@@ -567,7 +620,7 @@ class AssetDeskBundleInstaller(
         }
         if (!binary.canExecute()) {
             throw IllegalStateException(
-                "pocketbase binary in the desk bundle is not executable"
+                "novabase binary in the desk bundle is not executable"
             )
         }
     }
@@ -581,7 +634,7 @@ class AssetDeskBundleInstaller(
  * First start setup through the native shell, the stage 1
  * setup.sh steps owned by the app as stage 2 planned: the secret
  * file is sourced by the shell, so the password itself never
- * appears in the command string, and the PocketBase CLI creates
+ * appears in the command string, and the NovaBase CLI creates
  * (or refreshes) the superuser against the persistent data dir.
  * The boot and collection verification half of setup.sh is the
  * supervisor's own health and verify pass after the server starts.
@@ -599,7 +652,7 @@ class NativeDeskFirstStartSetup(
             workdir = bundleDir.absolutePath,
             env = mapOf(
                 "DESK_SECRET_FILE" to credentialsStore.file.absolutePath,
-                "DESK_BIN" to File(bundleDir, "pocketbase").absolutePath,
+                "DESK_BIN" to File(bundleDir, "novabase").absolutePath,
                 "DESK_DATA_DIR" to dataDir.absolutePath
             ),
             timeoutSec = 30
@@ -648,6 +701,7 @@ class NativeDeskProcessStarter : DeskSupervisor.ProcessStarter {
         )
         pb.directory(bundleDir)
         pb.environment()["HOME"] = dataDir.absolutePath
+        pb.environment()["NOVABASE_ANDROID"] = "1"
         pb.redirectErrorStream(true)
         pb.redirectOutput(ProcessBuilder.Redirect.PIPE)
         val proc = pb.start()

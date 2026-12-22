@@ -292,7 +292,7 @@ class DeploymentEngine(
             tmp.delete()
             stage = "swap"
             progress?.stageStart(pid, "swap")
-            supervisor.stop(deployment.id)
+            supervisor.stopForRedeploy(deployment.id)
             try {
                 if (dir.exists() && !dir.renameTo(backup)) {
                     throw IllegalStateException("could not set the old tree aside")
@@ -316,9 +316,7 @@ class DeploymentEngine(
                     backup.renameTo(dir)
                 }
                 if (startAfter) {
-                    store.loadDeployments()
-                        .firstOrNull { it.id == deployment.id }
-                        ?.let { supervisor.start(it) }
+                    supervisor.startIfDesired(deployment.id)
                 }
                 progress?.fail(pid, stage, e.message ?: "git redeploy failed")
                 throw e
@@ -327,7 +325,7 @@ class DeploymentEngine(
                 backup.deleteRecursively()
                 val loaded = store.loadDeployments()
                     .firstOrNull { it.id == deployment.id } ?: deployment
-                if (startAfter) supervisor.start(loaded)
+                if (startAfter) supervisor.startIfDesired(loaded.id)
                 loaded
             } catch (e: Exception) {
                 progress?.fail(pid, stage, e.message ?: "git redeploy failed")
@@ -533,7 +531,8 @@ class DeploymentEngine(
         val updated = target.copy(
             deletedAt = System.currentTimeMillis(),
             deletedWindowDays = windowDays.coerceIn(1, 30),
-            status = "stopped"
+            status = "stopped",
+            desiredRunning = false
         )
         store.saveDeployments(
             list.map { if (it.id == deploymentId) updated else it }
@@ -549,7 +548,10 @@ class DeploymentEngine(
         val list = store.loadDeployments()
         val target = list.firstOrNull { it.id == deploymentId }
         if (target == null || target.deletedAt == null) return false
-        val updated = target.copy(deletedAt = null, deletedWindowDays = null)
+        val updated = target.copy(
+            deletedAt = null, deletedWindowDays = null,
+            status = "stopped", desiredRunning = false
+        )
         store.saveDeployments(
             list.map { if (it.id == deploymentId) updated else it }
         )

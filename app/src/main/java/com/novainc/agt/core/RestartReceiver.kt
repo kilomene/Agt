@@ -14,13 +14,16 @@ import android.content.Intent
  *    the next watchdog alarm is armed before returning.
  * Combined with START_STICKY and the boot receiver, the host has four
  * independent roads back to life, all respecting a deliberate stop.
+ * Desire is read from durable storage, so a tile stop survives
+ * process death and reboot.
  */
 class RestartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (WatchdogPolicy.shouldRestart(AgtService.userStopped, AgtService.running.value)) {
-            AgtService.start(context)
+        val desired = HostStateStore(context).desiredRunning()
+        if (WatchdogPolicy.shouldRestart(desired, AgtService.running.value)) {
+            AgtService.startIfDesired(context)
         }
-        if (!AgtService.userStopped) {
+        if (desired != false) {
             AgtService.armWatchdog(context)
         }
     }

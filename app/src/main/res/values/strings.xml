@@ -2,4 +2,15 @@
 <resources>
     <string name="app_name">Agt</string>
     <string name="widget_desc">AGT host status: online state, tunnel, and running deployments at a glance.</string>
+    <string name="tile_label">AGT</string>
+    <string name="tile_hint_title">AGT is running</string>
+    <string name="tile_hint_body">A tap never stops AGT, so a stray tap cannot take NovaBase and MiddleSchools offline. Hold the tile to open the stop screen.</string>
+    <string name="tile_stop_title">Stop AGT?</string>
+    <string name="tile_stop_body">Stopping AGT takes NovaBase, MiddleSchools, every deployment, and the tunnel offline until you start AGT again.</string>
+    <string name="tile_stopped_title">AGT is stopped</string>
+    <string name="tile_stopped_body">The host is stopped. Start it here or tap the AGT tile in the Control Center.</string>
+    <string name="tile_keep_running">Keep running</string>
+    <string name="tile_stop_confirm">Stop AGT</string>
+    <string name="tile_start">Start AGT</string>
+    <string name="tile_close">Close</string>
 </resources>

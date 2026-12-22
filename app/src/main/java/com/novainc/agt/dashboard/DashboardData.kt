@@ -64,7 +64,7 @@ data class TimelineEvent(
 
 /** One connection on the Overview's Connections row: the
  * three legs the app stands on (the Cloudflare tunnel,
- * Firebase, and the PocketBase desk), each with the state
+ * Firebase, and the NovaBase desk), each with the state
  * its own leg reports at render time and a plain detail
  * line. An empty state means the leg did not answer, and
  * the page shows it as unknown rather than guessing. */
@@ -197,7 +197,7 @@ interface DashboardData {
     fun domains(): DomainsView = DomainsView("", "", "", emptyList())
 
     /** The Overview's Connections row: the tunnel, Firebase
-     * and the PocketBase desk, each in the state its own leg
+     * and the NovaBase desk, each in the state its own leg
      * reports. A data source with no legs wired answers an
      * empty list and the Overview renders no row. */
     fun connections(): List<ConnectionView> = emptyList()
@@ -733,7 +733,7 @@ class RuntimeDashboardData(
      * page shows as unknown. The leg enum names become
      * plain lowercase words (CONNECTED reads "connected",
      * NOT_CONFIGURED reads "not configured"). Supabase is
-     * not among them: the PocketBase desk replaced it. */
+     * not among them: the NovaBase desk replaced it. */
     override fun connections(): List<ConnectionView> {
         fun legState(read: () -> String): String =
             try {
@@ -758,7 +758,7 @@ class RuntimeDashboardData(
                 detail = "wake, presence and the spec pointer"
             ),
             ConnectionView(
-                name = "PocketBase",
+                name = "NovaBase",
                 state = legState(deskState),
                 detail = "the desk inside this app: mailbox, reports and specs"
             )
