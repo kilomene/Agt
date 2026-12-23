@@ -102,6 +102,8 @@ class MeshStore(
     @Volatile
     private var cachedSeed: ByteArray? = null
 
+    private var recordCache: Pair<String, Record>? = null
+
     init {
         dir.mkdirs()
     }
@@ -511,10 +513,35 @@ class MeshStore(
 
     // Record file
 
+    private fun copyRecord(source: Record): Record = Record(
+        familyId = source.familyId,
+        familyName = source.familyName,
+        seq = source.seq,
+        seen = source.seen.toMutableMap(),
+        peers = source.peers.toMutableList(),
+        pairingNonces = source.pairingNonces.toMutableMap(),
+        fleetSeen = source.fleetSeen.toMutableList()
+    )
+
+    private fun recordStamp(): String =
+        if (recordFile.isFile) {
+            recordFile.length().toString() + ":" +
+                recordFile.lastModified()
+        } else {
+            "missing"
+        }
+
     private fun readRecord(): Record {
+        val stamp = recordStamp()
+        recordCache?.takeIf { it.first == stamp }?.let {
+            return copyRecord(it.second)
+        }
         val record = Record()
-        if (!recordFile.isFile) return record
-        return try {
+        if (!recordFile.isFile) {
+            recordCache = stamp to copyRecord(record)
+            return record
+        }
+        val parsed = try {
             val obj = JsonParser.parseString(
                 recordFile.readText()
             ).asJsonObject
@@ -580,6 +607,8 @@ class MeshStore(
         } catch (e: Exception) {
             Record()
         }
+        recordCache = stamp to copyRecord(parsed)
+        return parsed
     }
 
     private fun peerFrom(obj: JsonObject): MeshPeer? {
@@ -660,6 +689,7 @@ class MeshStore(
             tmp.delete()
         }
         ownerOnly(recordFile)
+        recordCache = recordStamp() to copyRecord(record)
         val mirror = familyMirrorFile
         if (mirror != null && record.familyId.isNotBlank()) {
             try {

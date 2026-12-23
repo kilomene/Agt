@@ -35,6 +35,7 @@ data class TelemetrySnapshot(
 /** CPU load from /proc/stat deltas. The pure math is separated so it
  * can be unit tested without a device. */
 object CpuSampler {
+    private val WHITESPACE = Regex("\\s+")
     private var prev: LongArray? = null
 
     /** Percent busy between two /proc/stat cpu lines, 0..100.
@@ -52,7 +53,7 @@ object CpuSampler {
     }
 
     fun parseCpuLine(line: String): LongArray? {
-        val parts = line.trim().split(Regex("\\s+"))
+        val parts = line.trim().split(WHITESPACE)
         if (parts.size < 6 || parts[0] != "cpu") return null
         return try {
             LongArray(parts.size - 1) { i -> parts[i + 1].toLong() }

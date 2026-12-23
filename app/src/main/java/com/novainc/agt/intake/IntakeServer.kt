@@ -17,6 +17,7 @@ import java.net.Socket
 import java.util.Collections
 import com.novainc.agt.core.AcceptGuard
 import com.novainc.agt.core.BoundedConnectionPool
+import com.novainc.agt.core.ResidualCounters
 
 /**
  * The desk intake door: a plain socket HTTP server inside
@@ -215,9 +216,15 @@ class IntakeServer(
 
     private fun serve(client: Socket) {
         active += client
+        val counterStarted = System.nanoTime()
+        var counterName = "intake.unknown"
+        var counterBytes = 0L
         try {
             client.soTimeout = SOCKET_TIMEOUT_MS
             val request = readRequest(client.getInputStream()) ?: return
+            counterName = "intake." + request.method + " " +
+                request.path.take(48)
+            counterBytes = request.bodyText.length.toLong()
             val result = try {
                 route(request)
             } catch (e: Exception) {
@@ -229,6 +236,12 @@ class IntakeServer(
             // A dead or malformed connection ends quietly:
             // there is nobody left to answer.
         } finally {
+            ResidualCounters.record(
+                counterName,
+                durationMs =
+                    (System.nanoTime() - counterStarted) / 1_000_000L,
+                bytes = counterBytes
+            )
             try { client.close() } catch (ignored: Exception) { }
             active -= client
         }

@@ -5,6 +5,7 @@ import com.google.gson.JsonObject
 import com.novainc.agt.core.AgtConfig
 import com.novainc.agt.core.AgtStore
 import com.novainc.agt.core.CadencePolicy
+import com.novainc.agt.core.ResidualCounters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -205,6 +206,7 @@ class FirebaseLeg(
         loop = scope.launch(Dispatchers.IO) {
             var cycle = 0
             while (isActive) {
+                ResidualCounters.record("loop.firebase")
                 val settings = store.loadSettings()
                 val custom = settings.firebaseToken
                 if (custom != lastCustomToken) {
@@ -246,10 +248,12 @@ class FirebaseLeg(
                     if (presenceCycle) {
                         lastPresenceAtMs = nowMs
                         val t0 = System.currentTimeMillis()
-                        writePresence(
-                            deviceId, token, telemetry(),
-                            settings.nodeTunnelHostname
-                        )
+                        ResidualCounters.timed("firebase.presence") {
+                            writePresence(
+                                deviceId, token, telemetry(),
+                                settings.nodeTunnelHostname
+                            )
+                        }
                         _latencyMs.value = System.currentTimeMillis() - t0
                         // The write landed: the key is proven right
                         // now, before the doorbell and alert reads

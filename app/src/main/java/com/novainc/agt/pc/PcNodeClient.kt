@@ -3,6 +3,7 @@ package com.novainc.agt.pc
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.novainc.agt.core.ResidualCounters
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -1538,6 +1539,9 @@ class PcNodeClient(
             }
             relaySeenNonces[seenKey] = now + RELAY_FRESH_MS
         }
+        ResidualCounters.record(
+            "relay." + plain.text("action").take(32)
+        )
         return when (plain.text("action")) {
             "heartbeat" -> {
                 synchronized(relayLock) {

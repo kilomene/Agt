@@ -70,6 +70,7 @@ class VaultStore(context: Context) {
 
     private val root = File(context.filesDir, "agt/vault").apply { mkdirs() }
     private val lock = Any()
+    private var allValuesCache: Pair<String, List<String>>? = null
 
     private fun agentDir(agentId: String): File =
         File(root, VaultNames.dirName(agentId)).apply { mkdirs() }
@@ -171,6 +172,7 @@ class VaultStore(context: Context) {
             entry.addProperty("updatedAt", now)
             meta.add(name, entry)
             saveMeta(agentId, meta)
+            allValuesCache = null
             return true
         }
     }
@@ -208,6 +210,7 @@ class VaultStore(context: Context) {
                 val meta = loadMeta(agentId)
                 meta.remove(name)
                 saveMeta(agentId, meta)
+                allValuesCache = null
             }
             return existed
         }
@@ -223,6 +226,7 @@ class VaultStore(context: Context) {
             val dir = agentDir(agentId)
             dir.listFiles()?.forEach { f -> if (f.isFile) shred(f) }
             dir.deleteRecursively()
+            allValuesCache = null
             deleteKey(agentId)
         }
     }
@@ -237,14 +241,35 @@ class VaultStore(context: Context) {
     /** Every value in every vault, for the redactor ONLY: the
      * list is used to REMOVE values from outgoing text, and is
      * never itself returned, stored, or logged anywhere. */
-    fun allValues(): List<String> {
+    fun allValues(): List<String> = synchronized(lock) {
+        // Redaction asks once per outgoing log line. The
+        // old road listed every vault and decrypted every
+        // secret for every line. A stamp of record names,
+        // sizes and write times keeps the removal list
+        // exact while unchanged records decrypt once.
+        val stamp = buildString {
+            for (agent in agentIds()) {
+                for (name in names(agent)) {
+                    val file = recordFile(agent, name)
+                    append(agent).append('/').append(name)
+                        .append(':').append(file.length())
+                        .append(':').append(file.lastModified())
+                        .append(';')
+                }
+            }
+        }
+        allValuesCache?.takeIf { it.first == stamp }?.let {
+            return@synchronized it.second
+        }
         val out = mutableListOf<String>()
         for (agent in agentIds()) {
             for (name in names(agent)) {
                 get(agent, name)?.let { out.add(it) }
             }
         }
-        return out
+        val values = out.toList()
+        allValuesCache = stamp to values
+        values
     }
 
     /** Overwrite a file with zeros, then delete it: a shredded

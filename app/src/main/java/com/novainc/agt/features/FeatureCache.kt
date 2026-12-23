@@ -134,8 +134,8 @@ class FeatureCache(
      * times in a dark hour. Repeating strict parse, canonical
      * serialization, hash proof and signature proof for the same
      * bytes each time was pure burn. The verdict cache is keyed by
-     * the file name plus SHA256 of the exact bytes, so any changed
-     * byte misses and earns the full proof again. Startup recovery
+     * file name, length and write time, so a changed file earns
+     * the full proof again. Startup recovery
      * still calls [candidates] and re-verifies bodies in full.
      */
     private fun highestVerifiedVersion(): Long {
@@ -153,19 +153,17 @@ class FeatureCache(
                 if (!file.isFile || file.length() > MAX_CACHE_FILE_BYTES) {
                     null
                 } else {
-                    val bytes = file.readBytes()
-                    val digest = MessageDigest.getInstance("SHA-256")
-                        .digest(bytes)
-                        .joinToString("") { "%02x".format(it) }
-                    val key = file.name + ":" + digest
-                    liveKeys += key
+                    val stamp = file.name + ":" + file.length() +
+                        ":" + file.lastModified()
+                    liveKeys += stamp
                     synchronized(watermarkLock) {
-                        if (verifiedWatermarkCache.containsKey(key)) {
-                            verifiedWatermarkCache[key]
+                        if (verifiedWatermarkCache.containsKey(stamp)) {
+                            verifiedWatermarkCache[stamp]
                         } else {
+                            val bytes = file.readBytes()
                             val loaded = loadCandidateBytes(bytes, expected)
                             val version = loaded?.version
-                            verifiedWatermarkCache[key] = version
+                            verifiedWatermarkCache[stamp] = version
                             version
                         }
                     }

@@ -87,7 +87,7 @@ fun DeploymentsScreen(
     val cardHeights = remember { mutableStateMapOf<String, Int>() }
 
     // P2.6: disk reads on the IO dispatcher, 5 second cadence.
-    LaunchedEffect(Unit) {
+    VisibleLaunchedEffect(Unit) {
         while (true) {
             val io = withContext(Dispatchers.IO) {
                 Pair(runtime.store.loadDeployments(), runtime.store.loadProcesses())

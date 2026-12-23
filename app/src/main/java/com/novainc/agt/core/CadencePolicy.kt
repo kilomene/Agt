@@ -225,7 +225,10 @@ object CadencePolicy {
 
     /**
      * Wake budget model for one quiet dark hour, counting
-     * loop wakes only. Event roads add nothing while quiet.
+     * named loop wakes and the exact watchdog alarm. Public
+     * door traffic, log pumps, accept threads, Firebase SDK
+     * work and visible screen refresh sit outside this model
+     * and are counted by residual counters instead.
      * Six running deployments is the measured phone shape.
      * The model exists so a future cadence change must face
      * its wake cost in a test, not on the phone. The repin
@@ -252,6 +255,7 @@ object CadencePolicy {
         wakes += hour / gitWatchMs(false)
         wakes += hour / firebaseCycleMs(false, 100)
         wakes += runningDeployments * (hour / deploymentWatchMs(false))
+        wakes += hour / 120_000L
         return wakes
     }
 }

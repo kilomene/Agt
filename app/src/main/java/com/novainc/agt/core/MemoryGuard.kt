@@ -14,6 +14,7 @@ import java.io.File
  */
 object MemoryGuard {
     const val PIN_SCORE = -1000
+    private val WHITESPACE = Regex("\\s+")
 
     data class ProcEntry(
         val pid: Long, val ppid: Long,
@@ -95,6 +96,31 @@ object MemoryGuard {
      * process instead of stat plus status for every pid.
      * Bad lines return null and never fail the scan.
      */
+    /** Tree totals for many roots from one pair of
+     * maps. Relief measured six deployments by rebuilding
+     * both maps six times from the same snapshot. */
+    fun treeRssBytesByRoot(
+        rootPids: Collection<Long>,
+        procs: List<ProcEntry>
+    ): Map<Long, Long> {
+        val byPid = procs.associateBy { it.pid }
+        val byParent = procs.groupBy { it.ppid }
+        return rootPids.distinct().filter { it > 0 }
+            .associateWith { rootPid ->
+                val seen = HashSet<Long>()
+                var total = 0L
+                val stack = ArrayDeque<Long>()
+                stack.add(rootPid)
+                while (stack.isNotEmpty()) {
+                    val pid = stack.removeLast()
+                    if (!seen.add(pid)) continue
+                    byPid[pid]?.let { total += it.rssBytes }
+                    byParent[pid]?.forEach { stack.add(it.pid) }
+                }
+                total
+            }
+    }
+
     fun parseStat(
         pid: Long,
         stat: String,
@@ -105,7 +131,7 @@ object MemoryGuard {
         if (pid <= 0L || open < 0 || close <= open) return null
         val comm = stat.substring(open + 1, close)
         val rest = stat.substring(close + 1).trim()
-            .split(Regex("\\s+"))
+            .split(WHITESPACE)
         val ppid = rest.getOrNull(1)?.toLongOrNull() ?: return null
         val rssPages = rest.getOrNull(21)?.toLongOrNull() ?: 0L
         val rss = if (rssPages > 0L && pageBytes > 0L) {
@@ -224,7 +250,17 @@ object MemoryGuard {
         val expanded = expandCriticalPids(criticalPids, procs)
         val pids = (listOf(self) + expanded).distinct()
         val before = readScore(self)
-        if (allPinned(pids) { readScore(it) }) {
+        val unpinned = pids.filter {
+            val score = readScore(it)
+            score == null || score > PIN_SCORE
+        }
+        ResidualCounters.record(
+            "watchdog.pinCheck", count = pids.size.toLong()
+        )
+        ResidualCounters.record(
+            "watchdog.pinWrite", count = unpinned.size.toLong()
+        )
+        if (unpinned.isEmpty()) {
             return PinResult(
                 attempted = false, selfScore = before,
                 pinnedCount = pids.size,
@@ -234,7 +270,7 @@ object MemoryGuard {
         return try {
             val su = chooseSu { File(it).exists() }
             val proc = ProcessBuilder(
-                su, "-c", pinCommand(pids)
+                su, "-c", pinCommand(unpinned)
             ).redirectErrorStream(true).start()
             val finished = proc.waitFor(
                 10, java.util.concurrent.TimeUnit.SECONDS

@@ -3,6 +3,7 @@ package com.novainc.agt.linux
 import android.content.Context
 import com.novainc.agt.agent.AgentOwnership
 import com.novainc.agt.core.AgentQuotas
+import com.novainc.agt.core.ResidualCounters
 import com.novainc.agt.core.AgtStore
 import com.novainc.agt.core.Deployment
 import com.novainc.agt.core.ProcessRecord
@@ -175,6 +176,25 @@ class ProcessSupervisor(
         fun storedDesiredRunning(deployment: Deployment): Boolean =
             deployment.desiredRunning ?: (deployment.status != "stopped")
 
+        /** Desire to persist beside a status transition.
+         * Explicit desire never changes here. A legacy row
+         * keeps the desire its old status meant when an
+         * internal stop writes stopped, and a move to a
+         * live status records true. This closes the
+         * install teardown road where stopped status
+         * silently turned meant running legacy work into
+         * a deliberate stop. */
+        fun materializedDesiredRunning(
+            deployment: Deployment,
+            newStatus: String
+        ): Boolean = deployment.desiredRunning ?: if (
+            newStatus == "stopped"
+        ) {
+            deployment.status != "stopped"
+        } else {
+            true
+        }
+
         /**
          * The process identity check run before any signal
          * (remediation P0.6): the live process may be signalled
@@ -289,6 +309,7 @@ class ProcessSupervisor(
         if (row.deletedAt != null) return null
         if (!storedDesiredRunning(row)) return null
         if (requireAutoRestart && !row.autoRestart) return null
+        setDesiredRunning(deploymentId, true)
         val admitted = admittedAgentIds
         if (admitted != null) {
             val owner = DeploymentEngine.storedOwner(row)
@@ -311,6 +332,7 @@ class ProcessSupervisor(
         if (row.deletedAt != null || !storedDesiredRunning(row) ||
             !row.autoRestart
         ) return null
+        setDesiredRunning(deployment.id, true)
         return startLocked(row, cancelWatcher = false)
     }
 
@@ -723,6 +745,7 @@ class ProcessSupervisor(
                             )
                     }
                 )
+                ResidualCounters.record("loop.deploymentWatcher")
                 val proc = running[deployment.id] ?: break
                 if (proc.isAlive) {
                     // Earned, not assumed: a process instance that
@@ -886,6 +909,7 @@ class ProcessSupervisor(
             catch (e: Exception) { emptySet() }
         val now = mutableListOf<Deployment>()
         for (d in restoreEligible()) {
+            setDesiredRunning(d.id, true)
             if (shouldDeferRestore(d, lit, charging, d.id in protectedIds)) {
                 if (deferredRestoreIds.add(d.id)) {
                     appendLog(
@@ -1042,6 +1066,9 @@ class ProcessSupervisor(
     }
 
     private fun appendLog(deploymentId: String, text: String) {
+        ResidualCounters.record(
+            "deployment.log", bytes = text.length.toLong()
+        )
         try {
             val file = store.logFileFor(deploymentId)
             // Log rotation (P0.9): a file past the cap is rotated to
@@ -1072,8 +1099,17 @@ class ProcessSupervisor(
     private fun setDeploymentStatus(deploymentId: String, status: String) {
         store.updateDeployments { list ->
             val i = list.indexOfFirst { it.id == deploymentId }
-            if (i >= 0 && list[i].status != status) {
-                list[i] = list[i].copy(status = status)
+            if (i >= 0) {
+                val row = list[i]
+                val desired = materializedDesiredRunning(row, status)
+                if (row.status != status ||
+                    row.desiredRunning != desired
+                ) {
+                    list[i] = row.copy(
+                        status = status,
+                        desiredRunning = desired
+                    )
+                }
             }
         }
     }
@@ -1086,6 +1122,16 @@ class ProcessSupervisor(
         restoreJob?.cancel()
         restoreJob = null
         deferredRestoreIds.clear()
+        store.updateDeployments { list ->
+            for (i in list.indices) {
+                val row = list[i]
+                if (row.desiredRunning == null) {
+                    list[i] = row.copy(
+                        desiredRunning = storedDesiredRunning(row)
+                    )
+                }
+            }
+        }
         val ids = (running.keys + watchers.keys).toSet()
         for (id in ids) stopInternal(id)
         for (job in watchers.values.toList()) job.cancel()

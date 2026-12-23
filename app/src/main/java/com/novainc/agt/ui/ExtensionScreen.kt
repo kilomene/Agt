@@ -63,7 +63,7 @@ fun ExtensionScreen() {
     var total by remember { mutableStateOf(0) }
     var jobs by remember { mutableStateOf(0) }
     var addons by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) {
+    VisibleLaunchedEffect(Unit) {
         while (true) {
             val snap = withContext(Dispatchers.IO) {
                 val deployments = runtime.store.loadDeployments()

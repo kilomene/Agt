@@ -65,7 +65,8 @@ class DeploymentEngine(
             port = port,
             slug = uniqueSlug(name, id, list.map { effectiveSlug(it) }.toSet()),
             owner = owner,
-            secrets = secrets
+            secrets = secrets,
+            desiredRunning = false
         )
         list.add(deployment)
         store.saveDeployments(list)
@@ -214,7 +215,8 @@ class DeploymentEngine(
                     secrets = secrets,
                     gitBranch = ref.branch,
                     autoDeploy = autoDeploy,
-                    gitPollSeconds = gitPollSeconds.coerceAtLeast(MIN_GIT_POLL_SECONDS)
+                    gitPollSeconds = gitPollSeconds.coerceAtLeast(MIN_GIT_POLL_SECONDS),
+                    desiredRunning = false
                 )
                 list.add(created)
                 store.saveDeployments(list)
@@ -482,7 +484,8 @@ class DeploymentEngine(
                 port = port,
                 autoRestart = autoRestart,
                 batteryGuard = batteryGuard,
-                slug = uniqueSlug(name, id, list.map { effectiveSlug(it) }.toSet())
+                slug = uniqueSlug(name, id, list.map { effectiveSlug(it) }.toSet()),
+                desiredRunning = false
             )
             list.add(deployment)
             store.saveDeployments(list)

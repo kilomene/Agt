@@ -127,7 +127,7 @@ fun FeatureScreen(
     // IO dispatcher on a 5 second cadence, never synchronously on
     // the main thread every second. Reads only: nothing here can
     // execute an action.
-    LaunchedEffect(featureId) {
+    VisibleLaunchedEffect(featureId) {
         while (true) {
             val spec = runtime.featureHost.current
             val f = spec?.features?.firstOrNull { it.id == featureId }

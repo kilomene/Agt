@@ -169,6 +169,7 @@ class AgtService : Service() {
             heartbeatJob = scope.launch {
                 var beat = 0
                 while (isActive) {
+                    ResidualCounters.record("loop.heartbeat")
                     beat += 1
                     val upSec = (SystemClock.elapsedRealtime() - startedAtMs) / 1000
                     val runtime = AgtRuntime.get(applicationContext)
@@ -382,6 +383,7 @@ class AgtService : Service() {
                     app, 77, intent,
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
+                ResidualCounters.record("alarm.watchdogArm")
                 val at = System.currentTimeMillis() + WatchdogPolicy.INTERVAL_MS
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                     am.canScheduleExactAlarms()

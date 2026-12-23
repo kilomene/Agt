@@ -261,7 +261,7 @@ fun ConsoleScreen() {
     // runtime and outlive every screen (the pipe-era screen owned
     // its sessions and closed them all on dispose, so navigating
     // away killed every shell; that coupling is removed).
-    LaunchedEffect(activeTab) {
+    VisibleLaunchedEffect(activeTab) {
         while (true) {
             output = sessionFor(activeTab)?.snapshot() ?: ""
             delay(400)

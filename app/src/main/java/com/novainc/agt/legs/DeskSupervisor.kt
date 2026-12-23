@@ -3,6 +3,7 @@ package com.novainc.agt.legs
 import android.content.Context
 import android.system.Os
 import com.novainc.agt.core.AgtConfig
+import com.novainc.agt.core.ResidualCounters
 import com.novainc.agt.linux.NativeLinux
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -232,6 +233,7 @@ class DeskSupervisor(
                     ) {
                         backoffMs = initialBackoffMs
                     }
+                    ResidualCounters.record("loop.deskMonitor")
                     delay(monitorDelayProvider?.invoke() ?: monitorDelayMs)
                     continue
                 }

@@ -74,7 +74,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     var deleted by remember { mutableStateOf<List<Deployment>>(emptyList()) }
     var queued by remember { mutableStateOf<List<QueueEntry>>(emptyList()) }
     var confirmPurgeId by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
+    VisibleLaunchedEffect(Unit) {
         while (true) {
             val io = withContext(Dispatchers.IO) {
                 Pair(
@@ -367,6 +367,47 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }
                 Spacer(Modifier.height(8.dp))
             }
+        }
+        Spacer(Modifier.height(16.dp))
+        AgtCard {
+            Text(
+                "DEVELOPER OPTIONS",
+                color = AgtColors.Gold,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Residual work counters since this app process started. " +
+                    "Count, total milliseconds, longest pass and bytes.",
+                color = AgtColors.TextDim,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            val rows = com.novainc.agt.core.ResidualCounters.snapshot(20)
+            if (rows.isEmpty()) {
+                Text(
+                    "No counter rows yet.",
+                    color = AgtColors.TextDim,
+                    fontSize = 13.sp
+                )
+            }
+            for (row in rows) {
+                StatusRow(
+                    row.name,
+                    "${row.count} / ${row.totalMs}ms / " +
+                        "${row.maxMs}ms / ${row.bytes}B",
+                    AgtColors.TextPrimary
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            GhostButton(
+                "Reset counters",
+                onClick = {
+                    com.novainc.agt.core.ResidualCounters.reset()
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
         Spacer(Modifier.height(16.dp))
         GhostButton("Back", onClick = onBack, modifier = Modifier.fillMaxWidth())

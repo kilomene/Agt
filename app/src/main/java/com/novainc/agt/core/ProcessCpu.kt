@@ -20,6 +20,7 @@ import java.io.File
  */
 object ProcessCpu {
     const val MAX_ROWS: Int = 32
+    private val WHITESPACE = Regex("\\s+")
 
     data class Row(
         val label: String,
@@ -36,7 +37,7 @@ object ProcessCpu {
     fun parseCpuTicks(statText: String): Long? {
         val close = statText.lastIndexOf(')')
         if (close < 0) return null
-        val fields = statText.substring(close + 1).trim().split(Regex("\\s+"))
+        val fields = statText.substring(close + 1).trim().split(WHITESPACE)
         if (fields.size < 13) return null
         val user = fields[11].toLongOrNull() ?: return null
         val system = fields[12].toLongOrNull() ?: return null

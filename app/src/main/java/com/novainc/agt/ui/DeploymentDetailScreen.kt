@@ -71,7 +71,7 @@ fun DeploymentDetailScreen(deploymentId: String, onBack: () -> Unit, onOpenConso
     // dispatcher on a 5 second cadence; the log read in
     // particular used to re-read the whole log file on the main
     // thread every second.
-    LaunchedEffect(Unit) {
+    VisibleLaunchedEffect(Unit) {
         while (true) {
             val io = withContext(Dispatchers.IO) {
                 Triple(

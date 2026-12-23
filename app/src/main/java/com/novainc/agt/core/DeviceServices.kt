@@ -415,6 +415,9 @@ class DeviceServices(
         } else {
             emptyList()
         }
+        val treeRss = MemoryGuard.treeRssBytesByRoot(
+            processes.map { it.pid }, procs
+        )
         val loads = deployments
             .map { deployment ->
                 val record = processes.firstOrNull {
@@ -445,7 +448,8 @@ class DeviceServices(
                 DeploymentLoad(
                     id = deployment.id, name = deployment.name,
                     memoryBytes = if (running) {
-                        rssBytes(record?.pid ?: 0L, procs)
+                        treeRss[record?.pid ?: 0L]
+                            ?.takeIf { it > 0L }
                     } else {
                         null
                     },
@@ -531,6 +535,7 @@ class DeviceServices(
     fun relieve(
         trigger: ReliefTrigger, trimLevel: Int? = null
     ): ReliefResult {
+        val counterStarted = System.nanoTime()
         val settings = settingsStore.load()
         val (total, free) = memoryReading()
         val usedPercent = if (total > 0) {
@@ -609,6 +614,11 @@ class DeviceServices(
             )
         )
         lastRelief = result
+        ResidualCounters.record(
+            "ram.relief." + trigger.name,
+            durationMs =
+                (System.nanoTime() - counterStarted) / 1_000_000L
+        )
         return result
     }
 

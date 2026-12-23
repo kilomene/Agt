@@ -1908,6 +1908,25 @@ class AgtRuntime private constructor(private val context: Context) {
                 })
             } catch (e: Exception) {
             }
+            add("residualCounters", JsonObject().apply {
+                addProperty("startedAtMs", ResidualCounters.startedAtMs())
+                addProperty("shellSessions", shellSessions.size)
+                addProperty(
+                    "shellTranscriptChars",
+                    shellSessions.values.sumOf { it.transcriptLength() }
+                )
+                add("rows", com.google.gson.JsonArray().apply {
+                    ResidualCounters.snapshot(40).forEach { row ->
+                        add(JsonObject().apply {
+                            addProperty("name", row.name)
+                            addProperty("count", row.count)
+                            addProperty("totalMs", row.totalMs)
+                            addProperty("maxMs", row.maxMs)
+                            addProperty("bytes", row.bytes)
+                        })
+                    }
+                })
+            })
             if (!light) try {
                 add("devices", deviceServices.telemetrySummary())
             } catch (e: Exception) { }
@@ -2267,6 +2286,8 @@ class AgtRuntime private constructor(private val context: Context) {
     }
 
     fun watchdogTick() {
+        val counterStarted = System.nanoTime()
+        try {
         val now = System.currentTimeMillis()
         val protectedIds = deviceServices.protectedIds()
         val admitted = try {
@@ -2358,6 +2379,13 @@ class AgtRuntime private constructor(private val context: Context) {
             }
             watchdog.noteHealOutcome(verdict.load, started, now)
             watchdogAudit(deployment.name, verdict.reason, detail, now)
+        }
+        } finally {
+            ResidualCounters.record(
+                "loop.watchdog",
+                durationMs =
+                    (System.nanoTime() - counterStarted) / 1_000_000L
+            )
         }
     }
 
@@ -2498,7 +2526,9 @@ class AgtRuntime private constructor(private val context: Context) {
                     } else {
                         com.novainc.agt.ram.ReliefTrigger.SCREEN_OFF
                     }
-                    deviceServices.relieve(trigger)
+                    ResidualCounters.timed("loop.ram") {
+                        deviceServices.relieve(trigger)
+                    }
                 } catch (e: Exception) { }
             }
         }
@@ -2638,7 +2668,11 @@ class AgtRuntime private constructor(private val context: Context) {
                 // node verifies and adopts any spec already
                 // published for it at once instead of waiting out
                 // the first poll interval on the bundled floor.
-                try { featureFetcher?.poll() } catch (e: Exception) { }
+                try {
+                    ResidualCounters.timed("loop.feature") {
+                        featureFetcher?.poll()
+                    }
+                } catch (e: Exception) { }
                 delay(
                     CadencePolicy.darkDelayMs(
                         screenOn(),
@@ -2660,7 +2694,9 @@ class AgtRuntime private constructor(private val context: Context) {
         triggersJob = scope.launch {
             while (isActive) {
                 try {
-                    gitAutoDeploy.checkOnce()
+                    ResidualCounters.timedSuspend("loop.git") {
+                        gitAutoDeploy.checkOnce()
+                    }
                 } catch (e: Exception) {
                     // A watcher failure is not fatal: the next
                     // pass retries on its normal cadence.
@@ -2720,7 +2756,9 @@ class AgtRuntime private constructor(private val context: Context) {
             var darkSampleCount = 0L
             while (isActive) {
                 try {
-                    runSyncCycle()
+                    ResidualCounters.timedSuspend("loop.sync") {
+                        runSyncCycle()
+                    }
                 } catch (e: Exception) {
                     // Sync failure is not fatal: the next cycle retries.
                 }
@@ -2730,10 +2768,12 @@ class AgtRuntime private constructor(private val context: Context) {
                 try {
                     val lit = screenOn()
                     if (!lit) darkSampleCount += 1
-                    deviceMetricsReader.sampleBackground(
-                        persist = lit ||
-                            darkSampleCount % 3L == 0L
-                    )
+                    ResidualCounters.timed("loop.metrics") {
+                        deviceMetricsReader.sampleBackground(
+                            persist = lit ||
+                                darkSampleCount % 3L == 0L
+                        )
+                    }
                 } catch (e: Exception) { }
                 // Dead accept threads are noticed and
                 // healed on this cadence, and the group
@@ -2743,7 +2783,11 @@ class AgtRuntime private constructor(private val context: Context) {
                 try { groupBalancers.reconcile() } catch (e: Exception) { }
                 if (screenOn() || fleetService.hasDarkWork()) {
                     scope.launch(Dispatchers.IO) {
-                        try { fleetService.tick() }
+                        try {
+                            ResidualCounters.timed("loop.fleet") {
+                                fleetService.tick()
+                            }
+                        }
                         catch (e: Exception) { }
                     }
                 }

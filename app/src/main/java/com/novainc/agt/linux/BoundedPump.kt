@@ -215,6 +215,9 @@ class RotatingLogSink(
     private var writesSinceSync: Int = 0
 
     fun writeLine(line: String) {
+        com.novainc.agt.core.ResidualCounters.record(
+            "log.sink", bytes = line.length.toLong() + 1L
+        )
         synchronized(lock) {
             try {
                 val bytes = (line + "\n").toByteArray(Charsets.UTF_8)

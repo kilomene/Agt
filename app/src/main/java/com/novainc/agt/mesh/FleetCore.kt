@@ -4,6 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.novainc.agt.core.ResidualCounters
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
@@ -261,6 +262,7 @@ data class FleetQueueItem(
 class FleetQueueStore(private val dir: File) {
     private val file = File(dir, "fleet_queue.json")
     private val auditFile = File(dir, "fleet_audit.jsonl")
+    private var queueCache: Pair<String, List<FleetQueueItem>>? = null
 
     init { dir.mkdirs() }
 
@@ -369,9 +371,32 @@ class FleetQueueStore(private val dir: File) {
         emptyList()
     }
 
+    private fun queueStamp(): String =
+        if (file.isFile) {
+            file.length().toString() + ":" + file.lastModified()
+        } else {
+            "missing"
+        }
+
+    private fun copyItems(
+        items: List<FleetQueueItem>
+    ): List<FleetQueueItem> = items.map { item ->
+        item.copy(
+            envelope = item.envelope.deepCopy(),
+            result = item.result?.deepCopy()
+        )
+    }
+
     private fun read(): List<FleetQueueItem> {
-        if (!file.isFile) return emptyList()
-        return try {
+        val stamp = queueStamp()
+        queueCache?.takeIf { it.first == stamp }?.let {
+            return copyItems(it.second)
+        }
+        if (!file.isFile) {
+            queueCache = stamp to emptyList()
+            return emptyList()
+        }
+        val parsed = try {
             val root = JsonParser.parseString(file.readText())
             if (!root.isJsonArray) return emptyList()
             root.asJsonArray.mapNotNull {
@@ -384,6 +409,8 @@ class FleetQueueStore(private val dir: File) {
         } catch (e: Exception) {
             emptyList()
         }
+        queueCache = stamp to copyItems(parsed)
+        return parsed
     }
 
     private fun write(items: List<FleetQueueItem>) {
@@ -398,6 +425,7 @@ class FleetQueueStore(private val dir: File) {
             tmp.delete()
         }
         ownerOnly(file)
+        queueCache = queueStamp() to copyItems(items)
     }
 
     private fun ownerOnly(target: File) {

@@ -3,6 +3,7 @@ package com.novainc.agt.legs
 import android.content.Context
 import com.novainc.agt.core.AgtConfig
 import com.novainc.agt.core.CadencePolicy
+import com.novainc.agt.core.ResidualCounters
 import com.novainc.agt.linux.BoundedPump
 import com.novainc.agt.linux.ProcessGuard
 import kotlinx.coroutines.CoroutineScope
@@ -120,6 +121,9 @@ class TunnelLeg(
     /** Queue one tunnel log line. The reader never touches
      * the disk, so a slow write can never stall it. */
     private fun appendTunnelLog(line: String) {
+        ResidualCounters.record(
+            "tunnel.log", bytes = line.length.toLong() + 1L
+        )
         ensureLogWriter()
         logQueue.offer(line)
     }
@@ -499,7 +503,9 @@ class TunnelLeg(
                             "Connected as ${hostnameProvider()}"
                         probeFailures = 0
                     }
-                    val probe = probeEdge(protocol)
+                    val probe = ResidualCounters.timed("tunnel.probe") {
+                        probeEdge(protocol)
+                    }
                     if (!generation.isCurrent(gen) || stopped) break
                     if (probe.reachable) {
                         probe.latencyMs?.let { _latencyMs.value = it }

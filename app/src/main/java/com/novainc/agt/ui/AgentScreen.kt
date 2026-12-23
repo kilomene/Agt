@@ -82,7 +82,7 @@ fun AgentScreen(onOpenConsole: () -> Unit, onSettings: () -> Unit) {
     val serviceRunning by AgtService.running.collectAsState()
 
     // P2.6: disk reads on the IO dispatcher, 5 second cadence.
-    LaunchedEffect(Unit) {
+    VisibleLaunchedEffect(Unit) {
         while (true) {
             val io = withContext(Dispatchers.IO) {
                 val settings = runtime.store.loadSettings()

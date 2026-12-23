@@ -12,6 +12,7 @@ import java.security.SecureRandom
 import java.util.Collections
 import com.novainc.agt.core.AcceptGuard
 import com.novainc.agt.core.BoundedConnectionPool
+import com.novainc.agt.core.ResidualCounters
 
 /**
  * The dashboard's web server (deploy platform, item 15):
@@ -370,9 +371,15 @@ class DashboardServer(
 
     private fun serve(client: Socket) {
         active += client
+        val counterStarted = System.nanoTime()
+        var counterName = "dashboard.unknown"
+        var counterBytes = 0L
         try {
             client.soTimeout = SOCKET_TIMEOUT_MS
             val request = readRequest(client.getInputStream()) ?: return
+            counterName = "dashboard." + request.method + " " +
+                request.path.take(48)
+            counterBytes = request.rawBody.length.toLong()
             val routed = try {
                 route(request, client.inetAddress?.hostAddress ?: "unknown")
             } catch (e: Exception) {
@@ -382,11 +389,18 @@ class DashboardServer(
             val response = fragmentIfAsked(
                 request, withSpaceBar(request, routed)
             )
+            counterBytes += response.body.length.toLong()
             writeResponse(client, response)
         } catch (e: Exception) {
             // A dead or malformed connection ends quietly:
             // there is nobody left to answer.
         } finally {
+            ResidualCounters.record(
+                counterName,
+                durationMs =
+                    (System.nanoTime() - counterStarted) / 1_000_000L,
+                bytes = counterBytes
+            )
             try { client.close() } catch (ignored: Exception) { }
             active -= client
         }

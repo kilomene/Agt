@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.novainc.agt.core.AgtRuntime
+import com.novainc.agt.ui.VisibleLaunchedEffect
 import com.novainc.agt.features.ActionExecutor
 import com.novainc.agt.features.ActionModifiers
 import com.novainc.agt.features.DataEnv
@@ -231,7 +232,7 @@ private fun AgtApp() {
     // with the UI's own streams; a five second tick keeps their
     // counts live on the same cadence the screens refresh at.
     var badgeTick by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) {
+    VisibleLaunchedEffect(Unit) {
         while (true) {
             delay(5000)
             badgeTick++
@@ -1018,7 +1019,7 @@ internal fun HomeScreen(
     var featureSpec by remember {
         mutableStateOf(runtime.featureHost.current)
     }
-    LaunchedEffect(Unit) {
+    VisibleLaunchedEffect(Unit) {
         // The host starts itself: opening the app is enough. Linux
         // extraction and every leg come up inside the service with no
         // setup steps left for the owner.

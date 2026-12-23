@@ -157,6 +157,8 @@ class ShellSession(private val starter: () -> ShellProcess) {
 
     fun snapshot(): String = synchronized(lock) { output.toString() }
 
+    fun transcriptLength(): Int = synchronized(lock) { output.length }
+
     fun close() {
         closed = true
         synchronized(lock) { (lock as Object).notifyAll() }

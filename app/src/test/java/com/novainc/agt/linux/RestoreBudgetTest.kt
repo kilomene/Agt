@@ -111,4 +111,36 @@ class RestoreBudgetTest {
             )
         )
     }
+
+    @Test
+    fun legacyDesireMaterializesThroughInternalStop() {
+        val legacyUp = deployment("novabase", "python3 bot.py")
+            .copy(status = "running", desiredRunning = null)
+        assertTrue(
+            ProcessSupervisor.materializedDesiredRunning(
+                legacyUp, "stopped"
+            )
+        )
+        val legacyDown = legacyUp.copy(status = "stopped")
+        assertFalse(
+            ProcessSupervisor.materializedDesiredRunning(
+                legacyDown, "stopped"
+            )
+        )
+        assertTrue(
+            ProcessSupervisor.materializedDesiredRunning(
+                legacyDown, "starting"
+            )
+        )
+        assertFalse(
+            ProcessSupervisor.materializedDesiredRunning(
+                legacyUp.copy(desiredRunning = false), "running"
+            )
+        )
+        assertTrue(
+            ProcessSupervisor.materializedDesiredRunning(
+                legacyDown.copy(desiredRunning = true), "stopped"
+            )
+        )
+    }
 }

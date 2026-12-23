@@ -142,7 +142,7 @@ fun ShellScreen(
     // dispatcher on a 5 second cadence, never synchronously on
     // the main thread every second. Reads only: nothing here can
     // execute an action.
-    LaunchedEffect(screenId, params) {
+    VisibleLaunchedEffect(screenId, params) {
         while (true) {
             val spec = runtime.featureHost.current
             val s = spec?.activeShell?.screens?.get(screenId)

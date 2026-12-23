@@ -10,6 +10,7 @@ import com.novainc.agt.core.AgtSettings
 import com.novainc.agt.core.AgtStore
 import com.novainc.agt.core.InstanceGroup
 import com.novainc.agt.core.NotifyKind
+import com.novainc.agt.core.ResidualCounters
 import com.novainc.agt.core.JobFeedEntry
 import com.novainc.agt.addons.AddonManifest
 import com.novainc.agt.addons.AddonStore
@@ -139,7 +140,12 @@ class JobEngine(
                 try {
                     val hid = hostId
                     if (hid != null && desk.configured) {
-                        val jobs = desk.pollJobs(hid)
+                        val jobs = ResidualCounters.timedSuspend("jobs.poll") {
+                            desk.pollJobs(hid)
+                        }
+                        ResidualCounters.record(
+                            "jobs.picked", count = jobs.size.toLong()
+                        )
                         lastPollError = null
                         for (job in jobs) handle(job)
                     }
@@ -180,6 +186,7 @@ class JobEngine(
     private suspend fun handle(job: JsonObject) {
         val jobId = job.get("id").asString
         val kind = job.get("kind").asString
+        ResidualCounters.record("jobs.kind." + kind)
         val payload = job.getAsJsonObject("payload")
         val signature = job.get("signature")?.takeIf { !it.isJsonNull }?.asString
         // Idempotency gate: a job executes exactly once. If this
