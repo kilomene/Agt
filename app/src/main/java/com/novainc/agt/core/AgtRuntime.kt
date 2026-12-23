@@ -2178,10 +2178,9 @@ class AgtRuntime private constructor(private val context: Context) {
             // successful sync proves connectivity), and evaluate
             // the active spec's declarative monitors.
             try { deployEngine.purgeExpired() } catch (e: Exception) { }
-            // Balancer convergence on the same cadence: a group
-            // created while its port was taken gets its listener
-            // once the port frees, with no restart.
-            try { groupBalancers.reconcile() } catch (e: Exception) { }
+            // Balancer convergence rides the sync loop wrapper
+            // once per cycle, including cycles where desk sync
+            // itself failed, so it is not repeated here.
             try {
                 featureExecutor.drainQueue { featureHost.current }
             } catch (e: Exception) { }

@@ -1,6 +1,7 @@
 package com.novainc.agt.features
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -132,5 +133,26 @@ class FeatureCacheWatermarkTest {
         val meta = StrictJson.parseObject(File(dir(), "meta.json").readText())
         assertEquals(42L, meta.get("watermark").asLong)
         assertEquals(42L, cache.watermark())
+    }
+
+    @Test
+    fun watermarkVerdictCacheSkipsRepeatProofButNotChangedBytes() {
+        var verifyCalls = 0
+        val cache = FeatureCache(dir(), FeatureTestSupport.DEVICE) { body, sig ->
+            verifyCalls += 1
+            FeatureVerifier.verifyMainOnly(
+                body, sig, FeatureTestSupport.mainPubB64
+            )
+        }
+        publish(cache, 7)
+        File(dir(), "meta.json").writeText("not json at all")
+        assertEquals(7L, cache.watermark())
+        val afterFirst = verifyCalls
+        assertTrue(afterFirst > 0)
+        assertEquals(7L, cache.watermark())
+        assertEquals(afterFirst, verifyCalls)
+        // Changed bytes earn the full proof again and fail it.
+        File(dir(), "spec-7.json").writeText("garbage{{{")
+        assertEquals(0L, cache.watermark())
     }
 }

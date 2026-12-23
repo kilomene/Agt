@@ -4,6 +4,7 @@ import com.google.gson.JsonObject
 import com.novainc.agt.agent.JobEngine
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 
 /** Cache publication failed; the previously published state is intact. */
 class FeatureCacheException(message: String) : Exception(message)
@@ -51,6 +52,9 @@ class FeatureCache(
     private val deviceId: String,
     private val verify: (JsonObject, String) -> Boolean
 ) {
+    private val watermarkLock = Any()
+    private val verifiedWatermarkCache = mutableMapOf<String, Long?>()
+
     private fun specFile(version: Long) = File(dir, "spec-$version.json")
     private fun pointerFile() = File(dir, "current.txt")
     private fun metaFile() = File(dir, "meta.json")
@@ -118,8 +122,63 @@ class FeatureCache(
         } catch (e: Exception) {
             // Corrupt meta is ignored; reconstruction below decides.
         }
-        val highestVerified = candidates().maxOfOrNull { it.version } ?: 0L
+        val highestVerified = highestVerifiedVersion()
         return maxOf(metaValue, highestVerified)
+    }
+
+
+    /**
+     * Highest verified cached version for watermark reads.
+     *
+     * Telemetry and feature polling ask for the watermark many
+     * times in a dark hour. Repeating strict parse, canonical
+     * serialization, hash proof and signature proof for the same
+     * bytes each time was pure burn. The verdict cache is keyed by
+     * the file name plus SHA256 of the exact bytes, so any changed
+     * byte misses and earns the full proof again. Startup recovery
+     * still calls [candidates] and re-verifies bodies in full.
+     */
+    private fun highestVerifiedVersion(): Long {
+        val files = try {
+            dir.listFiles { f -> SPEC_FILE.matches(f.name) } ?: emptyArray()
+        } catch (e: Exception) {
+            emptyArray()
+        }
+        var highest = 0L
+        val liveKeys = mutableSetOf<String>()
+        for (file in files) {
+            val expected = SPEC_FILE.matchEntire(file.name)
+                ?.groupValues?.get(1)?.toLongOrNull() ?: continue
+            val verdict = try {
+                if (!file.isFile || file.length() > MAX_CACHE_FILE_BYTES) {
+                    null
+                } else {
+                    val bytes = file.readBytes()
+                    val digest = MessageDigest.getInstance("SHA-256")
+                        .digest(bytes)
+                        .joinToString("") { "%02x".format(it) }
+                    val key = file.name + ":" + digest
+                    liveKeys += key
+                    synchronized(watermarkLock) {
+                        if (verifiedWatermarkCache.containsKey(key)) {
+                            verifiedWatermarkCache[key]
+                        } else {
+                            val loaded = loadCandidateBytes(bytes, expected)
+                            val version = loaded?.version
+                            verifiedWatermarkCache[key] = version
+                            version
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                null
+            }
+            if (verdict != null && verdict > highest) highest = verdict
+        }
+        synchronized(watermarkLock) {
+            verifiedWatermarkCache.keys.retainAll(liveKeys)
+        }
+        return highest
     }
 
     /** The version the pointer names, or null when missing/corrupt. */
@@ -178,7 +237,21 @@ class FeatureCache(
     private fun loadCandidate(file: File, expectedVersion: Long): CachedSpec? {
         return try {
             if (file.length() > MAX_CACHE_FILE_BYTES) return null
-            val wrapper = StrictJson.parseObject(file.readText(Charsets.UTF_8))
+            loadCandidateBytes(file.readBytes(), expectedVersion)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun loadCandidateBytes(
+        bytes: ByteArray,
+        expectedVersion: Long
+    ): CachedSpec? {
+        return try {
+            if (bytes.size > MAX_CACHE_FILE_BYTES) return null
+            val wrapper = StrictJson.parseObject(
+                String(bytes, Charsets.UTF_8)
+            )
             val body = wrapper.get("body")?.takeIf { it.isJsonObject }?.asJsonObject
                 ?: return null
             val signature = wrapper.get("signature")?.takeIf {

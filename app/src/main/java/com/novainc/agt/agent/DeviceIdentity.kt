@@ -36,6 +36,9 @@ class DeviceIdentity(context: Context, private val store: AgtStore) {
     @Volatile
     private var cachedSeed: ByteArray? = null
 
+    @Volatile
+    private var cachedPublicKey: ByteArray? = null
+
     private fun seed(): ByteArray {
         cachedSeed?.let { return it }
         val loaded = loadOrCreateSeed()
@@ -75,8 +78,16 @@ class DeviceIdentity(context: Context, private val store: AgtStore) {
         keyFile.writeBytes(seed)
     }
 
-    /** The raw 32-byte public key for this host. */
-    fun publicKeyBytes(): ByteArray = derivePublicKey(seed())
+    /** The raw 32-byte public key for this host. Derived once
+     * per process and copied on return, because telemetry asks
+     * for it on every build and Ed25519 derivation is real work
+     * for a value that cannot change while the seed stands. */
+    fun publicKeyBytes(): ByteArray {
+        cachedPublicKey?.let { return it.copyOf() }
+        val derived = derivePublicKey(seed())
+        cachedPublicKey = derived
+        return derived.copyOf()
+    }
 
     /** The wire form the app has always published: base64 (no
      * padding) of the X.509 SubjectPublicKeyInfo encoding. */
