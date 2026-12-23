@@ -144,7 +144,14 @@ object TunnelPlan {
     enum class LineMeaning { REGISTERED, DROPPED, TROUBLE, ORIGIN_ERROR, OTHER }
 
     fun classifyLine(line: String): LineMeaning {
-        val lower = line.lowercase()
+        if (line.contains("Registered tunnel connection")) {
+            return LineMeaning.REGISTERED
+        }
+        val lower = if (line.any { it.isUpperCase() }) {
+            line.lowercase()
+        } else {
+            line
+        }
         val localOrigin = lower.contains("127.0.0.1") ||
             lower.contains("localhost") ||
             lower.contains("[::1]")
@@ -159,8 +166,6 @@ object TunnelPlan {
                     lower.contains("unreachable")
                 ))
         return when {
-            line.contains("Registered tunnel connection") ->
-                LineMeaning.REGISTERED
             // A request that reached cloudflared and then found
             // nothing listening on a local origin port proves the
             // edge carried traffic. It says nothing bad about the

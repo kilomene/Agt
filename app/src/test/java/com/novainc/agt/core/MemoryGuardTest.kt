@@ -1,6 +1,7 @@
 package com.novainc.agt.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,6 +18,22 @@ class MemoryGuardTest {
         assertEquals(
             (4194300L - 2095656L) * 1024L, truth.swapUsedBytes
         )
+    }
+
+    @Test
+    fun statLineCarriesParentAndResidentBytes() {
+        val fields = mutableListOf("S", "42")
+        repeat(19) { fields.add("0") }
+        fields.add("250")
+        val entry = MemoryGuard.parseStat(
+            99L,
+            "99 (cloud flared) " + fields.joinToString(" ")
+        )
+        assertEquals(42L, entry?.ppid)
+        assertEquals(250L * 4096L, entry?.rssBytes)
+        assertEquals("cloud flared", entry?.comm)
+        assertNull(MemoryGuard.parseStat(99L, "garbage"))
+        assertNull(MemoryGuard.parseStat(0L, "0 (x) S 1"))
     }
 
     @Test

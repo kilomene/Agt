@@ -260,6 +260,17 @@ class PcNodeClient(
     }
 
     private val registryFile = File(dir, "computers.json")
+    private val registryCacheLock = Object()
+    private var registryCacheStamp: String = ""
+    private var registryCache: Pair<List<Stored>, String>? = null
+    private val derivedKeyCache =
+        java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+    private val cachedEcParams: ECParameterSpec by lazy {
+        val generator = KeyPairGenerator.getInstance("EC")
+        generator.initialize(ECGenParameterSpec("secp256r1"), random)
+        (generator.generateKeyPair().public as ECPublicKey).params
+    }
+    private var relayNoncePruneCounter: Int = 0
 
     private fun readStored(file: File): Stored? {
         if (!file.isFile) return null
@@ -459,7 +470,43 @@ class PcNodeClient(
      * registry file holds them all. A lone pair file from
      * an older build reads as the one computer it always
      * was, so upgrading never loses a pair. */
+    private fun registryStamp(): String {
+        fun part(file: File): String =
+            if (file.isFile) {
+                file.lastModified().toString() + ":" +
+                    file.length().toString()
+            } else {
+                "none"
+            }
+        return part(registryFile) + "|" + part(pairFile)
+    }
+
+    /**
+     * Registry reading with stamp discipline. Relay polls
+     * can arrive often while the phone is dark, and each
+     * one used to read and parse the whole registry. The
+     * stamp covers both registry files, and every write
+     * through this client clears the cache at once.
+     */
     private fun readRegistry(): Pair<List<Stored>, String> {
+        val stamp = registryStamp()
+        synchronized(registryCacheLock) {
+            val cached = registryCache
+            if (cached != null && registryCacheStamp == stamp) {
+                return cached
+            }
+        }
+        val fresh = readRegistryUncached()
+        synchronized(registryCacheLock) {
+            if (registryStamp() == stamp) {
+                registryCache = fresh
+                registryCacheStamp = stamp
+            }
+        }
+        return fresh
+    }
+
+    private fun readRegistryUncached(): Pair<List<Stored>, String> {
         if (registryFile.isFile) {
             try {
                 val obj = JsonParser.parseString(
@@ -507,6 +554,10 @@ class PcNodeClient(
      * finds the pair it expects. Owner only, like keys. */
     @Synchronized
     private fun writeRegistry(list: List<Stored>, selectedId: String) {
+        synchronized(registryCacheLock) {
+            registryCache = null
+            registryCacheStamp = ""
+        }
         dir.mkdirs()
         val selected = list.firstOrNull { it.id == selectedId }
             ?: list.firstOrNull()
@@ -1471,7 +1522,15 @@ class PcNodeClient(
             val seenKey = nodeId + ":" + nonceText
             val expiry = relaySeenNonces[seenKey]
             if (expiry != null && expiry > now) refuse()
-            relaySeenNonces.entries.removeAll { it.value <= now }
+            relayNoncePruneCounter += 1
+            if (relaySeenNonces.size >= 128 ||
+                relayNoncePruneCounter >= 64
+            ) {
+                relayNoncePruneCounter = 0
+                relaySeenNonces.entries.removeAll {
+                    it.value <= now
+                }
+            }
             while (relaySeenNonces.size >= MAX_RELAY_SEEN) {
                 val oldest = relaySeenNonces.keys.firstOrNull()
                     ?: break
@@ -1605,13 +1664,24 @@ class PcNodeClient(
         System.arraycopy(raw, start, out, offset + 32 - length, length)
     }
 
-    private fun ecParams(): ECParameterSpec {
-        val generator = KeyPairGenerator.getInstance("EC")
-        generator.initialize(ECGenParameterSpec("secp256r1"), random)
-        return (generator.generateKeyPair().public as ECPublicKey).params
-    }
+    private fun ecParams(): ECParameterSpec = cachedEcParams
 
     private fun deriveKey(stored: Stored): ByteArray {
+        val cacheKey = MessageDigest.getInstance("SHA-256")
+            .digest(
+                stored.phonePrivateKey +
+                    stored.nodePublicKey +
+                    stored.phonePublicKey
+            )
+            .joinToString("") { "%02x".format(it) }
+        derivedKeyCache[cacheKey]?.let { return it.copyOf() }
+        val derived = deriveKeyUncached(stored)
+        if (derivedKeyCache.size >= 16) derivedKeyCache.clear()
+        derivedKeyCache[cacheKey] = derived.copyOf()
+        return derived
+    }
+
+    private fun deriveKeyUncached(stored: Stored): ByteArray {
         val factory = KeyFactory.getInstance("EC")
         val privateKey: PrivateKey = factory.generatePrivate(
             PKCS8EncodedKeySpec(stored.phonePrivateKey)

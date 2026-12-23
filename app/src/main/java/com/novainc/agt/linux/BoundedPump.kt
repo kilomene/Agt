@@ -103,16 +103,19 @@ object BoundedPump {
                     handlerFailures++
                 }
             }
-            while (true) {
-                val n = reader.read(chunk)
-                if (n < 0) break
-                var i = 0
-                while (i < n) {
-                    val c = chunk[i]
-                    i++
-                    if (c == '\n') {
-                        deliver()
-                    } else if (c != '\r') {
+            fun appendSpan(text: String, from: Int, until: Int) {
+                var start = from
+                var end = until
+                if (end > start && text[end - 1] == '\r') end--
+                if (end <= start) return
+                // Carriage returns inside a span keep the old
+                // exact meaning. Ordinary log spans take the
+                // fast road and append in one copy.
+                val carriage = text.indexOf('\r', start)
+                if (carriage in start until end) {
+                    for (i in start until end) {
+                        val c = text[i]
+                        if (c == '\r') continue
                         pending = true
                         if (line.length < cap) {
                             line.append(c)
@@ -120,6 +123,33 @@ object BoundedPump {
                             lineTruncated = true
                         }
                     }
+                    return
+                }
+                pending = true
+                val room = cap - line.length
+                val spanLength = end - start
+                if (room > 0) {
+                    line.append(
+                        text, start,
+                        start + minOf(room, spanLength)
+                    )
+                }
+                if (spanLength > room) lineTruncated = true
+            }
+            while (true) {
+                val n = reader.read(chunk)
+                if (n < 0) break
+                val text = String(chunk, 0, n)
+                var from = 0
+                while (from < n) {
+                    val newline = text.indexOf('\n', from)
+                    if (newline < 0) {
+                        appendSpan(text, from, n)
+                        break
+                    }
+                    appendSpan(text, from, newline)
+                    deliver()
+                    from = newline + 1
                 }
             }
             if (pending || line.isNotEmpty()) deliver()

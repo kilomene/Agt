@@ -180,6 +180,19 @@ class FirebaseLeg(
         }
     }
 
+    private fun firebaseDelayMs(cycle: Int): Long {
+        val lit = screenOn()
+        val interval = CadencePolicy.firebaseCycleMs(lit, cycle)
+        return if (lit || cycle < CadencePolicy.FIREBASE_LAUNCH_FAST_CYCLES) {
+            interval
+        } else {
+            CadencePolicy.darkDelayMs(
+                false, interval, 9_000L,
+                System.currentTimeMillis()
+            )
+        }
+    }
+
     fun start(scope: CoroutineScope, deviceId: String, telemetry: () -> JsonObject) {
         startScope = scope
         startDeviceId = deviceId
@@ -210,7 +223,7 @@ class FirebaseLeg(
                     // still lands instantly through
                     // refreshNow when its job saves it, so
                     // the stretched dark wait costs nothing.
-                    delay(CadencePolicy.firebaseCycleMs(screenOn(), cycle))
+                    delay(firebaseDelayMs(cycle))
                     cycle++
                     continue
                 }
@@ -279,7 +292,7 @@ class FirebaseLeg(
                     // dead-leg reading.
                     _detail.value = e.message ?: "Firebase error"
                 }
-                delay(CadencePolicy.firebaseCycleMs(screenOn(), cycle))
+                delay(firebaseDelayMs(cycle))
             }
         }
     }

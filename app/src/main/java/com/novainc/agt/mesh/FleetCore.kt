@@ -723,6 +723,24 @@ class FleetService(
         return landed
     }
 
+    /**
+     * True when a dark fleet pass can do real work. A
+     * known peer road can carry mailbox work or a stale
+     * greeting. Queued direct work can retry. With
+     * neither, the pass would only reread stores and
+     * discover empty state, so dark sync parks it.
+     * Incoming fleet doors stay instant event roads.
+     */
+    fun hasDarkWork(): Boolean {
+        val peerRoad = peers().any {
+            it.trust != "guest" &&
+                FleetProtocol.cleanEndpoint(it.endpoint)
+                    .isNotEmpty()
+        }
+        if (peerRoad) return true
+        return queue.list().any { it.state == "queued" }
+    }
+
     /** One bounded fleet pass for the sync cadence. Retry due
      * direct work, collect mailbox work, and greet a small
      * number of stale peers so readings stay honest. No

@@ -213,7 +213,14 @@ class AgtService : Service() {
                     if (CadencePolicy.refreshInstruments(screenOn, beat)) {
                         com.novainc.agt.ui.AgtWidget.updateAll(applicationContext)
                     }
-                    delay(CadencePolicy.heartbeatMs(screenOn))
+                    delay(
+                        CadencePolicy.darkDelayMs(
+                            screenOn,
+                            CadencePolicy.heartbeatMs(screenOn),
+                            6_000L,
+                            System.currentTimeMillis()
+                        )
+                    )
                 }
             }
         }

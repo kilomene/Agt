@@ -65,7 +65,7 @@ class AndroidDeviceMetrics(
      * and memory only, no page render needed, so the
      * series build while nobody watches and persist for
      * the next process life. */
-    fun sampleBackground() {
+    fun sampleBackground(persist: Boolean = true) {
         try {
             val am = appContext.getSystemService(Context.ACTIVITY_SERVICE)
                 as? ActivityManager
@@ -82,7 +82,9 @@ class AndroidDeviceMetrics(
         } catch (e: Exception) {
         }
         sampleCounters()
-        seriesFile?.let { MetricSeriesStore.save(it, sampler.snapshot()) }
+        if (persist) seriesFile?.let {
+            MetricSeriesStore.save(it, sampler.snapshot())
+        }
     }
 
     fun read(): DeviceMetrics {

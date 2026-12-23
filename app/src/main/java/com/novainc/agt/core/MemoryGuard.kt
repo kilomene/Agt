@@ -89,6 +89,33 @@ object MemoryGuard {
         return total
     }
 
+    /**
+     * Parse one proc stat line. Resident pages ride in
+     * the same line, so the scan reads one small file per
+     * process instead of stat plus status for every pid.
+     * Bad lines return null and never fail the scan.
+     */
+    fun parseStat(
+        pid: Long,
+        stat: String,
+        pageBytes: Long = 4096L
+    ): ProcEntry? {
+        val open = stat.indexOf('(')
+        val close = stat.lastIndexOf(')')
+        if (pid <= 0L || open < 0 || close <= open) return null
+        val comm = stat.substring(open + 1, close)
+        val rest = stat.substring(close + 1).trim()
+            .split(Regex("\\s+"))
+        val ppid = rest.getOrNull(1)?.toLongOrNull() ?: return null
+        val rssPages = rest.getOrNull(21)?.toLongOrNull() ?: 0L
+        val rss = if (rssPages > 0L && pageBytes > 0L) {
+            rssPages * pageBytes
+        } else {
+            0L
+        }
+        return ProcEntry(pid, ppid, rss, comm)
+    }
+
     fun readProcs(): List<ProcEntry> {
         val out = mutableListOf<ProcEntry>()
         val root = File("/proc")
@@ -98,24 +125,8 @@ object MemoryGuard {
         for (dir in dirs) {
             val pid = dir.name.toLongOrNull() ?: continue
             try {
-                val stat = File(dir, "stat").readText()
-                val close = stat.lastIndexOf(')')
-                if (close < 0) continue
-                val comm = stat.substring(
-                    stat.indexOf('(') + 1, close
-                )
-                val rest = stat.substring(close + 2)
-                    .trim().split(Regex("\\s+"))
-                val ppid = rest.getOrNull(1)?.toLongOrNull() ?: 0L
-                var rss = 0L
-                for (line in File(dir, "status").readLines()) {
-                    if (line.startsWith("VmRSS:")) {
-                        rss = (line.filter { it.isDigit() }
-                            .toLongOrNull() ?: 0L) * 1024L
-                        break
-                    }
-                }
-                out.add(ProcEntry(pid, ppid, rss, comm))
+                parseStat(pid, File(dir, "stat").readText())
+                    ?.let { out.add(it) }
             } catch (e: Exception) {
             }
         }

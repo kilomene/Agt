@@ -155,8 +155,15 @@ class JobEngine(
                 // Unrung fallback pickup is 15 seconds lit
                 // and two minutes dark, the hard power diet
                 // pace, with zero wakes between.
+                val lit = screenOn()
                 val pollMs = com.novainc.agt.core.CadencePolicy
-                    .jobPollMs(screenOn())
+                    .darkDelayMs(
+                        lit,
+                        com.novainc.agt.core.CadencePolicy
+                            .jobPollMs(lit),
+                        8_000L,
+                        System.currentTimeMillis()
+                    )
                 if (!pollRequested.get()) {
                     withTimeoutOrNull(pollMs) { pollSignal.receive() }
                 }

@@ -245,20 +245,54 @@ class DashboardStore(
 
     private val gson = Gson()
     private val lock = Any()
+    private var cacheStamp: String = ""
+    private var cache: DashboardSettings? = null
+
+    private fun stamp(): String =
+        if (file.isFile) {
+            file.lastModified().toString() + ":" +
+                file.length().toString()
+        } else {
+            "none"
+        }
+
+    private fun copySettings(
+        settings: DashboardSettings
+    ): DashboardSettings = settings.copy(
+        sessions = settings.sessions?.toList(),
+        updateRunItems = settings.updateRunItems?.toList(),
+        overviewWidgets = settings.overviewWidgets?.toList(),
+        anonProofs = settings.anonProofs?.toList()
+    )
 
     fun load(): DashboardSettings = synchronized(lock) { loadLocked() }
 
     private fun loadLocked(): DashboardSettings {
-        if (!file.exists()) return DashboardSettings()
-        return try {
-            gson.fromJson(file.readText(), DashboardSettings::class.java)
-                ?: DashboardSettings()
-        } catch (e: Exception) {
-            // A damaged settings file reads as a fresh one:
-            // locked, dark, no sessions. The dashboard fails
-            // closed, never open.
-            DashboardSettings()
+        val stamp = stamp()
+        val cached = cache
+        if (cached != null && cacheStamp == stamp) {
+            return copySettings(cached)
         }
+        val loaded = if (!file.exists()) {
+            DashboardSettings()
+        } else {
+            try {
+                gson.fromJson(
+                    file.readText(),
+                    DashboardSettings::class.java
+                ) ?: DashboardSettings()
+            } catch (e: Exception) {
+                // A damaged settings file reads as a fresh
+                // one: locked, dark, no sessions. The
+                // dashboard fails closed, never open.
+                DashboardSettings()
+            }
+        }
+        if (stamp() == stamp) {
+            cache = copySettings(loaded)
+            cacheStamp = stamp
+        }
+        return loaded
     }
 
     /** Apply one change atomically and persist it. A
@@ -271,6 +305,8 @@ class DashboardStore(
             if (updated !== current) {
                 file.parentFile?.mkdirs()
                 file.writeText(gson.toJson(updated))
+                cache = copySettings(updated)
+                cacheStamp = stamp()
             }
             updated
         }

@@ -22,9 +22,9 @@ package com.novainc.agt.core
  */
 object CadencePolicy {
     /** Heartbeat log line and wake lock check. Dark beats
-     * batch to one log write every five minutes. */
+     * batch to one log write every ten minutes. */
     fun heartbeatMs(screenOn: Boolean): Long =
-        if (screenOn) 5_000L else 300_000L
+        if (screenOn) 5_000L else 600_000L
 
     /** Notification and widget refresh rides every beat
      * with the screen on. In the dark it never rides the
@@ -34,10 +34,10 @@ object CadencePolicy {
         screenOn
 
     /** Feature spec poll fallback. The Firebase pointer is
-     * the fast road; this fallback can sleep ten minutes
+     * the fast road; this fallback can sleep thirty minutes
      * in the dark. */
     fun featurePollMs(screenOn: Boolean): Long =
-        if (screenOn) 15_000L else 600_000L
+        if (screenOn) 15_000L else 1_800_000L
 
     /** Root pin guard. Android rewrites the app memory
      * killer score back to its background value. Lit checks
@@ -108,42 +108,42 @@ object CadencePolicy {
 
     /** Job poll fallback. Doorbell and FCM wake cut the
      * sleep short in any screen state, so the dark fallback
-     * can stretch to five minutes without delaying rung
+     * can stretch to ten minutes without delaying rung
      * jobs. */
     fun jobPollMs(screenOn: Boolean): Long =
-        if (screenOn) 15_000L else 300_000L
+        if (screenOn) 15_000L else 600_000L
 
     /** Desk supervisor monitor pace. Process death is seen
      * at once by process state; the monitor only proves
-     * health, so dark checks stretch to sixty seconds and
+     * health, so dark checks stretch to three minutes and
      * the health probe rides every second dark cycle. */
     fun deskMonitorMs(screenOn: Boolean): Long =
-        if (screenOn) 5_000L else 60_000L
+        if (screenOn) 5_000L else 180_000L
 
     /** Deployment watcher pace per deployment. Lit stays
      * five seconds for earned running promotion. Dark
-     * stretches to sixty seconds; death healing delay in
+     * stretches to three minutes; death healing delay in
      * the dark stays inside the watchdog window. */
     fun deploymentWatchMs(screenOn: Boolean): Long =
-        if (screenOn) 5_000L else 60_000L
+        if (screenOn) 5_000L else 180_000L
 
     /** Git auto deploy watcher pass. Each deployment owns
-     * its due time; the pass itself sleeps ten dark
+     * its due time; the pass itself sleeps thirty dark
      * minutes. */
     fun gitWatchMs(screenOn: Boolean): Long =
-        if (screenOn) 60_000L else 600_000L
+        if (screenOn) 60_000L else 1_800_000L
 
     /**
      * Firebase leg cycle. Screen on keeps the two second
      * doorbell pace. The first cycles after launch also run
      * fast whatever the screen says, so a fresh start proves
      * presence and hears the doorbell at once. In the dark
-     * the cycle stretches to two minutes and the push wake
+     * the cycle stretches to ten minutes and the push wake
      * road carries instant rings, so the doorbell no longer
      * needs a short poll while the phone sleeps.
      *
      * Saving arithmetic for one dark hour: a cycle every
-     * five minutes is 12 cycles, aligned with the five
+     * ten minutes is 6 cycles, aligned with the ten
      * minute presence write. The dark signal read below
      * takes only the small wake node and the alert to
      * feature key range, never the whole host node with
@@ -155,15 +155,15 @@ object CadencePolicy {
         if (screenOn || cycleIndex < FIREBASE_LAUNCH_FAST_CYCLES) {
             2_000L
         } else {
-            300_000L
+            600_000L
         }
 
-    /** Presence write pace. Ten seconds lit, five minutes
+    /** Presence write pace. Ten seconds lit, ten minutes
      * dark. The key renewal road is unchanged: a fresh key
      * still lands through refreshNow the moment its job
      * saves it, at any screen state. */
     fun firebasePresenceMs(screenOn: Boolean): Long =
-        if (screenOn) 10_000L else 300_000L
+        if (screenOn) 10_000L else 600_000L
 
     /** Reads per Firebase cycle. Screen on reads wake,
      * alert and feature pointer as three small nodes. The
@@ -204,6 +204,24 @@ object CadencePolicy {
         val wait = slot - phase
         return if (wait > 0L) wait else wait + intervalMs
     }
+
+    /**
+     * Delay for one loop. Lit pace stays exact. Dark pace
+     * lands on the shared boundary for its interval, with
+     * a small slot so loops sharing a boundary run in one
+     * short cluster instead of waking the phone again and
+     * again across the same minutes. Event roads never
+     * wait for this delay.
+     */
+    fun darkDelayMs(
+        screenOn: Boolean,
+        intervalMs: Long,
+        slotMs: Long,
+        nowMs: Long
+    ): Long =
+        if (screenOn) intervalMs else alignedDelayMs(
+            nowMs, intervalMs, slotMs
+        )
 
     /**
      * Wake budget model for one quiet dark hour, counting

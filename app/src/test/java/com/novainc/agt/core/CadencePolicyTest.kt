@@ -9,9 +9,9 @@ class CadencePolicyTest {
     @Test
     fun screenOffStretchesEveryLoopHard() {
         assertEquals(5_000L, CadencePolicy.heartbeatMs(true))
-        assertEquals(300_000L, CadencePolicy.heartbeatMs(false))
+        assertEquals(600_000L, CadencePolicy.heartbeatMs(false))
         assertEquals(15_000L, CadencePolicy.featurePollMs(true))
-        assertEquals(600_000L, CadencePolicy.featurePollMs(false))
+        assertEquals(1_800_000L, CadencePolicy.featurePollMs(false))
         assertEquals(30_000L, CadencePolicy.syncMs(true))
         assertEquals(600_000L, CadencePolicy.syncMs(false))
         assertEquals(30_000L, CadencePolicy.watchdogMs(true))
@@ -19,13 +19,13 @@ class CadencePolicyTest {
         assertEquals(60_000L, CadencePolicy.tunnelProbeMs(true))
         assertEquals(1_800_000L, CadencePolicy.tunnelProbeMs(false))
         assertEquals(15_000L, CadencePolicy.jobPollMs(true))
-        assertEquals(300_000L, CadencePolicy.jobPollMs(false))
+        assertEquals(600_000L, CadencePolicy.jobPollMs(false))
         assertEquals(5_000L, CadencePolicy.deskMonitorMs(true))
-        assertEquals(60_000L, CadencePolicy.deskMonitorMs(false))
+        assertEquals(180_000L, CadencePolicy.deskMonitorMs(false))
         assertEquals(5_000L, CadencePolicy.deploymentWatchMs(true))
-        assertEquals(60_000L, CadencePolicy.deploymentWatchMs(false))
+        assertEquals(180_000L, CadencePolicy.deploymentWatchMs(false))
         assertEquals(60_000L, CadencePolicy.gitWatchMs(true))
-        assertEquals(600_000L, CadencePolicy.gitWatchMs(false))
+        assertEquals(1_800_000L, CadencePolicy.gitWatchMs(false))
         assertEquals(60_000L, CadencePolicy.ramCheckMs(true))
         assertEquals(600_000L, CadencePolicy.ramCheckMs(false))
     }
@@ -35,22 +35,22 @@ class CadencePolicyTest {
         assertEquals(2_000L, CadencePolicy.firebaseCycleMs(true, 100))
         assertEquals(2_000L, CadencePolicy.firebaseCycleMs(false, 0))
         assertEquals(2_000L, CadencePolicy.firebaseCycleMs(false, 4))
-        assertEquals(300_000L, CadencePolicy.firebaseCycleMs(false, 5))
-        assertEquals(300_000L, CadencePolicy.firebaseCycleMs(false, 100))
+        assertEquals(600_000L, CadencePolicy.firebaseCycleMs(false, 5))
+        assertEquals(600_000L, CadencePolicy.firebaseCycleMs(false, 100))
         assertEquals(10_000L, CadencePolicy.firebasePresenceMs(true))
-        assertEquals(300_000L, CadencePolicy.firebasePresenceMs(false))
+        assertEquals(600_000L, CadencePolicy.firebasePresenceMs(false))
         assertEquals(3, CadencePolicy.firebaseReadsPerCycle(true, 100))
         assertEquals(3, CadencePolicy.firebaseReadsPerCycle(false, 0))
         assertEquals(2, CadencePolicy.firebaseReadsPerCycle(false, 100))
         // One dark hour of arithmetic.
         val darkMs = 60L * 60_000L
-        assertEquals(12L, darkMs / CadencePolicy.firebaseCycleMs(false, 100))
+        assertEquals(6L, darkMs / CadencePolicy.firebaseCycleMs(false, 100))
         assertEquals(
-            24L,
+            12L,
             darkMs / CadencePolicy.firebaseCycleMs(false, 100) *
                 CadencePolicy.firebaseReadsPerCycle(false, 100)
         )
-        assertEquals(12L, darkMs / CadencePolicy.firebasePresenceMs(false))
+        assertEquals(6L, darkMs / CadencePolicy.firebasePresenceMs(false))
         assertEquals(60_000L, CadencePolicy.dashboardPollMs(false, 3_000L))
         assertEquals(3_000L, CadencePolicy.dashboardPollMs(true, 3_000L))
     }
@@ -138,6 +138,20 @@ class CadencePolicyTest {
             60_000L,
             CadencePolicy.alignedDelayMs(62_000L, 60_000L, 2_000L)
         )
+        // Lit pace stays exact. Dark pace lands in the
+        // shared cluster slot for its interval.
+        assertEquals(
+            600_000L,
+            CadencePolicy.darkDelayMs(
+                true, 600_000L, 10_000L, 123_000L
+            )
+        )
+        assertEquals(
+            487_000L,
+            CadencePolicy.darkDelayMs(
+                false, 600_000L, 10_000L, 123_000L
+            )
+        )
         // Bad inputs stay safe.
         assertEquals(0L, CadencePolicy.alignedDelayMs(1L, 0L, 5L))
         assertEquals(
@@ -151,10 +165,10 @@ class CadencePolicyTest {
         // Six running deployments, the measured phone shape.
         // Loop wakes only, one quiet dark hour.
         val wakes = CadencePolicy.darkWakesPerHour(6)
-        assertEquals(514L, wakes)
+        assertEquals(208L, wakes)
         // The pre diet shape woke several thousand times an
         // hour across the same loops. The budget ceiling
         // keeps future cadence changes honest.
-        assertTrue(wakes < 600L)
+        assertTrue(wakes < 250L)
     }
 }

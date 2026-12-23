@@ -131,31 +131,52 @@ class TunnelLeg(
         }
         BoundedPump.guardedThread("agt-tunnel-log") {
             while (true) {
-                val line = try {
+                val first = try {
                     logQueue.take()
                 } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
                     break
                 }
-                writeTunnelLogLine(line)
+                val batch = mutableListOf(first)
+                logQueue.drainTo(batch, 63)
+                writeTunnelLogLines(batch)
             }
         }
     }
 
-    private fun writeTunnelLogLine(line: String) {
+    private var tunnelLogBytes: Long = -1L
+    private var tunnelLogBatches: Int = 0
+
+    private fun writeTunnelLogLines(lines: List<String>) {
         try {
             val file = File(tunnelDir, "tunnel.log")
-            if (file.isFile && file.length() > 256_000L) {
+            tunnelLogBatches += 1
+            if (tunnelLogBytes < 0L || tunnelLogBatches >= 64) {
+                tunnelLogBatches = 0
+                tunnelLogBytes =
+                    if (file.isFile) file.length() else 0L
+            }
+            if (tunnelLogBytes > 256_000L) {
                 val old = File(tunnelDir, "tunnel.log.1")
                 old.delete()
                 file.renameTo(old)
+                tunnelLogBytes = 0L
             }
-            file.appendText(
-                java.text.SimpleDateFormat(
-                    "yyyy-MM-dd HH:mm:ss", java.util.Locale.US
-                ).format(java.util.Date()) + " " + line + "\n"
-            )
+            val stamp = java.text.SimpleDateFormat(
+                "yyyy-MM-dd HH:mm:ss", java.util.Locale.US
+            ).format(java.util.Date())
+            val text = buildString {
+                for (line in lines) {
+                    append(stamp).append(' ')
+                        .append(line).append('\n')
+                }
+            }
+            file.appendText(text)
+            tunnelLogBytes += text.toByteArray(
+                Charsets.UTF_8
+            ).size.toLong()
         } catch (e: Exception) {
+            tunnelLogBytes = -1L
         }
     }
 
@@ -174,8 +195,9 @@ class TunnelLeg(
     /** Where the prepared resolver files live, and PRoot's scratch
      * dir. Both are created on access and never deleted: a missing
      * PROOT_TMP_DIR was one of the console errors in the field. */
-    private val tunnelDir: File
-        get() = File(context.filesDir, "tunnel").apply { mkdirs() }
+    private val tunnelDir: File by lazy {
+        File(context.filesDir, "tunnel").apply { mkdirs() }
+    }
 
     private val prootTmpDir: File
         get() = File(context.filesDir, "proot-tmp").apply { mkdirs() }

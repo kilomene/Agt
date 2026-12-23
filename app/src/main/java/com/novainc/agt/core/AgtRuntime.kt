@@ -1741,7 +1741,47 @@ class AgtRuntime private constructor(private val context: Context) {
         }
     }
 
+    @Volatile
+    private var lastFullTelemetry: JsonObject? = null
+
+    @Volatile
+    private var lastFullTelemetryAtMs: Long = 0L
+
     fun telemetryJson(): JsonObject = telemetryJson(null)
+
+    /**
+     * Firebase presence telemetry. Lit pace keeps the full
+     * reading. Dark pace reuses a recent full snapshot
+     * from desk sync when one stands, and otherwise builds
+     * the light reading. Presence still carries version,
+     * key state, tunnel state, deployment rows, counts,
+     * watchdog truth and fresh seen stamps. Device detail,
+     * process CPU rows and long log tails ride desk sync,
+     * where their readers already look.
+     */
+    private fun firebaseTelemetryJson(): JsonObject {
+        if (screenOn()) return telemetryJson()
+        val cached = lastFullTelemetry
+        val age = System.currentTimeMillis() -
+            lastFullTelemetryAtMs
+        if (cached != null && age in 0L..720_000L) {
+            return cached.deepCopy().apply {
+                val now = System.currentTimeMillis()
+                addProperty("last_seen", now)
+                addProperty("lastSeen", now)
+                addProperty(
+                    "firebaseKeySet",
+                    firebase.hasUsableKey(store.loadSettings())
+                )
+                addProperty("tunnelState", tunnel.state.value.name)
+                addProperty(
+                    "tunnelConnections",
+                    tunnel.connectionCount.value
+                )
+            }
+        }
+        return telemetryJson(null, light = true)
+    }
 
     /** Telemetry against a deployments list the caller
      * already loaded this cycle, so the desk sync cycle
@@ -1751,10 +1791,15 @@ class AgtRuntime private constructor(private val context: Context) {
      * loaded settings four times and deployments twice. */
     private fun telemetryJson(
         knownDeployments: List<Deployment>?
+    ): JsonObject = telemetryJson(knownDeployments, light = false)
+
+    private fun telemetryJson(
+        knownDeployments: List<Deployment>?,
+        light: Boolean
     ): JsonObject {
         val settings = store.loadSettings()
         val t = Telemetry.read(context)
-        return JsonObject().apply {
+        val built = JsonObject().apply {
             addProperty("battery", t?.batteryPercent)
             addProperty("batteryCharging", t?.batteryCharging)
             addProperty("storageFreeGb", t?.storageFreeGb)
@@ -1764,7 +1809,10 @@ class AgtRuntime private constructor(private val context: Context) {
             addProperty("linuxReady", _linuxReady.value)
             addProperty("linuxConsoleOk", _linuxConsoleOk.value)
             addProperty("linuxDetail", _linuxDetail.value.take(160))
-            addProperty("linuxLadder", _linuxLadder.value.take(1800))
+            addProperty(
+                "linuxLadder",
+                _linuxLadder.value.take(if (light) 300 else 1800)
+            )
             addProperty("appVersion", com.novainc.agt.BuildConfig.VERSION_NAME)
             addProperty("firebaseKeySet", firebase.hasUsableKey(settings))
             addProperty("activationState", activation.state.value.name)
@@ -1773,7 +1821,11 @@ class AgtRuntime private constructor(private val context: Context) {
             addProperty("nodeFingerprint", activation.fingerprint())
             addProperty("tunnelState", tunnel.state.value.name)
             addProperty("tunnelDetail", tunnel.detail.value.take(160))
-            addProperty("tunnelLog", tunnel.recentOutput().joinToString("\n").takeLast(3500))
+            addProperty(
+                "tunnelLog",
+                tunnel.recentOutput().joinToString("\n")
+                    .takeLast(if (light) 700 else 3500)
+            )
             addProperty(
                 "tunnelProtocol",
                 com.novainc.agt.legs.TunnelPlan.protocolFromWord(
@@ -1817,7 +1869,7 @@ class AgtRuntime private constructor(private val context: Context) {
             // Exit Watch streams only while its feature is enabled
             // by the active spec: a kill-switch spec (the feature
             // disabled or absent) stops the stream with no rebuild.
-            if (featureHost.current?.visibleFeatures
+            if (!light && featureHost.current?.visibleFeatures
                     ?.any { it.id == "exit-watch" } == true
             ) {
                 add("exitWatch", ExitWatch.recentJson(context))
@@ -1856,11 +1908,13 @@ class AgtRuntime private constructor(private val context: Context) {
                 })
             } catch (e: Exception) {
             }
-            try { add("devices", deviceServices.telemetrySummary()) }
-            catch (e: Exception) { }
+            if (!light) try {
+                add("devices", deviceServices.telemetrySummary())
+            } catch (e: Exception) { }
             // Per process CPU counters: counts and shares
-            // only, bounded, heaviest first.
-            try {
+            // only, bounded, heaviest first. Light presence
+            // skips the sampler and process store load.
+            if (!light) try {
                 val labelled = mutableListOf<Pair<String, Long>>()
                 labelled.add("app" to android.os.Process.myPid().toLong())
                 labelled.add("tunnel" to tunnel.processPid())
@@ -1877,6 +1931,11 @@ class AgtRuntime private constructor(private val context: Context) {
             } catch (e: Exception) {
             }
         }
+        if (!light && !screenOn()) {
+            lastFullTelemetry = built.deepCopy()
+            lastFullTelemetryAtMs = System.currentTimeMillis()
+        }
+        return built
     }
 
     /** First-run Linux install, with progress the UI can show. A
@@ -2426,7 +2485,13 @@ class AgtRuntime private constructor(private val context: Context) {
         ramJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(
-                    com.novainc.agt.ram.RamCadence.checkIntervalMs(screenOn())
+                    CadencePolicy.darkDelayMs(
+                        screenOn(),
+                        com.novainc.agt.ram.RamCadence
+                            .checkIntervalMs(screenOn()),
+                        13_000L,
+                        System.currentTimeMillis()
+                    )
                 )
                 try {
                     val trigger = if (screenOn()) {
@@ -2565,7 +2630,7 @@ class AgtRuntime private constructor(private val context: Context) {
                 try { featureFetcher?.onPointerChanged() } catch (e: Exception) { }
             }
         }
-        firebase.start(scope, deviceId()) { telemetryJson() }
+        firebase.start(scope, deviceId()) { firebaseTelemetryJson() }
         try { activation.start(scope) } catch (e: Exception) { }
         featurePollJob?.cancel()
         featurePollJob = scope.launch {
@@ -2575,7 +2640,14 @@ class AgtRuntime private constructor(private val context: Context) {
                 // published for it at once instead of waiting out
                 // the first poll interval on the bundled floor.
                 try { featureFetcher?.poll() } catch (e: Exception) { }
-                delay(CadencePolicy.featurePollMs(screenOn()))
+                delay(
+                    CadencePolicy.darkDelayMs(
+                        screenOn(),
+                        CadencePolicy.featurePollMs(screenOn()),
+                        11_000L,
+                        System.currentTimeMillis()
+                    )
+                )
             }
         }
         jobEngine.hostId = deviceId()
@@ -2594,7 +2666,14 @@ class AgtRuntime private constructor(private val context: Context) {
                     // A watcher failure is not fatal: the next
                     // pass retries on its normal cadence.
                 }
-                delay(CadencePolicy.gitWatchMs(screenOn()))
+                delay(
+                    CadencePolicy.darkDelayMs(
+                        screenOn(),
+                        CadencePolicy.gitWatchMs(screenOn()),
+                        12_000L,
+                        System.currentTimeMillis()
+                    )
+                )
             }
         }
         // Continuous root pin guard, its own short loop.
@@ -2627,11 +2706,19 @@ class AgtRuntime private constructor(private val context: Context) {
                     // The next pass retries on cadence and
                     // watchdog telemetry names the score.
                 }
-                delay(CadencePolicy.repinMs(screenOn()))
+                delay(
+                    CadencePolicy.darkDelayMs(
+                        screenOn(),
+                        CadencePolicy.repinMs(screenOn()),
+                        7_000L,
+                        System.currentTimeMillis()
+                    )
+                )
             }
         }
         syncJob?.cancel()
         syncJob = scope.launch {
+            var darkSampleCount = 0L
             while (isActive) {
                 try {
                     runSyncCycle()
@@ -2641,18 +2728,34 @@ class AgtRuntime private constructor(private val context: Context) {
                 // The metric series build in the background
                 // on the sync cadence, not only when a
                 // dashboard page happens to be viewed.
-                try { deviceMetricsReader.sampleBackground() }
-                catch (e: Exception) { }
+                try {
+                    val lit = screenOn()
+                    if (!lit) darkSampleCount += 1
+                    deviceMetricsReader.sampleBackground(
+                        persist = lit ||
+                            darkSampleCount % 3L == 0L
+                    )
+                } catch (e: Exception) { }
                 // Dead accept threads are noticed and
                 // healed on this cadence, and the group
                 // balancers reconcile with them.
                 try { dashboardServer.ensureAccepting() } catch (e: Exception) { }
                 try { intakeServer.ensureAccepting() } catch (e: Exception) { }
                 try { groupBalancers.reconcile() } catch (e: Exception) { }
-                scope.launch(Dispatchers.IO) {
-                    try { fleetService.tick() } catch (e: Exception) { }
+                if (screenOn() || fleetService.hasDarkWork()) {
+                    scope.launch(Dispatchers.IO) {
+                        try { fleetService.tick() }
+                        catch (e: Exception) { }
+                    }
                 }
-                delay(CadencePolicy.syncMs(screenOn()))
+                delay(
+                    CadencePolicy.darkDelayMs(
+                        screenOn(),
+                        CadencePolicy.syncMs(screenOn()),
+                        10_000L,
+                        System.currentTimeMillis()
+                    )
+                )
             }
         }
         // Desired state healing rides its own loop, never
@@ -2665,7 +2768,14 @@ class AgtRuntime private constructor(private val context: Context) {
             while (isActive) {
                 try { watchdogTick() } catch (e: Exception) { }
                 try { supervisor.restoreDeferred() } catch (e: Exception) { }
-                delay(CadencePolicy.watchdogMs(screenOn()))
+                delay(
+                    CadencePolicy.darkDelayMs(
+                        screenOn(),
+                        CadencePolicy.watchdogMs(screenOn()),
+                        0L,
+                        System.currentTimeMillis()
+                    )
+                )
             }
         }
     }

@@ -713,7 +713,10 @@ class DashboardServer(
     // ---- routing ----
 
     private fun route(request: Request, source: String): Response {
-        val theme = store.theme()
+        val machineDoor = request.method == "POST" &&
+            (request.path == "/pc/relay" ||
+                request.path in FLEET_DOOR_PATHS)
+        val theme = if (machineDoor) "" else store.theme()
         // Origin validation stands in front of every post,
         // in every gate state, before any routing: a post
         // whose Origin (or, failing that, Referer) names a

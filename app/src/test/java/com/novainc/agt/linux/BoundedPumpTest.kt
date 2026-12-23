@@ -91,6 +91,22 @@ class BoundedPumpTest {
     }
 
     @Test
+    fun spanPumpKeepsCarriageAndTailMeaning() {
+        val lines = mutableListOf<String>()
+        val result = BoundedPump.pumpLines(
+            ByteArrayInputStream(
+                "one\r\ntwo\rthree\n\r\nlast".toByteArray()
+            ),
+            maxLineChars = 4
+        ) { lines.add(it) }
+        assertEquals(
+            listOf("one", "twot", "", "last"), lines
+        )
+        assertEquals(1L, result.truncatedLines)
+        assertEquals(4L, result.lines)
+    }
+
+    @Test
     fun captureBufferCapsAndCountsDropped() {
         val buffer = BoundedPump.BoundedTextBuffer(capChars = 10)
         buffer.appendLine("12345")
