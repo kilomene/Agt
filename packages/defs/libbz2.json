@@ -1,0 +1,12 @@
+{
+  "description": "bzip2 compression library",
+  "filesFrom": {
+    "lib/libbz2.so.1.0.8": "/home/hatch/workspace/agt-package-native/stage/dpkg/usr/lib/libbz2.so.1.0.8"
+  },
+  "links": {
+    "lib/libbz2.so": "libbz2.so.1.0.8",
+    "lib/libbz2.so.1.0": "libbz2.so.1.0.8"
+  },
+  "name": "libbz2",
+  "version": "1.0.8"
+}

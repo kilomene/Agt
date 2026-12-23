@@ -1,0 +1,11 @@
+{
+  "bootstrapPaths": [
+    "bin/curl"
+  ],
+  "depends": "libcurl, ca-certificates",
+  "description": "Command line transfer tool with HTTPS",
+  "name": "curl",
+  "proof": "curl --version",
+  "proofExpect": "curl 8.14.1",
+  "version": "8.14.1"
+}

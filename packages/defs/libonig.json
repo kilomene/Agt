@@ -1,0 +1,8 @@
+{
+  "description": "Oniguruma regular expression library",
+  "filesFrom": {
+    "lib/libonig.so": "/home/hatch/workspace/agt-package-native/stage/jq/usr/lib/libonig.so"
+  },
+  "name": "libonig",
+  "version": "6.9.9"
+}

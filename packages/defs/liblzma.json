@@ -1,0 +1,8 @@
+{
+  "description": "XZ compression library",
+  "filesFrom": {
+    "lib/liblzma.so": "/home/hatch/workspace/agt-package-native/stage/dpkg/usr/lib/liblzma.so"
+  },
+  "name": "liblzma",
+  "version": "5.6.3"
+}

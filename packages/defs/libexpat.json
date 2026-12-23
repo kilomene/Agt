@@ -1,0 +1,8 @@
+{
+  "bootstrapPaths": [
+    "lib/libexpat.so"
+  ],
+  "description": "Expat XML parser library",
+  "name": "libexpat",
+  "version": "2.6.4"
+}

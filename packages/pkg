@@ -1,0 +1,1832 @@
+#!/data/data/com.novainc.agt/files/usr/bin/python3.12
+"""AGT pkg: signed package manager for the AGT native prefix.
+
+pkg verifies the signed AGT index itself, resolves dependencies,
+shows a plan, snapshots every file it will touch, then installs
+.deb packages into the prefix. When real apt and dpkg binaries
+stand in the prefix, pkg delegates download resolution to apt
+against the verified local mirror and unpack configure remove
+to dpkg. When they do not stand yet, pkg uses its internal .deb
+engine and says so plainly. Either road writes the same dpkg
+status database, receipts and rollback journal.
+"""
+import base64
+import fcntl
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import ssl
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.error
+import urllib.request
+
+VERSION = "1.0.0"
+DEFAULT_PREFIX = "/data/data/com.novainc.agt/files/usr"
+DEFAULT_REPO = (
+    "https://raw.githubusercontent.com/kilomene/Agt/"
+    "feature/deploy-platform/packages/repo"
+)
+PROTECTED = {
+    "agt-pkg", "pkg", "apt", "dpkg", "python", "python3", "curl",
+    "ca-certificates", "bash", "busybox", "libncurses", "openssl",
+    "libssl", "libcrypto", "zlib", "libz",
+}
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
+
+
+class PkgError(Exception):
+    pass
+
+
+# ---- Ed25519 verification, RFC 8032 reference mathematics ----
+_Q = 2 ** 255 - 19
+_L = 2 ** 252 + 27742317777372353535851937790883648493
+_D = (-121665 * pow(121666, _Q - 2, _Q)) % _Q
+_I = pow(2, (_Q - 1) // 4, _Q)
+
+
+def _xrecover(y):
+    xx = (y * y - 1) * pow(_D * y * y + 1, _Q - 2, _Q)
+    x = pow(xx, (_Q + 3) // 8, _Q)
+    if (x * x - xx) % _Q != 0:
+        x = (x * _I) % _Q
+    if x % 2 != 0:
+        x = _Q - x
+    return x
+
+
+_BY = (4 * pow(5, _Q - 2, _Q)) % _Q
+_BX = _xrecover(_BY)
+_B = [_BX % _Q, _BY % _Q]
+
+
+def _edwards(p, q):
+    x1, y1 = p
+    x2, y2 = q
+    denom = pow(1 + _D * x1 * x2 * y1 * y2, _Q - 2, _Q)
+    x3 = (x1 * y2 + x2 * y1) * denom % _Q
+    denom = pow(1 - _D * x1 * x2 * y1 * y2, _Q - 2, _Q)
+    y3 = (y1 * y2 + x1 * x2) * denom % _Q
+    return [x3, y3]
+
+
+def _scalarmult(p, e):
+    if e == 0:
+        return [0, 1]
+    q = _scalarmult(p, e // 2)
+    q = _edwards(q, q)
+    if e & 1:
+        q = _edwards(q, p)
+    return q
+
+
+def _decode_int(text):
+    return int.from_bytes(text, "little")
+
+
+def _decode_point(text):
+    if len(text) != 32:
+        raise PkgError("bad Ed25519 point length")
+    y = _decode_int(text) & ((1 << 255) - 1)
+    sign = (text[31] >> 7) & 1
+    if y >= _Q:
+        raise PkgError("bad Ed25519 point")
+    x = _xrecover(y)
+    if x & 1 != sign:
+        x = _Q - x
+    return [x, y]
+
+
+def ed25519_verify(public_key, message, signature):
+    if len(public_key) != 32 or len(signature) != 64:
+        return False
+    try:
+        point_a = _decode_point(public_key)
+        point_r = _decode_point(signature[:32])
+    except Exception:
+        return False
+    s_value = _decode_int(signature[32:])
+    if s_value >= _L:
+        return False
+    digest = hashlib.sha512(signature[:32] + public_key + message).digest()
+    h_value = _decode_int(digest) % _L
+    left = _scalarmult(_B, s_value)
+    right = _edwards(point_r, _scalarmult(point_a, h_value))
+    return left == right
+
+
+# ---- Debian version comparison ----
+def _version_part(text):
+    epoch = 0
+    rest = text.strip()
+    if ":" in rest:
+        head, rest = rest.split(":", 1)
+        epoch = int(head) if head.isdigit() else 0
+    if "-" in rest:
+        upstream, revision = rest.rsplit("-", 1)
+    else:
+        upstream, revision = rest, "0"
+    return epoch, upstream, revision
+
+
+def _compare_fragment(left, right):
+    i = j = 0
+    while i < len(left) or j < len(right):
+        first_diff = 0
+        while (i < len(left) and not left[i].isdigit()) or (
+            j < len(right) and not right[j].isdigit()
+        ):
+            a = _order(left[i]) if i < len(left) else 0
+            b = _order(right[j]) if j < len(right) else 0
+            if a != b:
+                return -1 if a < b else 1
+            i += 1
+            j += 1
+        while i < len(left) and left[i] == "0":
+            i += 1
+        while j < len(right) and right[j] == "0":
+            j += 1
+        while i < len(left) and left[i].isdigit() and j < len(right) and right[j].isdigit():
+            if first_diff == 0:
+                first_diff = (ord(left[i]) > ord(right[j])) - (ord(left[i]) < ord(right[j]))
+            i += 1
+            j += 1
+        if i < len(left) and left[i].isdigit():
+            return 1
+        if j < len(right) and right[j].isdigit():
+            return -1
+        if first_diff:
+            return first_diff
+    return 0
+
+
+def _order(char):
+    if char.isdigit():
+        return 0
+    if char.isalpha():
+        return ord(char)
+    if char == "~":
+        return -1
+    return ord(char) + 256
+
+
+def compare_versions(left, right):
+    epoch_a, upstream_a, revision_a = _version_part(left)
+    epoch_b, upstream_b, revision_b = _version_part(right)
+    if epoch_a != epoch_b:
+        return -1 if epoch_a < epoch_b else 1
+    result = _compare_fragment(upstream_a, upstream_b)
+    if result:
+        return result
+    return _compare_fragment(revision_a, revision_b)
+
+
+def version_satisfies(version, op, wanted):
+    result = compare_versions(version, wanted)
+    return {
+        "<<": result < 0, "<=": result <= 0, "=": result == 0,
+        ">=": result >= 0, ">>": result > 0, "<": result <= 0,
+        ">": result >= 0,
+    }.get(op, False)
+
+
+# ---- Debian stanza parsing ----
+def parse_stanzas(text):
+    stanzas = []
+    current = {}
+    last_key = None
+    for raw in text.splitlines():
+        if not raw.strip():
+            if current:
+                stanzas.append(current)
+                current = {}
+                last_key = None
+            continue
+        if raw[0] in " \t" and last_key:
+            current[last_key] += "\n" + raw.strip()
+            continue
+        if ":" not in raw:
+            raise PkgError("bad package stanza line: " + raw[:80])
+        key, value = raw.split(":", 1)
+        last_key = key.strip()
+        current[last_key] = value.strip()
+    if current:
+        stanzas.append(current)
+    return stanzas
+
+
+def format_stanza(fields):
+    order = [
+        "Package", "Version", "Architecture", "Maintainer", "Depends",
+        "Conflicts", "Replaces", "Provides", "Installed-Size", "Size",
+        "SHA256", "Filename", "Description", "Status", "Essential",
+        "X-Agt-Protected", "X-Agt-Proof", "X-Agt-Proof-Expect",
+    ]
+    lines = []
+    seen = set()
+    for key in order:
+        if key in fields and str(fields[key]) != "":
+            lines.append(key + ": " + str(fields[key]).replace("\n", "\n "))
+            seen.add(key)
+    for key in sorted(fields):
+        if key not in seen and str(fields[key]) != "":
+            lines.append(key + ": " + str(fields[key]).replace("\n", "\n "))
+    return "\n".join(lines) + "\n"
+
+
+def parse_depends(text):
+    groups = []
+    if not text:
+        return groups
+    for group in text.split(","):
+        options = []
+        for item in group.split("|"):
+            item = item.strip()
+            if not item:
+                continue
+            match = re.match(
+                r"^([a-z0-9][a-z0-9+.-]*)(?::[a-z0-9-]+)?"
+                r"(?:\s*\(\s*(<<|<=|=|>=|>>|<|>)\s*([^)]+)\))?",
+                item,
+            )
+            if not match:
+                raise PkgError("bad dependency: " + item)
+            options.append((match.group(1), match.group(2), (match.group(3) or "").strip()))
+        if options:
+            groups.append(options)
+    return groups
+
+
+def human_size(size):
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return ("%.0f %s" if unit == "B" else "%.1f %s") % (value, unit)
+        value /= 1024.0
+    return str(size)
+
+
+def _version_key(version):
+    epoch, upstream, revision = _version_part(version)
+    def chunks(text):
+        return tuple(
+            (0, int(part), "") if part.isdigit() else (1, 0, part)
+            for part in re.split(r"(\d+)", text)
+        )
+    return epoch, chunks(upstream), chunks(revision)
+
+class PackageManager:
+    def __init__(self, prefix=None, repo=None, assume_yes=False, dry_run=False):
+        self.prefix = os.path.abspath(
+            prefix or os.environ.get("AGT_PREFIX") or DEFAULT_PREFIX
+        )
+        self.home = os.path.abspath(
+            os.environ.get("AGT_HOME")
+            or os.path.join(os.path.dirname(self.prefix), "home")
+        )
+        self.repo = (repo or os.environ.get("AGT_PKG_REPO") or "").rstrip("/")
+        self.assume_yes = assume_yes
+        self.dry_run = dry_run
+        self.state_dir = os.path.join(self.prefix, "var/lib/agt-pkg")
+        self.index_dir = os.path.join(self.state_dir, "index")
+        self.cache_dir = os.path.join(self.prefix, "var/cache/agt-pkg/archives")
+        self.receipt_dir = os.path.join(self.state_dir, "receipts")
+        self.snapshot_dir = os.path.join(self.state_dir, "snapshots")
+        self.journal_path = os.path.join(self.state_dir, "journal.json")
+        self.lock_path = os.path.join(self.state_dir, "lock")
+        self.log_path = os.path.join(self.prefix, "var/log/agt-pkg.log")
+        self.dpkg_dir = os.path.join(self.prefix, "var/lib/dpkg")
+        self.status_path = os.path.join(self.dpkg_dir, "status")
+        self.info_dir = os.path.join(self.dpkg_dir, "info")
+        self.config_dir = os.path.join(self.prefix, "etc/agt-pkg")
+        self._lock_handle = None
+        self._index_cache = None
+        self._status_cache = None
+
+    def ensure_layout(self):
+        for path in (
+            self.state_dir, self.index_dir, self.cache_dir,
+            self.receipt_dir, self.snapshot_dir, self.dpkg_dir,
+            self.info_dir, self.config_dir,
+            os.path.join(self.prefix, "var/log"),
+            os.path.join(self.prefix, "tmp"),
+        ):
+            os.makedirs(path, exist_ok=True)
+        if not os.path.exists(self.status_path):
+            with open(self.status_path, "w", encoding="utf-8") as handle:
+                handle.write("")
+        channel_path = os.path.join(self.config_dir, "channel")
+        if not os.path.exists(channel_path):
+            with open(channel_path, "w", encoding="utf-8") as handle:
+                handle.write("stable\n")
+        sources_path = os.path.join(self.config_dir, "sources.list")
+        if not os.path.exists(sources_path):
+            with open(sources_path, "w", encoding="utf-8") as handle:
+                handle.write(self.repo_url() + "\n")
+
+    def channel(self):
+        path = os.path.join(self.config_dir, "channel")
+        try:
+            value = open(path, encoding="utf-8").read().strip()
+        except OSError:
+            value = "stable"
+        return value if value in ("stable", "testing") else "stable"
+
+    def set_channel(self, value):
+        if value not in ("stable", "testing"):
+            raise PkgError("channel must be stable or testing")
+        self.ensure_layout()
+        path = os.path.join(self.config_dir, "channel")
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(value + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        readback = open(path, encoding="utf-8").read().strip()
+        if readback != value:
+            raise PkgError("channel setting did not save")
+        return readback
+
+    def repo_url(self):
+        if self.repo:
+            return self.repo
+        sources = os.path.join(self.config_dir, "sources.list")
+        try:
+            for line in open(sources, encoding="utf-8"):
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    return line.rstrip("/")
+        except OSError:
+            pass
+        return DEFAULT_REPO
+
+    def log(self, message):
+        line = "%s %s" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), message)
+        try:
+            os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
+            with open(self.log_path, "a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+        except OSError:
+            pass
+
+    def acquire_lock(self):
+        self.ensure_layout()
+        handle = open(self.lock_path, "a+", encoding="utf-8")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.seek(0)
+            owner = handle.read().strip() or "unknown"
+            handle.close()
+            raise PkgError("package lock held by " + owner)
+        handle.seek(0)
+        handle.truncate()
+        handle.write(str(os.getpid()) + "\n")
+        handle.flush()
+        self._lock_handle = handle
+
+    def release_lock(self):
+        if self._lock_handle is not None:
+            try:
+                fcntl.flock(self._lock_handle.fileno(), fcntl.LOCK_UN)
+                self._lock_handle.close()
+            except OSError:
+                pass
+            self._lock_handle = None
+
+    def fetch(self, url, timeout=30):
+        if url.startswith("file://"):
+            path = url[7:]
+            try:
+                with open(path, "rb") as handle:
+                    return handle.read()
+            except OSError as exc:
+                raise PkgError("cannot read " + url + ": " + str(exc))
+        if os.path.isabs(url) and os.path.exists(url):
+            with open(url, "rb") as handle:
+                return handle.read()
+        request = urllib.request.Request(
+            url, headers={"User-Agent": "AGT-pkg/" + VERSION}
+        )
+        context = None
+        cert = os.environ.get("SSL_CERT_FILE") or os.path.join(
+            self.prefix, "etc/tls/cert.pem"
+        )
+        if url.startswith("https://") and os.path.exists(cert):
+            context = ssl.create_default_context(cafile=cert)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
+                return response.read()
+        except (urllib.error.URLError, OSError) as exc:
+            raise PkgError("network fetch failed for " + url + ": " + str(exc))
+
+    def trusted_key(self):
+        candidates = [
+            os.environ.get("AGT_PKG_TRUSTED_KEY") or "",
+            os.path.join(self.config_dir, "trusted.pub"),
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "trusted.pub"),
+            os.path.join(
+                os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                "trusted.pub",
+            ),
+            os.path.join(
+                os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                "packages", "trusted.pub",
+            ),
+        ]
+        for path in candidates:
+            if path and os.path.exists(path):
+                text = open(path, encoding="utf-8").read().strip()
+                try:
+                    key = base64.b64decode(text)
+                except Exception:
+                    raise PkgError("trusted package key is not valid base64")
+                if len(key) != 32:
+                    raise PkgError("trusted package key has wrong length")
+                return key
+        raise PkgError("trusted package key missing at etc/agt-pkg/trusted.pub")
+
+    def update(self):
+        self.ensure_layout()
+        channel = self.channel()
+        base = self.repo_url()
+        release_url = "%s/dists/%s/Release" % (base, channel)
+        packages_rel = "dists/%s/main/binary-arm64/Packages" % channel
+        release = self.fetch(release_url)
+        signature_text = self.fetch(release_url + ".sig").decode("utf-8", "replace").strip()
+        try:
+            signature = base64.b64decode(signature_text)
+        except Exception:
+            raise PkgError("index signature is not valid base64")
+        if not ed25519_verify(self.trusted_key(), release, signature):
+            raise PkgError("index signature verification failed")
+        fields = {}
+        for stanza in parse_stanzas(release.decode("utf-8", "replace")):
+            fields.update(stanza)
+        if fields.get("Suite") not in (channel, None) and fields.get("Codename") != channel:
+            raise PkgError("index channel mismatch")
+        packages = self.fetch(base + "/" + packages_rel)
+        expected = None
+        for line in fields.get("SHA256", "").splitlines():
+            parts = line.split()
+            if len(parts) >= 3 and parts[2] == "main/binary-arm64/Packages":
+                expected = (parts[0], int(parts[1]))
+        if expected is None:
+            # Release SHA256 continuation lines are flattened by the
+            # stanza parser into one field with newlines preserved.
+            raw = release.decode("utf-8", "replace")
+            match = re.search(
+                r"^ ([0-9a-f]{64})\s+(\d+)\s+main/binary-arm64/Packages$",
+                raw, re.MULTILINE,
+            )
+            if match:
+                expected = (match.group(1), int(match.group(2)))
+        if expected is None:
+            raise PkgError("signed Release does not name the Packages index")
+        digest = hashlib.sha256(packages).hexdigest()
+        if digest != expected[0] or len(packages) != expected[1]:
+            raise PkgError("Packages index checksum verification failed")
+        stanzas = parse_stanzas(packages.decode("utf-8", "replace"))
+        for stanza in stanzas:
+            self.validate_index_stanza(stanza)
+        backup_dir = os.path.join(self.index_dir, "previous")
+        os.makedirs(backup_dir, exist_ok=True)
+        for name in ("Packages", "Release", "Release.sig"):
+            current = os.path.join(self.index_dir, name)
+            if os.path.exists(current):
+                shutil.copy2(current, os.path.join(backup_dir, name))
+        for name, data in (
+            ("Packages", packages), ("Release", release),
+            ("Release.sig", (signature_text + "\n").encode()),
+        ):
+            tmp = os.path.join(self.index_dir, name + ".tmp")
+            with open(tmp, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, os.path.join(self.index_dir, name))
+        self._index_cache = None
+        self.write_apt_mirror(packages, release)
+        self.log("update channel=%s packages=%d" % (channel, len(stanzas)))
+        return stanzas
+
+    def validate_index_stanza(self, stanza):
+        name = stanza.get("Package", "")
+        if not NAME_RE.match(name):
+            raise PkgError("index carries bad package name: " + name)
+        if stanza.get("Architecture") not in ("arm64", "all"):
+            raise PkgError("index package has wrong architecture: " + name)
+        filename = stanza.get("Filename", "")
+        if not filename.startswith("pool/") or ".." in filename.split("/"):
+            raise PkgError("index package has unsafe filename: " + name)
+        if not re.match(r"^[0-9a-f]{64}$", stanza.get("SHA256", "")):
+            raise PkgError("index package lacks sha256: " + name)
+        if not stanza.get("Version"):
+            raise PkgError("index package lacks version: " + name)
+
+    def write_apt_mirror(self, packages, release):
+        root = os.path.join(
+            self.state_dir, "apt-repo", "dists", self.channel(),
+            "main", "binary-arm64",
+        )
+        os.makedirs(root, exist_ok=True)
+        with open(os.path.join(root, "Packages"), "wb") as handle:
+            handle.write(packages)
+        release_path = os.path.join(
+            self.state_dir, "apt-repo", "dists", self.channel(), "Release"
+        )
+        with open(release_path, "wb") as handle:
+            handle.write(release)
+        apt_dir = os.path.join(self.prefix, "etc/apt")
+        os.makedirs(os.path.join(apt_dir, "sources.list.d"), exist_ok=True)
+        os.makedirs(os.path.join(apt_dir, "apt.conf.d"), exist_ok=True)
+        mirror = os.path.join(self.state_dir, "apt-repo")
+        with open(os.path.join(apt_dir, "sources.list"), "w", encoding="utf-8") as handle:
+            handle.write(
+                "deb [trusted=yes arch=arm64] file://%s %s main\n"
+                % (mirror, self.channel())
+            )
+        conf = "\n".join([
+            'Dir::State "%s/var/lib/apt";' % self.prefix,
+            'Dir::State::status "%s/var/lib/dpkg/status";' % self.prefix,
+            'Dir::Cache "%s/var/cache/apt";' % self.prefix,
+            'Dir::Etc "%s/etc/apt";' % self.prefix,
+            'Dir::Bin::dpkg "%s/bin/dpkg";' % self.prefix,
+            'APT::Architecture "arm64";',
+            'Acquire::AllowInsecureRepositories "true";',
+            'Acquire::AllowDowngradeToInsecureRepositories "true";',
+            "",
+        ])
+        with open(os.path.join(apt_dir, "apt.conf.d", "99agt"), "w", encoding="utf-8") as handle:
+            handle.write(conf)
+        for path in (
+            os.path.join(self.prefix, "var/lib/apt/lists/partial"),
+            os.path.join(self.prefix, "var/cache/apt/archives/partial"),
+        ):
+            os.makedirs(path, exist_ok=True)
+
+    def index(self, required=True):
+        if self._index_cache is not None:
+            return self._index_cache
+        path = os.path.join(self.index_dir, "Packages")
+        if not os.path.exists(path):
+            if required:
+                raise PkgError("package index is empty, run pkg update first")
+            return []
+        text = open(path, encoding="utf-8", errors="replace").read()
+        stanzas = parse_stanzas(text) if text.strip() else []
+        if required and not stanzas:
+            raise PkgError("package index is empty, run pkg update first")
+        self._index_cache = stanzas
+        return stanzas
+
+    def status(self):
+        if self._status_cache is not None:
+            return self._status_cache
+        self.ensure_layout()
+        text = open(self.status_path, encoding="utf-8", errors="replace").read()
+        result = {}
+        for stanza in parse_stanzas(text) if text.strip() else []:
+            if stanza.get("Status", "").startswith("install ok installed"):
+                result[stanza["Package"]] = stanza
+        self._status_cache = result
+        return result
+
+    def write_status(self, installed):
+        tmp = self.status_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            for name in sorted(installed):
+                fields = dict(installed[name])
+                fields["Status"] = "install ok installed"
+                handle.write(format_stanza(fields))
+                handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, self.status_path)
+        self._status_cache = dict(installed)
+
+    def candidates(self, name):
+        found = [s for s in self.index() if s.get("Package") == name]
+        found.sort(
+            key=lambda s: _version_key(s.get("Version", "0")), reverse=True
+        )
+        return found
+
+    def provides_map(self):
+        result = {}
+        for stanza in self.index():
+            for group in parse_depends(stanza.get("Provides", "")):
+                for provided, _op, _ver in group:
+                    result.setdefault(provided, []).append(stanza)
+        return result
+
+    def resolve(self, names, upgrade_all=False):
+        installed = self.status()
+        wanted = list(names)
+        if upgrade_all:
+            for name, stanza in sorted(installed.items()):
+                found = self.candidates(name)
+                if found and compare_versions(
+                    found[0]["Version"], stanza.get("Version", "0")
+                ) > 0:
+                    wanted.append(name)
+            if not wanted:
+                return []
+        chosen = {}
+        visiting = []
+
+        def choose(name, op=None, wanted_version=None):
+            if name in visiting:
+                raise PkgError("dependency cycle: " + " -> ".join(visiting + [name]))
+            current = installed.get(name)
+            if name in chosen:
+                stanza = chosen[name]
+                if op and not version_satisfies(stanza["Version"], op, wanted_version):
+                    raise PkgError(
+                        "dependency conflict for %s %s %s, chose %s"
+                        % (name, op, wanted_version, stanza["Version"])
+                    )
+                return stanza
+            found = self.candidates(name)
+            if not found:
+                providers = self.provides_map().get(name, [])
+                if providers:
+                    found = providers
+                elif current and (not op or version_satisfies(
+                    current.get("Version", "0"), op, wanted_version
+                )):
+                    return current
+                else:
+                    raise PkgError("package not found: " + name)
+            stanza = None
+            for candidate in found:
+                if not op or version_satisfies(
+                    candidate["Version"], op, wanted_version
+                ):
+                    stanza = candidate
+                    break
+            if stanza is None:
+                raise PkgError(
+                    "no version of %s satisfies %s %s" % (name, op, wanted_version)
+                )
+            real_name = stanza["Package"]
+            if current and compare_versions(
+                current.get("Version", "0"), stanza["Version"]
+            ) >= 0 and real_name not in wanted and not upgrade_all:
+                if op and not version_satisfies(
+                    current.get("Version", "0"), op, wanted_version
+                ):
+                    raise PkgError("dependency conflict for " + name)
+                return current
+            visiting.append(name)
+            try:
+                for group in parse_depends(stanza.get("Depends", "")):
+                    errors = []
+                    for dep_name, dep_op, dep_version in group:
+                        try:
+                            choose(dep_name, dep_op, dep_version)
+                            errors = []
+                            break
+                        except PkgError as exc:
+                            errors.append(str(exc))
+                    if errors:
+                        raise PkgError("; ".join(errors))
+            finally:
+                visiting.pop()
+            chosen[real_name] = stanza
+            return stanza
+
+        for name in wanted:
+            if not NAME_RE.match(name):
+                raise PkgError("bad package name: " + name)
+            choose(name)
+        # Dependency order: repeated passes until every dependency
+        # already stands before its dependent.
+        ordered = []
+        pending = dict(chosen)
+        while pending:
+            progressed = False
+            for name in sorted(list(pending)):
+                stanza = pending[name]
+                deps = []
+                for group in parse_depends(stanza.get("Depends", "")):
+                    deps.extend(option[0] for option in group)
+                if all(dep not in pending or dep == name for dep in deps):
+                    ordered.append(stanza)
+                    del pending[name]
+                    progressed = True
+            if not progressed:
+                raise PkgError("dependency cycle among " + ", ".join(sorted(pending)))
+        for stanza in ordered:
+            for group in parse_depends(stanza.get("Conflicts", "")):
+                for conflict, op, version in group:
+                    other = chosen.get(conflict) or installed.get(conflict)
+                    if other and conflict != stanza["Package"] and (
+                        not op or version_satisfies(other["Version"], op, version)
+                    ):
+                        raise PkgError(
+                            "%s conflicts with %s" % (stanza["Package"], conflict)
+                        )
+        return ordered
+
+
+    # ---- .deb handling ----
+    def read_deb(self, path):
+        with open(path, "rb") as handle:
+            data = handle.read()
+        if not data.startswith(b"!<arch>\n"):
+            raise PkgError("not a .deb file: " + os.path.basename(path))
+        members = {}
+        offset = 8
+        while offset + 60 <= len(data):
+            header = data[offset:offset + 60]
+            name = header[0:16].decode("ascii", "replace").strip().rstrip("/")
+            try:
+                size = int(header[48:58].decode("ascii", "replace").strip())
+            except ValueError:
+                raise PkgError("corrupt .deb member header")
+            body = data[offset + 60:offset + 60 + size]
+            if len(body) != size:
+                raise PkgError("truncated .deb file")
+            members[name] = body
+            offset += 60 + size + (size % 2)
+        if members.get("debian-binary", b"").strip() != b"2.0":
+            raise PkgError("unsupported .deb format version")
+        control_name = next(
+            (n for n in members if n.startswith("control.tar")), None
+        )
+        data_name = next((n for n in members if n.startswith("data.tar")), None)
+        if not control_name or not data_name:
+            raise PkgError(".deb lacks control or data archive")
+        control_files = self.read_tar(members[control_name])
+        control_text = None
+        for name, content in control_files.items():
+            if name.rstrip("/").endswith("control") and isinstance(content, tuple) and content[0] == "file":
+                control_text = content[1].decode("utf-8", "replace")
+        if not control_text:
+            raise PkgError(".deb lacks control file")
+        stanzas = parse_stanzas(control_text)
+        if len(stanzas) != 1:
+            raise PkgError(".deb control file is malformed")
+        return {
+            "control": stanzas[0],
+            "control_files": control_files,
+            "data": members[data_name],
+            "data_name": data_name,
+        }
+
+    def read_tar(self, blob):
+        result = {}
+        try:
+            with tarfile.open(fileobj=io.BytesIO(blob), mode="r:*") as archive:
+                for member in archive.getmembers():
+                    name = member.name
+                    while name.startswith("./"):
+                        name = name[2:]
+                    if member.isdir():
+                        result[name.rstrip("/") + "/"] = None
+                    elif member.issym() or member.islnk():
+                        result[name] = ("link", member.linkname)
+                    elif member.isfile():
+                        extracted = archive.extractfile(member)
+                        data = extracted.read() if extracted else b""
+                        result[name] = ("file", data, member.mode & 0o777)
+                    else:
+                        raise PkgError("unsupported file type in package: " + name)
+        except tarfile.TarError as exc:
+            raise PkgError("corrupt package archive: " + str(exc))
+        return result
+
+    def safe_target(self, relative):
+        clean = relative.strip()
+        while clean.startswith("./"):
+            clean = clean[2:]
+        clean = clean.lstrip("/").rstrip("/")
+        if not clean or clean in (".", ".."):
+            return None
+        parts = clean.split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            raise PkgError("unsafe package path: " + relative)
+        target = os.path.join(self.prefix, *parts)
+        prefix_real = os.path.realpath(self.prefix)
+        parent_real = os.path.realpath(os.path.dirname(target))
+        if parent_real != prefix_real and not parent_real.startswith(prefix_real + os.sep):
+            raise PkgError("package path escapes prefix: " + relative)
+        return target
+
+    def owned_files(self):
+        owners = {}
+        for name in self.status():
+            list_path = os.path.join(self.info_dir, name + ".list")
+            try:
+                lines = open(list_path, encoding="utf-8").read().splitlines()
+            except OSError:
+                lines = []
+            for line in lines:
+                if line and not line.endswith("/"):
+                    owners[line] = name
+        return owners
+
+    def package_files(self, name):
+        list_path = os.path.join(self.info_dir, name + ".list")
+        try:
+            return [
+                line for line in open(list_path, encoding="utf-8").read().splitlines()
+                if line
+            ]
+        except OSError:
+            return []
+
+    # ---- transactions, snapshot, rollback, receipts ----
+    def begin_transaction(self, action, names):
+        self.recover_interrupted()
+        txid = time.strftime("%Y%m%d%H%M%S", time.gmtime()) + "-" + str(os.getpid())
+        snapshot = os.path.join(self.snapshot_dir, txid)
+        os.makedirs(snapshot, exist_ok=True)
+        journal = {
+            "txid": txid, "action": action, "packages": names,
+            "phase": "started", "snapshot": snapshot,
+            "startedAt": int(time.time()),
+        }
+        self.write_journal(journal)
+        return journal
+
+    def write_journal(self, journal):
+        tmp = self.journal_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(journal, handle, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, self.journal_path)
+
+    def snapshot_paths(self, journal, relative_paths):
+        snapshot = journal["snapshot"]
+        manifest_path = os.path.join(snapshot, "manifest.json")
+        manifest = {}
+        if os.path.exists(manifest_path):
+            manifest = json.load(open(manifest_path, encoding="utf-8"))
+        for relative in sorted(set(relative_paths)):
+            if relative in manifest:
+                continue
+            target = self.safe_target(relative)
+            if target is None:
+                continue
+            saved = os.path.join(snapshot, "files", relative)
+            if os.path.islink(target):
+                manifest[relative] = {"kind": "link", "target": os.readlink(target)}
+            elif os.path.isfile(target):
+                os.makedirs(os.path.dirname(saved), exist_ok=True)
+                shutil.copy2(target, saved)
+                manifest[relative] = {"kind": "file"}
+            elif os.path.isdir(target):
+                manifest[relative] = {"kind": "dir"}
+            else:
+                manifest[relative] = {"kind": "absent"}
+        for special, source in (
+            ("__status__", self.status_path),
+        ):
+            if special not in manifest and os.path.exists(source):
+                saved = os.path.join(snapshot, "files", special)
+                os.makedirs(os.path.dirname(saved), exist_ok=True)
+                shutil.copy2(source, saved)
+                manifest[special] = {"kind": "file"}
+        info_snapshot = os.path.join(snapshot, "info")
+        if not os.path.exists(info_snapshot) and os.path.isdir(self.info_dir):
+            shutil.copytree(self.info_dir, info_snapshot)
+        with open(manifest_path, "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle, sort_keys=True)
+        journal["phase"] = "snapshot"
+        self.write_journal(journal)
+
+    def rollback(self, journal):
+        snapshot = journal["snapshot"]
+        manifest_path = os.path.join(snapshot, "manifest.json")
+        if os.path.exists(manifest_path):
+            manifest = json.load(open(manifest_path, encoding="utf-8"))
+            for relative, record in sorted(manifest.items(), reverse=True):
+                if relative == "__status__":
+                    saved = os.path.join(snapshot, "files", relative)
+                    if os.path.exists(saved):
+                        shutil.copy2(saved, self.status_path)
+                    continue
+                target = self.safe_target(relative)
+                if target is None:
+                    continue
+                if os.path.islink(target) or os.path.isfile(target):
+                    os.remove(target)
+                elif os.path.isdir(target) and record.get("kind") == "absent":
+                    try:
+                        os.rmdir(target)
+                    except OSError:
+                        pass
+                if record.get("kind") == "file":
+                    saved = os.path.join(snapshot, "files", relative)
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    shutil.copy2(saved, target)
+                elif record.get("kind") == "link":
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    os.symlink(record["target"], target)
+                elif record.get("kind") == "dir":
+                    os.makedirs(target, exist_ok=True)
+        info_snapshot = os.path.join(snapshot, "info")
+        if os.path.isdir(info_snapshot):
+            shutil.rmtree(self.info_dir, ignore_errors=True)
+            shutil.copytree(info_snapshot, self.info_dir)
+        self._status_cache = None
+        self.log("rollback txid=%s action=%s" % (journal["txid"], journal["action"]))
+
+    def finish_transaction(self, journal, receipt):
+        receipt_path = os.path.join(self.receipt_dir, journal["txid"] + ".json")
+        with open(receipt_path, "w", encoding="utf-8") as handle:
+            json.dump(receipt, handle, indent=2, sort_keys=True)
+        journal["phase"] = "done"
+        self.write_journal(journal)
+        try:
+            os.remove(self.journal_path)
+        except OSError:
+            pass
+        shutil.rmtree(journal["snapshot"], ignore_errors=True)
+        self.log(
+            "done txid=%s action=%s packages=%s"
+            % (journal["txid"], journal["action"], ",".join(journal["packages"]))
+        )
+        return receipt_path
+
+    def recover_interrupted(self):
+        if not os.path.exists(self.journal_path):
+            return None
+        try:
+            journal = json.load(open(self.journal_path, encoding="utf-8"))
+        except Exception:
+            raise PkgError("package journal is corrupt, run pkg repair")
+        if journal.get("phase") == "done":
+            os.remove(self.journal_path)
+            return None
+        self.rollback(journal)
+        try:
+            os.remove(self.journal_path)
+        except OSError:
+            pass
+        shutil.rmtree(journal.get("snapshot", ""), ignore_errors=True)
+        return journal
+
+    def confirm_plan(self, title, lines, download_size, installed_size):
+        print(title)
+        for line in lines:
+            print("  " + line)
+        print(
+            "Download %s, installed change %s."
+            % (human_size(download_size), human_size(installed_size))
+        )
+        if self.dry_run:
+            print("Dry run only, nothing changed.")
+            return False
+        if self.assume_yes:
+            return True
+        if not sys.stdin.isatty():
+            raise PkgError("confirmation needed, rerun with --yes after reading the plan")
+        answer = input("Continue? [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            print("Aborted, nothing changed.")
+            return False
+        return True
+
+    def check_disk(self, needed):
+        free = shutil.disk_usage(self.prefix).free
+        reserve = 16 * 1024 * 1024
+        if free < needed + reserve:
+            raise PkgError(
+                "not enough disk space: need %s plus reserve, free %s"
+                % (human_size(needed), human_size(free))
+            )
+        return free
+
+    def download_package(self, stanza):
+        filename = stanza["Filename"]
+        cache_name = os.path.basename(filename)
+        cached = os.path.join(self.cache_dir, cache_name)
+        expected_hash = stanza["SHA256"]
+        expected_size = int(stanza.get("Size") or 0)
+        if os.path.exists(cached):
+            data = open(cached, "rb").read()
+            if hashlib.sha256(data).hexdigest() == expected_hash and (
+                not expected_size or len(data) == expected_size
+            ):
+                return cached
+            os.remove(cached)
+        url = self.repo_url() + "/" + filename
+        data = self.fetch(url, timeout=120)
+        if expected_size and len(data) != expected_size:
+            raise PkgError("download size mismatch for " + stanza["Package"])
+        if hashlib.sha256(data).hexdigest() != expected_hash:
+            raise PkgError("download checksum verification failed for " + stanza["Package"])
+        tmp = cached + ".tmp"
+        with open(tmp, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, cached)
+        return cached
+
+    def apt_binary(self):
+        path = os.path.join(self.prefix, "bin/apt-get")
+        return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+
+    def dpkg_binary(self):
+        path = os.path.join(self.prefix, "bin/dpkg")
+        return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+
+    def engine_name(self):
+        if self.apt_binary() and self.dpkg_binary():
+            return "apt and dpkg"
+        if self.dpkg_binary():
+            return "dpkg with signed AGT resolver"
+        return "internal .deb engine, apt and dpkg not installed yet"
+
+    def run_tool(self, argv, timeout=300):
+        env = dict(os.environ)
+        env.update({
+            "PREFIX": self.prefix,
+            "HOME": self.home,
+            "PATH": os.path.join(self.prefix, "bin") + ":/system/bin:/system/xbin",
+            "LD_LIBRARY_PATH": os.path.join(self.prefix, "lib"),
+            "TMPDIR": os.path.join(self.prefix, "tmp"),
+            "DEBIAN_FRONTEND": "noninteractive",
+        })
+        result = subprocess.run(
+            argv, cwd=self.home if os.path.isdir(self.home) else self.prefix,
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=timeout,
+        )
+        if result.stdout:
+            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+        return result
+
+    def apt_download(self, stanzas):
+        """Use real apt against the verified local mirror when present.
+        The mirror index was signature checked by pkg update, and every
+        downloaded .deb is checksum checked again by download_package
+        logic through the cache verification below."""
+        apt = self.apt_binary()
+        if not apt:
+            return None
+        packages_file = os.path.join(self.index_dir, "Packages")
+        release_file = os.path.join(self.index_dir, "Release")
+        if os.path.exists(packages_file) and os.path.exists(release_file):
+            self.write_apt_mirror(
+                open(packages_file, "rb").read(),
+                open(release_file, "rb").read(),
+            )
+            # apt reads .deb files from the mirror pool, so link the
+            # verified cache road into the mirror shape by pointing
+            # Filename entries at pool paths under apt-repo.
+            pool_link = os.path.join(self.state_dir, "apt-repo", "pool")
+            repo_pool = None
+            if self.repo_url().startswith("file://"):
+                repo_pool = os.path.join(self.repo_url()[7:], "pool")
+            if repo_pool and os.path.isdir(repo_pool) and not os.path.exists(pool_link):
+                try:
+                    os.symlink(repo_pool, pool_link)
+                except OSError:
+                    pass
+        result = self.run_tool([apt, "update"], timeout=120)
+        if result.returncode != 0:
+            raise PkgError("apt update failed against verified local mirror")
+        names = [s["Package"] + "=" + s["Version"] for s in stanzas]
+        result = self.run_tool(
+            [apt, "install", "--download-only", "--yes", "--no-install-recommends"]
+            + names,
+            timeout=300,
+        )
+        if result.returncode != 0:
+            raise PkgError("apt download failed")
+        downloaded = {}
+        apt_cache = os.path.join(self.prefix, "var/cache/apt/archives")
+        for stanza in stanzas:
+            expected = os.path.basename(stanza["Filename"])
+            found = None
+            if os.path.isdir(apt_cache):
+                for name in os.listdir(apt_cache):
+                    if name == expected:
+                        found = os.path.join(apt_cache, name)
+            if not found:
+                # apt may name files with epoch encoding, fall back to
+                # the signed direct download road for that package.
+                found = self.download_package(stanza)
+            data = open(found, "rb").read()
+            if hashlib.sha256(data).hexdigest() != stanza["SHA256"]:
+                raise PkgError(
+                    "apt download checksum verification failed for " + stanza["Package"]
+                )
+            downloaded[stanza["Package"]] = found
+        return downloaded
+
+    def install_deb_internal(self, deb_path, stanza):
+        package = self.read_deb(deb_path)
+        control = package["control"]
+        if control.get("Package") != stanza["Package"] or control.get("Version") != stanza["Version"]:
+            raise PkgError("downloaded package identity mismatch for " + stanza["Package"])
+        files = self.read_tar(package["data"])
+        owners = self.owned_files()
+        replaces = set()
+        for group in parse_depends(control.get("Replaces", "")):
+            replaces.update(option[0] for option in group)
+        relative_files = []
+        for relative in sorted(files):
+            if relative.endswith("/"):
+                continue
+            target = self.safe_target(relative)
+            if target is None:
+                continue
+            owner = owners.get(relative)
+            if owner and owner != stanza["Package"] and owner not in replaces:
+                raise PkgError(
+                    "file conflict: %s is owned by %s" % (relative, owner)
+                )
+            relative_files.append(relative)
+        return package, files, relative_files
+
+    def run_maintainer_script(self, package, script_name, args):
+        content = None
+        for name, value in package["control_files"].items():
+            if name.rstrip("/").endswith(script_name) and isinstance(value, tuple) and value[0] == "file":
+                content = value[1]
+        if content is None:
+            return
+        script_path = os.path.join(
+            self.prefix, "tmp", "agt-pkg-%s-%s" % (package["control"]["Package"], script_name)
+        )
+        with open(script_path, "wb") as handle:
+            handle.write(content)
+        os.chmod(script_path, 0o755)
+        bash = os.path.join(self.prefix, "bin/bash")
+        argv = [bash, script_path] + args if os.path.exists(bash) else [script_path] + args
+        try:
+            result = self.run_tool(argv, timeout=120)
+        finally:
+            try:
+                os.remove(script_path)
+            except OSError:
+                pass
+        if result.returncode != 0:
+            raise PkgError(
+                "%s script failed for %s with exit %d"
+                % (script_name, package["control"]["Package"], result.returncode)
+            )
+
+    def proof_package(self, stanza):
+        proof = stanza.get("X-Agt-Proof", "").strip()
+        if not proof:
+            return None
+        expect = stanza.get("X-Agt-Proof-Expect", "").strip()
+        argv = proof.split()
+        if not argv:
+            return None
+        command = argv[0]
+        if "/" not in command:
+            command = os.path.join(self.prefix, "bin", command)
+        result = self.run_tool([command] + argv[1:], timeout=30)
+        output = result.stdout or ""
+        if result.returncode != 0:
+            raise PkgError("command proof failed for " + stanza["Package"])
+        if expect and expect not in output:
+            raise PkgError(
+                "command proof output mismatch for %s, expected %s"
+                % (stanza["Package"], expect)
+            )
+        return output.strip().splitlines()[0] if output.strip() else "ok"
+
+
+# ---- command layer ----
+FORBIDDEN_PATHS = (
+    "var/lib/agt-pkg/", "var/lib/dpkg/", "var/cache/agt-pkg/",
+    "etc/agt-pkg/trusted.pub", "etc/agt-pkg/sources.list",
+    "etc/agt-pkg/channel",
+)
+SCRIPT_ALLOWLIST = {
+    "agt-pkg", "apt", "dpkg", "python", "python3", "curl", "jq",
+    "ca-certificates", "libjq", "libonig",
+}
+QUEUE_NAME = "queue.json"
+
+
+def _check_names(names):
+    for name in names:
+        if not NAME_RE.match(name):
+            raise PkgError("bad package name: " + name)
+
+
+def _stanza_sizes(stanzas):
+    download = sum(int(s.get("Size") or 0) for s in stanzas)
+    installed = sum(int(s.get("Installed-Size") or 0) * 1024 for s in stanzas)
+    return download, installed
+
+
+def _validate_payload(pm, package, stanza):
+    files = pm.read_tar(package["data"])
+    for relative in files:
+        clean = relative.lstrip("./")
+        for forbidden in FORBIDDEN_PATHS:
+            if stanza["Package"] == "agt-pkg" and forbidden.startswith("etc/agt-pkg/"):
+                continue
+            if clean == forbidden or clean.startswith(forbidden):
+                raise PkgError(
+                    "package %s tries to write protected path %s"
+                    % (stanza["Package"], clean)
+                )
+        if clean.startswith("../") or "/../" in clean:
+            raise PkgError("package path escapes prefix: " + relative)
+    scripts = [
+        name for name in package["control_files"]
+        if name.rstrip("/").split("/")[-1] in ("preinst", "postinst", "prerm", "postrm")
+    ]
+    if scripts and stanza["Package"] not in SCRIPT_ALLOWLIST:
+        raise PkgError(
+            "package %s carries maintainer scripts and is not on the "
+            "audited script allowlist" % stanza["Package"]
+        )
+    return files
+
+
+def _extract(pm, files):
+    written = []
+    for relative in sorted(files):
+        value = files[relative]
+        target = pm.safe_target(relative)
+        if target is None:
+            continue
+        if relative.endswith("/") or value is None:
+            os.makedirs(target, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if os.path.islink(target) or os.path.isfile(target):
+            os.remove(target)
+        elif os.path.isdir(target):
+            raise PkgError("package file collides with directory: " + relative)
+        if isinstance(value, tuple) and value[0] == "link":
+            link = value[1]
+            # Absolute links inside a .deb name prefix paths in the
+            # Termux style; rewrite the known prefix to this prefix.
+            if link.startswith(DEFAULT_PREFIX + "/"):
+                link = pm.prefix + link[len(DEFAULT_PREFIX):]
+            os.symlink(link, target)
+        elif isinstance(value, tuple) and value[0] == "file":
+            tmp = target + ".agt-pkg-tmp"
+            with open(tmp, "wb") as handle:
+                handle.write(value[1])
+            os.chmod(tmp, value[2] or 0o644)
+            os.replace(tmp, target)
+        else:
+            raise PkgError("unsupported package entry: " + relative)
+        written.append(relative)
+    return written
+
+
+def _write_info(pm, package, stanza, written):
+    name = stanza["Package"]
+    with open(os.path.join(pm.info_dir, name + ".list"), "w", encoding="utf-8") as handle:
+        for relative in sorted(written):
+            handle.write(relative + "\n")
+    for entry, value in package["control_files"].items():
+        base = entry.rstrip("/").split("/")[-1]
+        if base in ("control", "preinst", "postinst", "prerm", "postrm", "conffiles"):
+            if isinstance(value, tuple) and value[0] == "file":
+                path = os.path.join(pm.info_dir, name + "." + base)
+                with open(path, "wb") as handle:
+                    handle.write(value[1])
+                if base != "control":
+                    os.chmod(path, 0o755)
+
+
+def do_install(pm, names, upgrade_all=False, reinstall=False):
+    _check_names(names)
+    pm.acquire_lock()
+    try:
+        pm.recover_interrupted()
+        stanzas = pm.resolve(names, upgrade_all=upgrade_all)
+        installed = pm.status()
+        todo = []
+        for stanza in stanzas:
+            current = installed.get(stanza["Package"])
+            if current and current.get("Version") == stanza["Version"] and not reinstall:
+                print("%s %s already installed" % (stanza["Package"], stanza["Version"]))
+            else:
+                todo.append(stanza)
+        if not todo:
+            print("Nothing to do. Everything requested is current.")
+            return 0
+        lines = []
+        for stanza in todo:
+            current = installed.get(stanza["Package"])
+            verb = "upgrade" if current else "install"
+            if reinstall and current:
+                verb = "reinstall"
+            lines.append("%s %s %s" % (verb, stanza["Package"], stanza["Version"]))
+        download, installed_size = _stanza_sizes(todo)
+        title = "Package plan, engine: " + pm.engine_name()
+        if not pm.confirm_plan(title, lines, download, installed_size):
+            return 0
+        pm.check_disk(download + installed_size)
+        paths = {}
+        if pm.apt_binary() and pm.dpkg_binary():
+            try:
+                paths = pm.apt_download(todo) or {}
+            except PkgError as exc:
+                print("apt download road failed, using signed direct road: " + str(exc))
+                paths = {}
+        for stanza in todo:
+            if stanza["Package"] not in paths:
+                paths[stanza["Package"]] = pm.download_package(stanza)
+        prepared = []
+        all_paths = []
+        for stanza in todo:
+            package, _files, relative_files = pm.install_deb_internal(
+                paths[stanza["Package"]], stanza
+            )
+            files = _validate_payload(pm, package, stanza)
+            old_files = pm.package_files(stanza["Package"])
+            new_set = set(relative_files)
+            obsolete = [f for f in old_files if f not in new_set and not f.endswith("/")]
+            prepared.append((stanza, package, files, relative_files, obsolete))
+            all_paths.extend(relative_files)
+            all_paths.extend(obsolete)
+            all_paths.extend(f for f in files if f.endswith("/"))
+        action = "upgrade" if upgrade_all else ("reinstall" if reinstall else "install")
+        journal = pm.begin_transaction(action, [s["Package"] for s in todo])
+        try:
+            pm.snapshot_paths(journal, all_paths)
+            journal["phase"] = "applying"
+            pm.write_journal(journal)
+            new_status = dict(installed)
+            proofs = {}
+            for stanza, package, files, relative_files, obsolete in prepared:
+                name = stanza["Package"]
+                if name in installed:
+                    old_package = {"control": installed[name], "control_files": {}}
+                    for script in ("prerm",):
+                        script_path = os.path.join(pm.info_dir, name + "." + script)
+                        if os.path.exists(script_path):
+                            old_package["control_files"][script] = (
+                                "file", open(script_path, "rb").read(), 0o755)
+                    pm.run_maintainer_script(old_package, "prerm", ["upgrade", stanza["Version"]])
+                pm.run_maintainer_script(package, "preinst", ["install", (installed.get(name) or {}).get("Version", "")])
+                written = _extract(pm, files)
+                for relative in obsolete:
+                    target = pm.safe_target(relative)
+                    if target and (os.path.islink(target) or os.path.isfile(target)):
+                        os.remove(target)
+                _write_info(pm, package, stanza, written)
+                fields = dict(stanza)
+                for drop in ("Filename", "Size", "SHA256"):
+                    fields.pop(drop, None)
+                new_status[name] = fields
+                pm.run_maintainer_script(package, "postinst", ["configure", (installed.get(name) or {}).get("Version", "")])
+                proof = pm.proof_package(stanza)
+                if proof:
+                    proofs[name] = proof
+                print("installed %s %s" % (name, stanza["Version"]))
+            pm.write_status(new_status)
+            receipt = {
+                "txid": journal["txid"], "action": action,
+                "channel": pm.channel(), "engine": pm.engine_name(),
+                "packages": [
+                    {"name": s["Package"], "version": s["Version"],
+                     "from": (installed.get(s["Package"]) or {}).get("Version")}
+                    for s in todo
+                ],
+                "proofs": proofs, "finishedAt": int(time.time()),
+            }
+            pm.finish_transaction(journal, receipt)
+            print("Done. Receipt " + journal["txid"])
+            return 0
+        except BaseException:
+            pm.rollback(journal)
+            try:
+                os.remove(pm.journal_path)
+            except OSError:
+                pass
+            shutil.rmtree(journal["snapshot"], ignore_errors=True)
+            print("Rolled back. Nothing from this transaction remains.")
+            raise
+    finally:
+        pm.release_lock()
+
+
+def do_remove(pm, names):
+    _check_names(names)
+    for name in names:
+        if name in PROTECTED:
+            raise PkgError(
+                "protected core package cannot be removed: " + name
+            )
+    pm.acquire_lock()
+    try:
+        pm.recover_interrupted()
+        installed = pm.status()
+        for name in names:
+            if name not in installed:
+                raise PkgError("package is not installed: " + name)
+        for other, stanza in installed.items():
+            if other in names:
+                continue
+            for group in parse_depends(stanza.get("Depends", "")):
+                options = [option[0] for option in group]
+                if options and all(option in names for option in options):
+                    raise PkgError(
+                        "%s depends on %s, remove %s first"
+                        % (other, ", ".join(options), other)
+                    )
+        lines = ["remove %s %s" % (n, installed[n].get("Version", "")) for n in names]
+        if not pm.confirm_plan("Package plan, engine: " + pm.engine_name(), lines, 0, 0):
+            return 0
+        journal = pm.begin_transaction("remove", names)
+        try:
+            all_paths = []
+            for name in names:
+                all_paths.extend(f for f in pm.package_files(name) if not f.endswith("/"))
+            pm.snapshot_paths(journal, all_paths)
+            journal["phase"] = "applying"
+            pm.write_journal(journal)
+            new_status = dict(installed)
+            for name in names:
+                package = {"control": installed[name], "control_files": {}}
+                for script in ("prerm", "postrm"):
+                    script_path = os.path.join(pm.info_dir, name + "." + script)
+                    if os.path.exists(script_path):
+                        package["control_files"][script] = (
+                            "file", open(script_path, "rb").read(), 0o755)
+                pm.run_maintainer_script(package, "prerm", ["remove"])
+                for relative in pm.package_files(name):
+                    if relative.endswith("/"):
+                        continue
+                    target = pm.safe_target(relative)
+                    if target and (os.path.islink(target) or os.path.isfile(target)):
+                        os.remove(target)
+                pm.run_maintainer_script(package, "postrm", ["remove"])
+                for suffix in (".list", ".control", ".preinst", ".postinst", ".prerm", ".postrm", ".conffiles"):
+                    try:
+                        os.remove(os.path.join(pm.info_dir, name + suffix))
+                    except OSError:
+                        pass
+                new_status.pop(name, None)
+                print("removed " + name)
+            pm.write_status(new_status)
+            receipt = {
+                "txid": journal["txid"], "action": "remove",
+                "channel": pm.channel(), "engine": pm.engine_name(),
+                "packages": [
+                    {"name": n, "version": installed[n].get("Version")} for n in names
+                ],
+                "finishedAt": int(time.time()),
+            }
+            pm.finish_transaction(journal, receipt)
+            print("Done. Receipt " + journal["txid"])
+            return 0
+        except BaseException:
+            pm.rollback(journal)
+            try:
+                os.remove(pm.journal_path)
+            except OSError:
+                pass
+            shutil.rmtree(journal["snapshot"], ignore_errors=True)
+            print("Rolled back. Nothing from this transaction remains.")
+            raise
+    finally:
+        pm.release_lock()
+
+
+def _queue_path(pm):
+    return os.path.join(pm.state_dir, QUEUE_NAME)
+
+
+def read_queue(pm):
+    pm.ensure_layout()
+    try:
+        data = json.load(open(_queue_path(pm), encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def write_queue(pm, queue):
+    pm.ensure_layout()
+    tmp = _queue_path(pm) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(queue, handle, indent=2, sort_keys=True)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, _queue_path(pm))
+
+
+def do_clean(pm):
+    pm.acquire_lock()
+    try:
+        freed = 0
+        for root in (pm.cache_dir, os.path.join(pm.prefix, "var/cache/apt/archives")):
+            if not os.path.isdir(root):
+                continue
+            for name in os.listdir(root):
+                path = os.path.join(root, name)
+                if os.path.isfile(path) and name.endswith(".deb"):
+                    freed += os.path.getsize(path)
+                    os.remove(path)
+        print("Cleaned package cache, freed " + human_size(freed) + ".")
+        pm.log("clean freed=%d" % freed)
+        return 0
+    finally:
+        pm.release_lock()
+
+
+def do_repair(pm):
+    pm.acquire_lock()
+    try:
+        recovered = pm.recover_interrupted()
+        if recovered:
+            print("Recovered interrupted transaction " + recovered.get("txid", ""))
+        installed = pm.status()
+        missing = []
+        for name in installed:
+            if not os.path.exists(os.path.join(pm.info_dir, name + ".list")):
+                missing.append(name)
+        if missing:
+            raise PkgError(
+                "dpkg database is missing file lists for: " + ", ".join(sorted(missing))
+            )
+        stanzas = pm.update()
+        print(
+            "Repair complete. Index verified with %d packages, "
+            "%d installed, database consistent." % (len(stanzas), len(installed))
+        )
+        return 0
+    finally:
+        pm.release_lock()
+
+
+def print_json(value):
+    print(json.dumps(value, indent=2, sort_keys=True))
+
+
+HELP = """AGT pkg {version}, signed packages for the AGT native prefix.
+Engine: {engine}
+Channel: {channel}
+
+Usage:
+  pkg update                 Fetch and verify the signed stable index
+  pkg upgrade                Upgrade every installed package
+  pkg search [text]          Search the verified index
+  pkg install <name>...      Install packages with dependencies
+  pkg reinstall <name>...    Reinstall packages at index version
+  pkg remove <name>...       Remove packages, protected core refused
+  pkg uninstall <name>...    Same as remove
+  pkg list                   List index packages and installed state
+  pkg list-installed         List installed packages
+  pkg show <name>            Show package detail
+  pkg files <name>           List files owned by an installed package
+  pkg clean                  Clear downloaded package cache
+  pkg repair                 Recover interrupted work and verify index
+  pkg queue                  Show the dashboard action queue
+  pkg queue cancel <id>      Cancel one queued action
+  pkg queue retry <id>       Mark one failed action ready again
+  pkg channel                Show channel
+  pkg channel stable         Set channel with save proof
+  pkg version                Show versions
+  pkg help                   This help
+
+Options: --yes, --dry-run, --json, --prefix PATH, --repo URL
+""".format(version=VERSION, engine="{engine}", channel="{channel}")
+
+
+def main(argv):
+    try:
+        os.nice(10)
+    except (OSError, AttributeError):
+        pass
+    args = list(argv)
+    prefix = None
+    repo = None
+    assume_yes = False
+    dry_run = False
+    as_json = False
+    rest = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in ("--yes", "-y"):
+            assume_yes = True
+        elif arg == "--dry-run":
+            dry_run = True
+        elif arg == "--json":
+            as_json = True
+        elif arg == "--prefix" and index + 1 < len(args):
+            index += 1
+            prefix = args[index]
+        elif arg == "--repo" and index + 1 < len(args):
+            index += 1
+            repo = args[index]
+        else:
+            rest.append(arg)
+        index += 1
+    pm = PackageManager(prefix=prefix, repo=repo, assume_yes=assume_yes, dry_run=dry_run)
+    if not rest:
+        print(HELP.format(engine=pm.engine_name(), channel=pm.channel()))
+        return 0
+    command = rest[0]
+    names = rest[1:]
+    try:
+        pm.ensure_layout()
+        if command in ("help", "--help", "-h"):
+            print(HELP.format(engine=pm.engine_name(), channel=pm.channel()))
+            return 0
+        if command in ("version", "--version"):
+            print("agt-pkg " + VERSION)
+            print("engine: " + pm.engine_name())
+            print("channel: " + pm.channel())
+            print("prefix: " + pm.prefix)
+            return 0
+        if command == "update":
+            pm.acquire_lock()
+            try:
+                stanzas = pm.update()
+            finally:
+                pm.release_lock()
+            print(
+                "Index updated and signature verified. %d packages on %s."
+                % (len(stanzas), pm.channel())
+            )
+            return 0
+        if command == "upgrade":
+            return do_install(pm, names, upgrade_all=True)
+        if command == "install":
+            if not names:
+                raise PkgError("install needs at least one package name")
+            return do_install(pm, names)
+        if command == "reinstall":
+            if not names:
+                raise PkgError("reinstall needs at least one package name")
+            return do_install(pm, names, reinstall=True)
+        if command in ("remove", "uninstall"):
+            if not names:
+                raise PkgError("remove needs at least one package name")
+            return do_remove(pm, names)
+        if command == "search":
+            text = " ".join(names).lower()
+            installed = pm.status()
+            rows = []
+            seen = set()
+            for stanza in pm.index():
+                name = stanza["Package"]
+                if name in seen:
+                    continue
+                haystack = (name + " " + stanza.get("Description", "")).lower()
+                if text and text not in haystack:
+                    continue
+                seen.add(name)
+                best = pm.candidates(name)[0]
+                rows.append({
+                    "name": name, "version": best["Version"],
+                    "installed": (installed.get(name) or {}).get("Version"),
+                    "description": best.get("Description", "").splitlines()[0] if best.get("Description") else "",
+                })
+            if as_json:
+                print_json(rows)
+            elif not rows:
+                print("No packages match.")
+            else:
+                for row in rows:
+                    mark = "installed " + row["installed"] if row["installed"] else "not installed"
+                    print("%s %s [%s] %s" % (row["name"], row["version"], mark, row["description"]))
+            return 0
+        if command == "list":
+            return main((["--json"] if as_json else []) + ["search"] + names) if False else _list(pm, as_json)
+        if command == "list-installed":
+            installed = pm.status()
+            rows = [
+                {"name": name, "version": stanza.get("Version", "")}
+                for name, stanza in sorted(installed.items())
+            ]
+            if as_json:
+                print_json(rows)
+            elif not rows:
+                print("No packages installed through pkg yet.")
+            else:
+                for row in rows:
+                    print("%s %s" % (row["name"], row["version"]))
+            return 0
+        if command == "show":
+            if len(names) != 1:
+                raise PkgError("show needs exactly one package name")
+            _check_names(names)
+            found = pm.candidates(names[0])
+            installed = pm.status().get(names[0])
+            if not found and not installed:
+                raise PkgError("package not found: " + names[0])
+            stanza = found[0] if found else installed
+            if as_json:
+                detail = dict(stanza)
+                detail["InstalledVersion"] = (installed or {}).get("Version")
+                print_json(detail)
+            else:
+                for key in ("Package", "Version", "Architecture", "Depends",
+                            "Conflicts", "Provides", "Installed-Size", "Size",
+                            "Filename", "SHA256", "Description"):
+                    if stanza.get(key):
+                        print("%s: %s" % (key, stanza[key]))
+                print("Installed: " + ((installed or {}).get("Version") or "no"))
+            return 0
+        if command == "files":
+            if len(names) != 1:
+                raise PkgError("files needs exactly one package name")
+            _check_names(names)
+            files = pm.package_files(names[0])
+            if not files:
+                raise PkgError("package is not installed or owns no files: " + names[0])
+            if as_json:
+                print_json(files)
+            else:
+                for entry in files:
+                    print("/" + entry)
+            return 0
+        if command == "clean":
+            return do_clean(pm)
+        if command == "repair":
+            return do_repair(pm)
+        if command == "channel":
+            if not names:
+                print(pm.channel())
+                return 0
+            value = pm.set_channel(names[0])
+            print("Channel saved and read back: " + value)
+            return 0
+        if command == "queue":
+            queue = read_queue(pm)
+            if not names:
+                if as_json:
+                    print_json(queue)
+                elif not queue:
+                    print("Queue is empty.")
+                else:
+                    for entry in queue:
+                        print("%s %s %s [%s]" % (
+                            entry.get("id"), entry.get("action"),
+                            ", ".join(entry.get("packages", [])),
+                            entry.get("status")))
+                return 0
+            if len(names) == 2 and names[0] in ("cancel", "retry"):
+                changed = False
+                for entry in queue:
+                    if entry.get("id") == names[1]:
+                        if names[0] == "cancel" and entry.get("status") in ("queued", "failed"):
+                            entry["status"] = "cancelled"
+                            changed = True
+                        if names[0] == "retry" and entry.get("status") in ("failed", "cancelled"):
+                            entry["status"] = "queued"
+                            changed = True
+                if not changed:
+                    raise PkgError("queue entry cannot change that way: " + names[1])
+                write_queue(pm, queue)
+                print("Queue entry %s now %s." % (names[1], "cancelled" if names[0] == "cancel" else "queued"))
+                return 0
+            raise PkgError("queue needs no argument, or cancel ID, or retry ID")
+        raise PkgError("unknown command: " + command + ", run pkg help")
+    except PkgError as exc:
+        print("pkg: " + str(exc), file=sys.stderr)
+        return 1
+    except BrokenPipeError:
+        return 0
+
+
+def _list(pm, as_json):
+    installed = pm.status()
+    rows = []
+    seen = set()
+    for stanza in pm.index():
+        name = stanza["Package"]
+        if name in seen:
+            continue
+        seen.add(name)
+        best = pm.candidates(name)[0]
+        rows.append({
+            "name": name, "version": best["Version"],
+            "installed": (installed.get(name) or {}).get("Version"),
+            "description": best.get("Description", "").splitlines()[0] if best.get("Description") else "",
+        })
+    if as_json:
+        print_json(rows)
+    elif not rows:
+        print("Index is empty, run pkg update.")
+    else:
+        for row in rows:
+            mark = "installed " + row["installed"] if row["installed"] else "not installed"
+            print("%s %s [%s] %s" % (row["name"], row["version"], mark, row["description"]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

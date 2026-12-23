@@ -1,0 +1,9 @@
+{
+  "arch": "all",
+  "bootstrapPaths": [
+    "etc/tls/cert.pem"
+  ],
+  "description": "CA certificate bundle for TLS verification",
+  "name": "ca-certificates",
+  "version": "2025.1"
+}

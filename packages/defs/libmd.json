@@ -1,0 +1,8 @@
+{
+  "description": "Message digest library",
+  "filesFrom": {
+    "lib/libmd.so": "/home/hatch/workspace/agt-package-native/stage/dpkg/usr/lib/libmd.so"
+  },
+  "name": "libmd",
+  "version": "1.1.0"
+}

@@ -1,0 +1,8 @@
+{
+  "bootstrapPaths": [
+    "lib/libffi.so"
+  ],
+  "description": "Foreign function interface library",
+  "name": "libffi",
+  "version": "3.4.6"
+}

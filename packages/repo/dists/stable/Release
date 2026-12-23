@@ -1,0 +1,9 @@
+Origin: Nova Inc
+Label: AGT Packages
+Suite: stable
+Codename: stable
+Architectures: arm64
+Components: main
+Description: Signed AGT package index for the native prefix
+SHA256:
+ fbbfcbe965d4610f6b006d4d2ea4f6d55f996135be39a5299b2a4052f8f97812 6277 main/binary-arm64/Packages

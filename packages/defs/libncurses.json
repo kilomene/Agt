@@ -1,0 +1,12 @@
+{
+  "bootstrapPaths": [
+    "lib/libncurses.so.6.4"
+  ],
+  "description": "ncurses terminal library",
+  "links": {
+    "lib/libncurses.so": "libncurses.so.6.4",
+    "lib/libncurses.so.6": "libncurses.so.6.4"
+  },
+  "name": "libncurses",
+  "version": "6.4"
+}

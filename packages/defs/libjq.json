@@ -1,0 +1,9 @@
+{
+  "depends": "libonig",
+  "description": "jq JSON processor library",
+  "filesFrom": {
+    "lib/libjq.so": "/home/hatch/workspace/agt-package-native/stage/jq/usr/lib/libjq.so"
+  },
+  "name": "libjq",
+  "version": "1.7.1"
+}

@@ -1,0 +1,8 @@
+{
+  "description": "Zstandard compression library",
+  "filesFrom": {
+    "lib/libzstd.so": "/home/hatch/workspace/agt-package-native/stage/dpkg/usr/lib/libzstd.so"
+  },
+  "name": "libzstd",
+  "version": "1.5.6"
+}

@@ -1,0 +1,11 @@
+{
+  "depends": "libjq, libonig",
+  "description": "Command line JSON processor, native bionic build",
+  "filesFrom": {
+    "bin/jq": "/home/hatch/workspace/agt-package-native/stage/jq/usr/bin/jq"
+  },
+  "name": "jq",
+  "proof": "jq --version",
+  "proofExpect": "jq-1.7.1",
+  "version": "1.7.1"
+}

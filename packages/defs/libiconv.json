@@ -1,0 +1,8 @@
+{
+  "bootstrapPaths": [
+    "lib/libiconv.so"
+  ],
+  "description": "Character encoding conversion library",
+  "name": "libiconv",
+  "version": "1.17"
+}

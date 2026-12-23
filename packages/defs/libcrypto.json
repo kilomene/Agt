@@ -1,0 +1,8 @@
+{
+  "bootstrapPaths": [
+    "lib/libcrypto.so"
+  ],
+  "description": "OpenSSL crypto library for the AGT prefix",
+  "name": "libcrypto",
+  "version": "3.0.15"
+}

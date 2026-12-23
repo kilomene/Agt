@@ -1,0 +1,17 @@
+{
+  "arch": "all",
+  "depends": "python, ca-certificates",
+  "description": "AGT pkg signed package manager for the native prefix",
+  "filesFrom": {
+    "bin/pkg": "packages/pkg",
+    "etc/agt-pkg/trusted.pub": "packages/repo/trusted.pub"
+  },
+  "filesText": {
+    "etc/agt-pkg/channel": "stable\n",
+    "etc/agt-pkg/sources.list": "https://raw.githubusercontent.com/kilomene/Agt/feature/deploy-platform/packages/repo\n"
+  },
+  "name": "agt-pkg",
+  "proof": "pkg version",
+  "proofExpect": "agt-pkg 1.0.0",
+  "version": "1.0.0"
+}

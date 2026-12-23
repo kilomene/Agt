@@ -1,0 +1,9 @@
+{
+  "bootstrapPaths": [
+    "lib/libcurl.so"
+  ],
+  "depends": "libssl, libz, ca-certificates",
+  "description": "curl transfer library",
+  "name": "libcurl",
+  "version": "8.14.1"
+}

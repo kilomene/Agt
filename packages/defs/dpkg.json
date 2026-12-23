@@ -1,0 +1,15 @@
+{
+  "depends": "libz, liblzma, libzstd, libbz2, libmd",
+  "description": "Debian package manager built for the AGT prefix",
+  "excludePrefixes": [
+    "etc",
+    "var",
+    "lib",
+    "share/doc"
+  ],
+  "name": "dpkg",
+  "payloadRoot": "/home/hatch/workspace/agt-package-native/stage/dpkg/usr",
+  "proof": "dpkg --version",
+  "proofExpect": "1.22.22",
+  "version": "1.22.22"
+}
