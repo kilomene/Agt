@@ -20,7 +20,7 @@ def build(out_path):
     manifest = {
         "id": "packages",
         "name": "Packages",
-        "version": "1.0.0",
+        "version": "1.0.1",
         "description": (
             "Signed AGT packages for the native prefix. "
             "Terminal command: pkg update, pkg search, pkg install."

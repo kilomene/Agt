@@ -1,15 +1,28 @@
 Package: agt-pkg
-Version: 1.0.0
+Version: 1.0.1
 Architecture: all
 Maintainer: Nova Inc
 Depends: python, ca-certificates
-Installed-Size: 71
-Filename: pool/main/agt-pkg_1.0.0_all.deb
-Size: 17444
-SHA256: 71e6f9ad1e1c9691ac7b8073f507115d80706bfb71e728b8f7d3846ce6233e90
+Installed-Size: 72
+Filename: pool/main/agt-pkg_1.0.1_all.deb
+Size: 17560
+SHA256: adeb4e5715c56050f7ee0bccc32a3ada2f9844c1e1c96a4485b184a669fa8a27
 X-Agt-Proof: pkg version
-X-Agt-Proof-Expect: agt-pkg 1.0.0
+X-Agt-Proof-Expect: agt-pkg 1.0.1
 Description: AGT pkg signed package manager for the native prefix
+
+Package: apt
+Version: 3.0.4
+Architecture: arm64
+Maintainer: Nova Inc
+Depends: dpkg, libz, libbz2, liblzma, liblz4, libzstd, libiconv, libcrypto, libxxhash, libssl, ca-certificates
+Installed-Size: 6443
+Filename: pool/main/apt_3.0.4_arm64.deb
+Size: 2534848
+SHA256: 4367f5be5a50db1f3a73e958cf16af01bfab587a312de7823a0987489e8ad295
+X-Agt-Proof: apt-get --version
+X-Agt-Proof-Expect: apt 3.0.4
+Description: APT package tool built for the AGT prefix
 
 Package: ca-certificates
 Version: 2025.1
@@ -132,6 +145,16 @@ Size: 168468
 SHA256: 11b2d19e2e8954b028134f8fe67c9b853afd0a214579e28ca66cd7fa37564999
 Description: jq JSON processor library
 
+Package: liblz4
+Version: 1.10.0
+Architecture: arm64
+Maintainer: Nova Inc
+Installed-Size: 143
+Filename: pool/main/liblz4_1.10.0_arm64.deb
+Size: 72470
+SHA256: e51f17811b6d61a1f91838a512a87e4fb67f61c5847d6104d4504a78449b9432
+Description: LZ4 compression library
+
 Package: liblzma
 Version: 5.6.3
 Architecture: arm64
@@ -192,6 +215,16 @@ Filename: pool/main/libssl_3.0.15_arm64.deb
 Size: 253856
 SHA256: ad2f5d3866d723331ea8c3a6db60c3d4133bacae59761bfbf9217595550da545
 Description: OpenSSL TLS library for the AGT prefix
+
+Package: libxxhash
+Version: 0.8.3
+Architecture: arm64
+Maintainer: Nova Inc
+Installed-Size: 35
+Filename: pool/main/libxxhash_0.8.3_arm64.deb
+Size: 18696
+SHA256: b0dc76f2c1193c9a0e6905049ac5cceba3179946417070a8992d1a6edf6bda79
+Description: xxHash fast hash library
 
 Package: libz
 Version: 1.3.1

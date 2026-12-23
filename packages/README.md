@@ -56,12 +56,12 @@ second, no mobile redesign, no new mobile navigation.
 
 agt-pkg, ca-certificates, python 3.12.10 with pip 26.3.1 wheel
 restored into ensurepip so pip and venv work at source, curl
-8.14.1, jq 1.7.1 native bionic, dpkg 1.22.22, and the library
+8.14.1, jq 1.7.1 native bionic, dpkg 1.22.22, apt 3.0.4, and the library
 packages they need. Python and curl payloads come from the
 proven bootstrap tree. jq and dpkg are cross compiled for the
 AGT prefix. When real apt and dpkg stand in the prefix, pkg
 delegates download to apt against the verified local mirror and
-says which engine ran. Until apt lands, the internal `.deb`
+says which engine ran. Before they land, the internal `.deb`
 engine runs and says so plainly.
 
 ## Known limits of the spec road

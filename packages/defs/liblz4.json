@@ -1,0 +1,12 @@
+{
+  "description": "LZ4 compression library",
+  "filesFrom": {
+    "lib/liblz4.so.1.10.0": "/home/hatch/workspace/agt-package-native/stage/apt/usr/lib/liblz4.so.1.10.0"
+  },
+  "links": {
+    "lib/liblz4.so": "liblz4.so.1.10.0",
+    "lib/liblz4.so.1": "liblz4.so.1.10.0"
+  },
+  "name": "liblz4",
+  "version": "1.10.0"
+}

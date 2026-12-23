@@ -1,0 +1,12 @@
+{
+  "description": "xxHash fast hash library",
+  "filesFrom": {
+    "lib/libxxhash.so.0.8.3": "/home/hatch/workspace/agt-package-native/stage/apt/usr/lib/libxxhash.so.0.8.3"
+  },
+  "links": {
+    "lib/libxxhash.so": "libxxhash.so.0.8.3",
+    "lib/libxxhash.so.0": "libxxhash.so.0.8.3"
+  },
+  "name": "libxxhash",
+  "version": "0.8.3"
+}

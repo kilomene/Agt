@@ -1,0 +1,16 @@
+{
+  "depends": "dpkg, libz, libbz2, liblzma, liblz4, libzstd, libiconv, libcrypto, libxxhash, libssl, ca-certificates",
+  "description": "APT package tool built for the AGT prefix",
+  "excludePrefixes": [
+    "etc",
+    "var",
+    "share/doc",
+    "lib/liblz4.so.1.10.0",
+    "lib/libxxhash.so.0.8.3"
+  ],
+  "name": "apt",
+  "payloadRoot": "/home/hatch/workspace/agt-package-native/stage/apt/usr",
+  "proof": "apt-get --version",
+  "proofExpect": "apt 3.0.4",
+  "version": "3.0.4"
+}
