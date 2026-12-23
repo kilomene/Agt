@@ -377,6 +377,8 @@ object TunnelPlan {
         }
 
         fun take(): String = queue.take()
+        fun drainTo(out: MutableCollection<String>, max: Int): Int =
+            queue.drainTo(out, max.coerceAtLeast(0))
         fun poll(waitMs: Long): String? =
             queue.poll(waitMs.coerceAtLeast(0L), java.util.concurrent.TimeUnit.MILLISECONDS)
         fun droppedCount(): Long = dropped.get()
