@@ -745,8 +745,8 @@ Maintainer: Nova Inc
 Depends: libssl, libcrypto
 Installed-Size: 4083
 Filename: pool/main/redis_7.4.2_arm64.deb
-Size: 1651808
-SHA256: a93d9bb70762a43ffd673cc61e3fde62bed595496810db912a342ce3ed16dffc
+Size: 1651814
+SHA256: 27ed403871b5b6a37e3c18efeb8db5e981d5075ad5d39f05d982aa861529f016
 X-Agt-Proof: redis-server --version
 X-Agt-Proof-Expect: Redis server v=7.4.2
 Description: Redis in memory data store server and CLI native AGT package

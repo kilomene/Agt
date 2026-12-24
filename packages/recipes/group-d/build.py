@@ -582,12 +582,12 @@ def build_redis():
         link(root, f"bin/{a}", "redis-server")
     conf = open(f"{src}/redis.conf").read()
     conf = re.sub(r"(?m)^dir .*$", f"dir {PREFIX}/var/lib/redis", conf)
-    conf = re.sub(r"(?m)^pidfile .*$", f"pidfile {PREFIX}/var/run/redis.pid", conf)
+    conf = re.sub(r"(?m)^pidfile .*$", f"pidfile {PREFIX}/var/run/redis/redis.pid", conf)
     conf = re.sub(r"(?m)^logfile .*$", 'logfile ""', conf)
     conf = re.sub(r"(?m)^daemonize .*$", "daemonize no", conf)
     os.makedirs(f"{root}/etc/redis", exist_ok=True)
     open(f"{root}/etc/redis/redis.conf", "w").write(conf)
-    for d in ("var/lib/redis", "var/run", "var/log/redis"):
+    for d in ("var/lib/redis", "var/run/redis", "var/log/redis"):
         os.makedirs(f"{root}/{d}", exist_ok=True)
         open(f"{root}/{d}/.keep", "w").write("")
     doc(root, "redis", src, ["LICENSE.txt", "COPYING", "README.md"])
