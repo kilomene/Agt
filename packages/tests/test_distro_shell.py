@@ -30,6 +30,30 @@ class DistroShellTests(unittest.TestCase):
             self.assertNotIn("openssh", " ".join(info["proof"]).lower())
             self.assertNotIn("ssh", " ".join(info["proof"]).lower().replace("https", ""))
 
+    def test_home_anchored_to_owner_home(self):
+        distro = load("agt_distro_home", os.path.join(ROOT, "packages/agt-distro"))
+        old_home = os.environ.get("HOME")
+        old_owner = os.environ.pop("AGT_OWNER_HOME", None)
+        old_data = os.environ.pop("AGT_DISTRO_HOME", None)
+        os.environ["HOME"] = "/data/user/0/com.novainc.agt/files/agt/agents/phoenix/home"
+        try:
+            self.assertEqual(
+                distro.home_dir(),
+                "/data/data/com.novainc.agt/files/home",
+            )
+            self.assertTrue(
+                distro.data_root().endswith("/files/home/.local/share/agt-distro")
+            )
+        finally:
+            if old_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = old_home
+            if old_owner is not None:
+                os.environ["AGT_OWNER_HOME"] = old_owner
+            if old_data is not None:
+                os.environ["AGT_DISTRO_HOME"] = old_data
+
     def test_checksum_refusal(self):
         distro = load("agt_distro2", os.path.join(ROOT, "packages/agt-distro"))
         with tempfile.TemporaryDirectory() as tmp:

@@ -22,7 +22,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 PREFIX = "/data/data/com.novainc.agt/files/usr"
 DISTROS = {
     "alpine": {
@@ -96,7 +96,15 @@ class DistroError(Exception):
 
 
 def home_dir():
-    return os.path.abspath(os.environ.get("HOME") or os.path.join(os.path.dirname(PREFIX), "home"))
+    # Anchor to the owner home beside the prefix, never to the
+    # caller HOME. Agent job shells run with a per agent HOME while
+    # app console and dashboard terminal run with the owner HOME,
+    # and distro state must be the same from every road. Explicit
+    # AGT_OWNER_HOME or AGT_DISTRO_HOME still override for tests.
+    override = os.environ.get("AGT_OWNER_HOME")
+    if override:
+        return os.path.abspath(override)
+    return os.path.join(os.path.dirname(PREFIX), "home")
 
 
 def data_root():

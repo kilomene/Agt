@@ -1,14 +1,14 @@
 Package: agt-distro
-Version: 1.0.3
+Version: 1.0.4
 Architecture: arm64
 Maintainer: Nova Inc
 Depends: proot, python, ca-certificates, busybox
 Installed-Size: 29
-Filename: pool/main/agt-distro_1.0.3_arm64.deb
-Size: 8910
-SHA256: 8801143742952037708057cccd028d8c0b43f1979d93c91636cf3f2e47042dfb
+Filename: pool/main/agt-distro_1.0.4_arm64.deb
+Size: 9082
+SHA256: 43f8ba9de95e6f33b16bd76cc1b8ba4919b85ff320176df0eccb82eb7ccd16f9
 X-Agt-Proof: agt-distro --version
-X-Agt-Proof-Expect: agt-distro 1.0.3
+X-Agt-Proof-Expect: agt-distro 1.0.4
 Description: AGT distro manager for Alpine Ubuntu Debian through proot
 
 Package: agt-pkg
