@@ -511,12 +511,12 @@
     {
      "label": "agt-distro",
      "type": "keyValue",
-     "value": "1.0.0"
+     "value": "1.0.1"
     },
     {
      "label": "agt-pkg",
      "type": "keyValue",
-     "value": "1.0.4"
+     "value": "1.0.5"
     },
     {
      "label": "agt-shell",
@@ -746,7 +746,7 @@
     {
      "label": "proot",
      "type": "keyValue",
-     "value": "1.0.0+agt1"
+     "value": "5.3.0+agt1"
     },
     {
      "label": "python",

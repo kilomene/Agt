@@ -3,6 +3,8 @@ import importlib.machinery
 import importlib.util
 import io
 import os
+import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -60,11 +62,38 @@ class DistroShellTests(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(root, "etc/resolv.conf")))
             self.assertIn("v3.25", open(os.path.join(root, "etc/apk/repositories")).read())
 
+    def test_xz_extract_external_decompressor(self):
+        if not (shutil.which("xz") or shutil.which("unxz") or shutil.which("busybox")):
+            self.skipTest("no xz decompressor on host")
+        distro = load("agt_distro_xz", os.path.join(ROOT, "packages/agt-distro"))
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = os.path.join(tmp, "rootfs.tar")
+            with tarfile.open(plain, "w") as tar:
+                info = tarfile.TarInfo("bin/sh")
+                data = b"#!/bin/sh\n"
+                info.size = len(data)
+                info.mode = 0o755
+                tar.addfile(info, io.BytesIO(data))
+            archive = plain + ".xz"
+            if shutil.which("xz"):
+                subprocess.run(["xz", "-k", "-f", plain], check=True)
+            else:
+                self.skipTest("xz compressor missing on host")
+            root = os.path.join(tmp, "rootfs")
+            skipped = distro.extract_rootfs(archive, root)
+            self.assertEqual(skipped, [])
+            self.assertTrue(os.path.exists(os.path.join(root, "bin/sh")))
+
     def test_unsafe_path_refused(self):
         distro = load("agt_distro4", os.path.join(ROOT, "packages/agt-distro"))
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(distro.DistroError):
                 distro.safe_member_path(tmp, "../escape")
+
+    def test_proot_seccomp_stays_enabled(self):
+        text = open(os.path.join(ROOT, "packages/agt-distro"), encoding="utf-8").read()
+        self.assertNotIn('"PROOT_NO_SECCOMP":', text)
+        self.assertIn("external commands such as id and", text)
 
     def test_shell_profile_features(self):
         text = open(os.path.join(ROOT, "packages/shell/agt-profile.sh"), encoding="utf-8").read()

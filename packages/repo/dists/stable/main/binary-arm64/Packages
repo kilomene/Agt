@@ -1,14 +1,14 @@
 Package: agt-distro
-Version: 1.0.0
+Version: 1.0.1
 Architecture: arm64
 Maintainer: Nova Inc
-Depends: proot, python, ca-certificates
-Installed-Size: 25
-Filename: pool/main/agt-distro_1.0.0_arm64.deb
-Size: 7652
-SHA256: 98742846889594a593c48162a2766aab4a6a83d962df8c6ce5d86dbfb30f196b
+Depends: proot, python, ca-certificates, busybox
+Installed-Size: 28
+Filename: pool/main/agt-distro_1.0.1_arm64.deb
+Size: 8606
+SHA256: f6ee9fcd72ba68691442f2d676785277d00fc57bf8e0ead375ec9e3909afa972
 X-Agt-Proof: agt-distro --version
-X-Agt-Proof-Expect: agt-distro 1.0.0
+X-Agt-Proof-Expect: agt-distro 1.0.1
 Description: AGT distro manager for Alpine Ubuntu Debian through proot
 
 Package: agt-pkg
@@ -551,13 +551,13 @@ X-Agt-Proof-Expect: ps
 Description: Process and system status utilities
 
 Package: proot
-Version: 1.0.0+agt1
+Version: 5.3.0+agt1
 Architecture: arm64
 Maintainer: Nova Inc
 Installed-Size: 1444
-Filename: pool/main/proot_1.0.0+agt1_arm64.deb
+Filename: pool/main/proot_5.3.0+agt1_arm64.deb
 Size: 497696
-SHA256: 947c1819778a3bc22b006a8dda3881c99b7dd6b8fb76ab920849934c15df0fe7
+SHA256: 2206d0fe39f4097369592fb822520969a58d9c3d415cd353ff376b1af070de0c
 X-Agt-Proof: proot --version
 X-Agt-Proof-Expect: Copyright
 Description: PRoot user space chroot bind mount and fake root, pinned AGT binary sha256 fa10b1a7818c2f5b1dcb5834450570c368c9ecf66d31521509621b95c4538a45

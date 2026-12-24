@@ -1,11 +1,11 @@
 {
-  "depends": "proot, python, ca-certificates",
+  "depends": "proot, python, ca-certificates, busybox",
   "description": "AGT distro manager for Alpine Ubuntu Debian through proot",
   "filesFrom": {
     "bin/agt-distro": "packages/agt-distro"
   },
   "name": "agt-distro",
   "proof": "agt-distro --version",
-  "proofExpect": "agt-distro 1.0.0",
-  "version": "1.0.0"
+  "proofExpect": "agt-distro 1.0.1",
+  "version": "1.0.1"
 }

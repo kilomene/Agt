@@ -8,6 +8,7 @@ proot, explicit home bind, DNS, clean exit back to AGT bash.
 No Android root required. No SSH package road is provided.
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -21,7 +22,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 PREFIX = "/data/data/com.novainc.agt/files/usr"
 DISTROS = {
     "alpine": {
@@ -237,11 +238,71 @@ def safe_member_path(root, name):
     return target
 
 
+@contextlib.contextmanager
+def open_rootfs_archive(archive):
+    """Open tar, tar.gz, tar.bz2 or tar.xz rootfs archives.
+
+    Native AGT Python currently lacks _bz2 and _lzma modules, so
+    Debian tar.xz cannot rely on tarfile compression support.
+    Use BusyBox unxz or bunzip2, or xz or bzip2 binaries when
+    present, and stream the plain tar into the same safe extractor.
+    """
+    with open(archive, "rb") as handle:
+        magic = handle.read(6)
+    kind = None
+    if magic.startswith(b"\xfd7zXZ\x00"):
+        kind = "xz"
+    elif magic.startswith(b"BZh"):
+        kind = "bz2"
+    elif magic.startswith(b"\x1f\x8b"):
+        kind = "gz"
+    if kind in ("xz", "bz2"):
+        applet = "unxz" if kind == "xz" else "bunzip2"
+        tool = "xz" if kind == "xz" else "bzip2"
+        candidates = []
+        for busybox in (os.path.join(PREFIX, "bin/busybox"), shutil.which("busybox")):
+            if busybox:
+                candidates.append([busybox, applet, "-c", archive])
+        for binary in (os.path.join(PREFIX, "bin", applet),
+                       os.path.join(PREFIX, "bin", tool),
+                       shutil.which(applet), shutil.which(tool)):
+            if binary:
+                flag = "-dc" if os.path.basename(binary) in ("xz", "bzip2") else "-c"
+                candidates.append([binary, flag, archive])
+        seen = set()
+        for argv in candidates:
+            key = tuple(argv)
+            if key in seen or not os.path.isfile(argv[0]) or not os.access(argv[0], os.X_OK):
+                continue
+            seen.add(key)
+            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
+                    yield tar
+                stderr = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
+                if proc.wait() != 0:
+                    raise DistroError(
+                        "rootfs %s decompression failed with %s: %s" % (kind, argv[0], stderr.strip()))
+                return
+            except tarfile.TarError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                proc.wait()
+                continue
+        raise DistroError(
+            "rootfs is %s compressed and native Python has no %s module, "
+            "install busybox or %s first with pkg install busybox" % (kind, kind, tool))
+    with tarfile.open(archive, "r:*") as tar:
+        yield tar
+
+
 def extract_rootfs(archive, root):
     os.makedirs(root, exist_ok=True)
     skipped = []
     hardlinks = []
-    with tarfile.open(archive, "r:*") as tar:
+    with open_rootfs_archive(archive) as tar:
         for member in tar:
             target = safe_member_path(root, member.name)
             if member.isdir():
@@ -492,7 +553,11 @@ def proot_command(name, command=None):
         "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
         "AGT_DISTRO": name, "AGT_HOME_BIND": "/home/agt",
-        "PROOT_TMP_DIR": tmp, "PROOT_NO_SECCOMP": "1",
+        # Do not set PROOT_NO_SECCOMP. On this Android build,
+        # disabling proot seccomp acceleration made guest shell
+        # builtins work while external commands such as id and
+        # ls exited 255. Seccomp enabled proof passed Alpine id.
+        "PROOT_TMP_DIR": tmp,
         "TMPDIR": "/tmp",
     }
     return argv, env
@@ -511,8 +576,11 @@ def run_distro(name, command=None):
             resource.setrlimit(resource.RLIMIT_CPU, (limit, limit + 5))
         except (ValueError, OSError):
             pass
-    print("Entering %s through proot. Exit returns to AGT bash." % DISTROS[name]["label"])
-    result = subprocess.run(argv, env=env)
+    print("Entering %s through proot. Exit returns to AGT bash." % DISTROS[name]["label"], flush=True)
+    if command:
+        result = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL)
+    else:
+        result = subprocess.run(argv, env=env)
     print("Exited %s with code %d. Back in AGT bash." % (name, result.returncode))
     return result.returncode
 
