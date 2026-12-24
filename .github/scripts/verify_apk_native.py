@@ -32,7 +32,7 @@ EXPECTED = {
     "lib/arm64-v8a/libagtpty.so":
         "06aabdf71b7fbcd49e4a858f78f0ccd5d2b7c02777132a9ab81f80b9c8258152",
     "assets/bootstrap-aarch64.zip":
-        "b1efb4dd1277e58e068a470b1234f90507e0c921af9d45cc7356aee2e4be535e",
+        "b3ec7218caf34d6234879f4d493b0a4eb766f9f6e568c7f2d0b2f81689864cd4",
     "assets/desk.bundle":
         "2afcbf290a3f95509052f3b6980f8a7bd43baf70284b45a1a349bf5464cd739f",
 }
