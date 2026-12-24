@@ -4,8 +4,8 @@ Signed packages for the AGT native prefix at
 `/data/data/com.novainc.agt/files/usr`, delivered without an APK
 change: the engine ships as the Packages add on through the
 existing AddonStore road, and the surface ships as a signed
-FeatureHost spec section inside the APK Extension screen, between
-Services and Server experience. Terminal does the real package
+FeatureHost spec section inside the APK Extension screen, after
+Library and before Display in the current Extension shape. Terminal does the real package
 work. No APK layout change, no dashboard Packages section, no
 mobile redesign, no new mobile navigation.
 

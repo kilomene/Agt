@@ -3,7 +3,8 @@
 
 Reads a base FeatureHost spec body, expands the packages feature,
 inserts the same nodes as one open Packages collapsible inside the
-existing Extension screen between Services and Server experience,
+existing Extension screen after Library and before Display when
+that current shape is present, otherwise before Server experience,
 bumps specVersion by one, stamps issuedAt and deviceId, and writes
 the new body.
 
@@ -63,9 +64,14 @@ def place_in_extension(body, feature):
         "children": copy.deepcopy(feature["nodes"]),
     }
     insert_at = len(cleaned)
-    for index, node in enumerate(cleaned):
-        if node.get("type") == "section" and node.get("title") == "Server experience":
-            insert_at = index
+    for anchor in ("Display", "Server experience"):
+        found = None
+        for index, node in enumerate(cleaned):
+            if node.get("type") == "section" and node.get("title") == anchor:
+                found = index
+                break
+        if found is not None:
+            insert_at = found
             break
     cleaned[insert_at:insert_at] = [section, {"type": "divider"}]
     extension["nodes"] = cleaned
