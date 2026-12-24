@@ -12,16 +12,16 @@ X-Agt-Proof-Expect: agt-distro 1.0.6
 Description: AGT core distro manager for Alpine Ubuntu Debian through proot, apt-distro and proot-distro aliases included
 
 Package: agt-pkg
-Version: 1.0.7
+Version: 1.0.8
 Architecture: all
 Maintainer: Nova Inc
 Depends: python, ca-certificates
-Installed-Size: 86
-Filename: pool/main/agt-pkg_1.0.7_all.deb
-Size: 21014
-SHA256: 917c17bfd7c5c95d85e61078adc7831aa5b8068cade47877eaf2fe02188c4b4a
+Installed-Size: 87
+Filename: pool/main/agt-pkg_1.0.8_all.deb
+Size: 21092
+SHA256: aea56c8a3df74dafdf529041ea1a12780089330ab1d54a0741a18725d15bf689
 X-Agt-Proof: pkg version
-X-Agt-Proof-Expect: agt-pkg 1.0.7
+X-Agt-Proof-Expect: agt-pkg 1.0.8
 Description: AGT core pkg signed package manager for the native prefix
 
 Package: agt-shell

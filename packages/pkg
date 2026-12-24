@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 DEFAULT_PREFIX = "/data/data/com.novainc.agt/files/usr"
 DEFAULT_REPO = (
     "https://raw.githubusercontent.com/kilomene/Agt/"
@@ -1151,11 +1151,18 @@ class PackageManager:
             "DEBIAN_FRONTEND": "noninteractive",
             "PYTHONNOUSERSITE": "1",
         })
-        result = subprocess.run(
-            argv, cwd=os.path.join(self.prefix, "tmp"),
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, timeout=timeout,
-        )
+        try:
+            result = subprocess.run(
+                argv, cwd=os.path.join(self.prefix, "tmp"),
+                env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            raise PkgError(
+                "command timed out after %d seconds: %s"
+                % (timeout, os.path.basename(str(argv[0])))
+            )
         if result.stdout:
             print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
         return result

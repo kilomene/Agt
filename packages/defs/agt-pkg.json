@@ -13,6 +13,6 @@
   },
   "name": "agt-pkg",
   "proof": "pkg version",
-  "proofExpect": "agt-pkg 1.0.7",
-  "version": "1.0.7"
+  "proofExpect": "agt-pkg 1.0.8",
+  "version": "1.0.8"
 }

@@ -76,9 +76,14 @@ def main():
         )
         write_def(defs, "needmissing", "1.0", {"bin/nm": "#!/bin/sh\necho x\n"},
                   depends="doesnotexist")
+        write_def(
+            defs, "stdinreader", "1.0",
+            {"bin/stdinreader": "#!/bin/sh\ncat >/dev/null\necho stdinreader 1.0\n"},
+            proof="stdinreader", expect="stdinreader 1.0",
+        )
         seed = os.urandom(32)
         built, pub = build_repo.build_repo(defs, repo, seed, "stable", strict_dependencies=False)
-        check("repo builds six stanzas", len(built) == 6, built)
+        check("repo builds seven stanzas", len(built) == 7, built)
 
         # Reproducibility: rebuild into a second repo, same hashes.
         repo2 = os.path.join(tmp, "repo2")
@@ -127,6 +132,10 @@ def main():
         out = subprocess.run([hello_bin], capture_output=True, text=True)
         check("installed command runs", out.stdout.strip() == "hello 2.0", out.stdout)
 
+        result = pkg("install", "stdinreader")
+        check("proof command stdin is closed", result.returncode == 0
+              and "installed stdinreader 1.0" in result.stdout,
+              result.stdout + result.stderr)
         result = pkg("list-installed")
         check("list-installed shows both", "hello 2.0" in result.stdout
               and "libhello 1.0" in result.stdout, result.stdout)
@@ -265,7 +274,7 @@ def main():
               not [n for n in os.listdir(cache) if n.endswith(".deb")])
 
         result = pkg("version")
-        check("version reports engine honestly", "agt-pkg 1.0.7" in result.stdout
+        check("version reports engine honestly", "agt-pkg 1.0.8" in result.stdout
               and "internal .deb engine" in result.stdout, result.stdout)
         result = pkg("config")
         check("maintainer script policy defaults prompt", "maintainer-scripts prompt" in result.stdout, result.stdout)
