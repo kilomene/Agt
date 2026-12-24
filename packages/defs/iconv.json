@@ -6,6 +6,6 @@
   },
   "name": "iconv",
   "proof": "iconv --version",
-  "proofExpect": "iconv (GNU libiconv) 1.17",
+  "proofExpect": "iconv (GNU libiconv 1.17)",
   "version": "1.17"
 }

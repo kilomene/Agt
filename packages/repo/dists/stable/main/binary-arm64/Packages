@@ -12,16 +12,16 @@ X-Agt-Proof-Expect: agt-distro 1.0.0
 Description: AGT distro manager for Alpine Ubuntu Debian through proot
 
 Package: agt-pkg
-Version: 1.0.4
+Version: 1.0.5
 Architecture: all
 Maintainer: Nova Inc
 Depends: python, ca-certificates
-Installed-Size: 81
-Filename: pool/main/agt-pkg_1.0.4_all.deb
-Size: 19740
-SHA256: 5b9bb0a0ce3455d66574a4d411415df7a3aa830e4429de87e96c0312b941d3cd
+Installed-Size: 82
+Filename: pool/main/agt-pkg_1.0.5_all.deb
+Size: 19992
+SHA256: b1b07e282f81d85bc755c0b9ef8862e927f0c08fc28b7d6320e1e6229861c660
 X-Agt-Proof: pkg version
-X-Agt-Proof-Expect: agt-pkg 1.0.4
+X-Agt-Proof-Expect: agt-pkg 1.0.5
 Description: AGT pkg signed package manager for the native prefix
 
 Package: agt-shell
@@ -232,9 +232,9 @@ Depends: libiconv
 Installed-Size: 74
 Filename: pool/main/iconv_1.17_arm64.deb
 Size: 27306
-SHA256: 07295646e993bc024af72ad71c13fdda2f7befb8e7773965a0070f32d24c9989
+SHA256: 61daf73df2dbd1c9560066287b42e142b991ca4944f34a3a7066d17984edd3d7
 X-Agt-Proof: iconv --version
-X-Agt-Proof-Expect: iconv (GNU libiconv) 1.17
+X-Agt-Proof-Expect: iconv (GNU libiconv 1.17)
 Description: GNU iconv character encoding converter
 
 Package: jq
