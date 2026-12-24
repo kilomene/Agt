@@ -281,7 +281,7 @@ def main():
               not [n for n in os.listdir(cache) if n.endswith(".deb")])
 
         result = pkg("version")
-        check("version reports engine honestly", "agt-pkg 1.1.3" in result.stdout
+        check("version reports engine honestly", "agt-pkg 1.1.4" in result.stdout
               and "internal .deb engine" in result.stdout, result.stdout)
         result = pkg("config")
         check("maintainer script policy defaults prompt", "maintainer-scripts prompt" in result.stdout, result.stdout)
@@ -453,6 +453,16 @@ def main():
               os.path.join(prefix, "bin", "node") in shim_body, shim_body)
         engine.remove_shim(node_shims[0]["shim"])
         os.remove(os.path.join(local_bin, "cowsay"))
+        # Debian alternatives name binary joins the shim list.
+        ubuntu_root = engine.distro_rootfs(pm, "ubuntu")
+        os.makedirs(os.path.join(ubuntu_root, "usr/bin"), exist_ok=True)
+        alt_link = os.path.join(ubuntu_root, "usr/bin/figlet")
+        if not os.path.lexists(alt_link):
+            os.symlink("figlet-figlet", alt_link)
+        with_name = engine._with_name_binary(
+            pm, "ubuntu", "figlet", ["/usr/bin/figlet-figlet"])
+        check("alternatives name binary shimmed",
+              "/usr/bin/figlet" in with_name, with_name)
 
         receipts = os.listdir(os.path.join(state, "receipts"))
         check("receipts written", len(receipts) >= 4, receipts)
