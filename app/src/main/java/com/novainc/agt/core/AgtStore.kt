@@ -310,7 +310,16 @@ data class AgtSettings(
     val nodeFamilyId: String? = null,
     val activationState: String? = null,
     val activationInvite: String? = null,
-    val activationBootstrap: String? = null
+    val activationBootstrap: String? = null,
+    // Universal APK device profile. deviceProfileSeen turns
+    // true when the owner has seen the first launch
+    // detection surface on a fresh phone; null on older
+    // settings files, and an already installed Linux layer
+    // never waits on it. deviceProfileOverride is the owner
+    // profile choice from Settings: lite, small, full, or
+    // null for automatic from detected RAM.
+    val deviceProfileSeen: Boolean? = null,
+    val deviceProfileOverride: String? = null
 )
 
 class AgtStore(context: Context) {

@@ -20,28 +20,43 @@ asset for a CPU whose bootstrap is not built yet is faked
 into the APK. Socket free and read only: run it on any APK
 from any build road before that APK reaches a phone.
 
-Usage: verify_apk_native.py <apk>
+Two builds, never mixed. The flavor argument decides the
+proof: redmi10c must carry arm64-v8a folders only, exactly
+the owner phone road. universal must carry arm64-v8a,
+armeabi-v7a and x86_64. A folder from the other build in
+either APK is a fault.
+
+Usage: verify_apk_native.py <apk> [redmi10c|universal]
+Default flavor is universal, the older proof shape.
 Exit 0 with a proof line per entry, exit 1 naming every fault.
 """
 import hashlib
 import sys
 import zipfile
 
-EXPECTED = {
+EXPECTED_ARM64 = {
     "lib/arm64-v8a/libcloudflared.so":
         "abe54a006acf9faf2d19ee9d953cb0d0804e92f59c5382a162e57b84d086f56f",
     "lib/arm64-v8a/libproot.so":
         "fa10b1a7818c2f5b1dcb5834450570c368c9ecf66d31521509621b95c4538a45",
     "lib/arm64-v8a/libagtpty.so":
         "06aabdf71b7fbcd49e4a858f78f0ccd5d2b7c02777132a9ab81f80b9c8258152",
-    "lib/armeabi-v7a/libagtpty.so":
-        "31af31407903e45e714fe2e432639154c26bb639f8da397b6af3cf89f6294caa",
-    "lib/x86_64/libagtpty.so":
-        "3aa68514dbbb580c9e6af10b69797688442c5c5b2309eea82a2777e212e5b192",
     "assets/bootstrap-aarch64.zip":
         "b3ec7218caf34d6234879f4d493b0a4eb766f9f6e568c7f2d0b2f81689864cd4",
     "assets/desk.bundle":
         "2afcbf290a3f95509052f3b6980f8a7bd43baf70284b45a1a349bf5464cd739f",
+}
+
+EXPECTED_UNIVERSAL_EXTRA = {
+    "lib/armeabi-v7a/libagtpty.so":
+        "31af31407903e45e714fe2e432639154c26bb639f8da397b6af3cf89f6294caa",
+    "lib/x86_64/libagtpty.so":
+        "3aa68514dbbb580c9e6af10b69797688442c5c5b2309eea82a2777e212e5b192",
+}
+
+FLAVOR_ABIS = {
+    "redmi10c": {"arm64-v8a"},
+    "universal": {"arm64-v8a", "armeabi-v7a", "x86_64"},
 }
 
 ELF_MACHINE_BY_ABI = {
@@ -62,12 +77,20 @@ def elf_machine(data):
     return None
 
 
-def verify(apk_path):
+def expected_for(flavor):
+    expected = dict(EXPECTED_ARM64)
+    if flavor == "universal":
+        expected.update(EXPECTED_UNIVERSAL_EXTRA)
+    return expected
+
+
+def verify(apk_path, flavor="universal"):
     faults = []
     proofs = []
     with zipfile.ZipFile(apk_path) as apk:
         names = set(apk.namelist())
-        for entry, pin in EXPECTED.items():
+        expected = expected_for(flavor)
+        for entry, pin in expected.items():
             if entry not in names:
                 faults.append("missing from APK: " + entry)
                 continue
@@ -91,11 +114,11 @@ def verify(apk_path):
         for name in sorted(names):
             if name.startswith("lib/"):
                 abi = name.split("/")[1] if "/" in name[4:] else ""
-                if abi not in ELF_MACHINE_BY_ABI:
+                if abi not in FLAVOR_ABIS[flavor]:
                     faults.append(
-                        "unexpected ABI entry in the universal "
-                        "APK: " + name)
-                elif name not in EXPECTED:
+                        "ABI entry does not belong in the "
+                        + flavor + " APK: " + name)
+                elif name not in expected:
                     # A library from a dependency AAR is fine
                     # only when its ELF matches its folder.
                     machine = elf_machine(apk.read(name))
@@ -113,10 +136,15 @@ def verify(apk_path):
 
 
 def main(argv):
-    if len(argv) != 2:
-        print("usage: verify_apk_native.py <apk>", file=sys.stderr)
+    if len(argv) not in (2, 3):
+        print("usage: verify_apk_native.py <apk> "
+              "[redmi10c|universal]", file=sys.stderr)
         return 2
-    proofs, faults = verify(argv[1])
+    flavor = argv[2] if len(argv) == 3 else "universal"
+    if flavor not in FLAVOR_ABIS:
+        print("unknown flavor: " + flavor, file=sys.stderr)
+        return 2
+    proofs, faults = verify(argv[1], flavor)
     for line in proofs:
         print(line)
     for line in faults:
@@ -125,9 +153,10 @@ def main(argv):
         print("APK native proof FAILED: %d fault(s)" % len(faults),
               file=sys.stderr)
         return 1
-    print("APK native proof OK: arm64 payload pinned, "
-          "libagtpty present for arm64-v8a, armeabi-v7a and "
-          "x86_64, bootstrap and desk bundle present")
+    print("APK native proof OK for " + flavor +
+          ": native payload pinned for " +
+          ", ".join(sorted(FLAVOR_ABIS[flavor])) +
+          ", bootstrap and desk bundle present")
     return 0
 
 

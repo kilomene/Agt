@@ -76,40 +76,73 @@ jobs:
       # P3.3: tests are their own gate. Publication happens only
       # after this step, the build step, and the signing
       # verification below have all passed, in that order.
-      - name: Run unit tests
+      # Two builds, never mixed: redmi10c is the owner build,
+      # universal is the other phones build. Both flavors run
+      # the unit tests and both APKs are proved and signed in
+      # this one run.
+      - name: Run unit tests for both flavors
         env:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           TUNNEL_TOKEN: ${{ secrets.TUNNEL_TOKEN }}
           AGT_KEYSTORE_FILE: ${{ runner.temp }}/agt-signing.p12
           AGT_KEYSTORE_PASSWORD: ${{ secrets.AGT_KEYSTORE_PASSWORD }}
-        run: gradle :app:testDebugUnitTest --console=plain
+        run: gradle :app:testRedmi10cDebugUnitTest :app:testUniversalDebugUnitTest --console=plain
 
-      - name: Build the debug APK
+      - name: Build both flavor APKs
         env:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           TUNNEL_TOKEN: ${{ secrets.TUNNEL_TOKEN }}
           AGT_KEYSTORE_FILE: ${{ runner.temp }}/agt-signing.p12
           AGT_KEYSTORE_PASSWORD: ${{ secrets.AGT_KEYSTORE_PASSWORD }}
-        run: gradle :app:assembleDebug --console=plain
-
-      - name: Prove the APK carries its native binaries
         run: |
           set -euo pipefail
-          python3 .github/scripts/verify_apk_native.py app/build/outputs/apk/debug/app-debug.apk
+          gradle :app:assembleRedmi10cDebug :app:assembleUniversalDebug --console=plain
+          VERSION_NAME=$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | head -1 | cut -d'"' -f2)
+          VERSION_CODE=$(grep -o 'versionCode = [0-9]*' app/build.gradle.kts | head -1 | grep -o '[0-9]*')
+          echo "version $VERSION_NAME code $VERSION_CODE"
+          echo "$VERSION_NAME" > "$RUNNER_TEMP/version-name.txt"
+          echo "$VERSION_CODE" > "$RUNNER_TEMP/version-code.txt"
+          cp app/build/outputs/apk/redmi10c/debug/app-redmi10c-debug.apk "AGT_Redmi10C_${VERSION_NAME}.apk"
+          cp app/build/outputs/apk/universal/debug/app-universal-debug.apk "AGT_Universal_${VERSION_NAME}.apk"
+          ls -la AGT_Redmi10C_*.apk AGT_Universal_*.apk
 
-      # P3.1: the built APK must be signed by the pinned stable
+      - name: Prove each APK carries its flavor native binaries
+        run: |
+          set -euo pipefail
+          VERSION_NAME=$(cat "$RUNNER_TEMP/version-name.txt")
+          python3 .github/scripts/verify_apk_native.py "AGT_Redmi10C_${VERSION_NAME}.apk" redmi10c
+          python3 .github/scripts/verify_apk_native.py "AGT_Universal_${VERSION_NAME}.apk" universal
+
+      # P3.1: both built APKs must be signed by the pinned stable
       # identity. Any other signer, or a missing signature, fails
       # the job before anything is encrypted or published. Only
-      # the fingerprint is printed, never key material.
-      - name: Verify the APK signing identity
+      # the fingerprint is printed, never key material. The
+      # artifact manifest lists both files with size, sha256,
+      # signer, version code, flavor and target phones, so the
+      # two builds can never be mixed at delivery.
+      - name: Verify signing identity and write artifact manifest
         run: |
           set -euo pipefail
-          APK=app/build/outputs/apk/debug/app-debug.apk
+          VERSION_NAME=$(cat "$RUNNER_TEMP/version-name.txt")
+          VERSION_CODE=$(cat "$RUNNER_TEMP/version-code.txt")
           APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
-          "$APKSIGNER" verify --print-certs "$APK" > "$RUNNER_TEMP/certs.txt"
-          python3 .github/scripts/verify_signing.py "$RUNNER_TEMP/certs.txt" "$EXPECTED_CERT_SHA256"
-          sha256sum "$APK" | awk '{print $1}' > "$RUNNER_TEMP/apk-sha256.txt"
-          echo "apk sha256: $(cat "$RUNNER_TEMP/apk-sha256.txt")"
+          {
+            echo "commit ${{ github.sha }}"
+            echo "unit-tests passed both flavors"
+          } > build-info.txt
+          for spec in "redmi10c AGT_Redmi10C_${VERSION_NAME}.apk Owner_Redmi_10C_arm64_full_profile" "universal AGT_Universal_${VERSION_NAME}.apk Other_phones_arm64_armv7_x86_64_automatic_RAM_profile"; do
+            set -- $spec
+            FLAVOR=$1
+            APK=$2
+            TARGET=$3
+            "$APKSIGNER" verify --print-certs "$APK" > "$RUNNER_TEMP/certs-$FLAVOR.txt"
+            python3 .github/scripts/verify_signing.py "$RUNNER_TEMP/certs-$FLAVOR.txt" "$EXPECTED_CERT_SHA256"
+            {
+              echo "artifact file=$APK flavor=$FLAVOR target=$TARGET versionName=$VERSION_NAME versionCode=$VERSION_CODE size=$(stat -c%s "$APK") sha256=$(sha256sum "$APK" | awk '{print $1}') signer-sha256=$EXPECTED_CERT_SHA256"
+            } >> build-info.txt
+            echo "$FLAVOR apk sha256: $(sha256sum "$APK" | awk '{print $1}')"
+          done
+          cat build-info.txt
 
       # P3.2: signing material is removed as soon as the build no
       # longer needs it. always() so the keystore is deleted even
@@ -120,53 +153,55 @@ jobs:
           rm -f "$RUNNER_TEMP/agt-signing.p12"
           ls -la "$RUNNER_TEMP" || true
 
-      - name: Encrypt the APK for private delivery
+      - name: Encrypt both APKs for private delivery
         run: |
           set -euo pipefail
-          # The built app is never exposed in the clear. This repo is
-          # public, so the APK is sealed with age to the recipient in
-          # .github/artifact-recipient.txt. Only the holder of the
-          # matching private key (Nova Inc, kept outside this repo) can
-          # open the build. Anyone else who gets the file holds an
-          # encrypted blob, not the app. The age binary used here is
-          # the checksum-verified one staged before the keystore was
-          # materialized.
-          "$RUNNER_TEMP/age/age" -r "$(cat .github/artifact-recipient.txt)" -o app-debug.apk.age app/build/outputs/apk/debug/app-debug.apk
-          ls -la app-debug.apk.age
+          # The built apps are never exposed in the clear. This repo
+          # is public, so each APK is sealed with age to the
+          # recipient in .github/artifact-recipient.txt. Only the
+          # holder of the matching private key (Nova Inc, kept
+          # outside this repo) can open a build. Anyone else who
+          # gets a file holds an encrypted blob, not the app. The
+          # age binary used here is the checksum-verified one staged
+          # before the keystore was materialized.
+          VERSION_NAME=$(cat "$RUNNER_TEMP/version-name.txt")
+          for APK in "AGT_Redmi10C_${VERSION_NAME}.apk" "AGT_Universal_${VERSION_NAME}.apk"; do
+            "$RUNNER_TEMP/age/age" -r "$(cat .github/artifact-recipient.txt)" -o "$APK.age" "$APK"
+            ls -la "$APK.age"
+            echo "encrypted file=$APK.age size=$(stat -c%s "$APK.age") sha256=$(sha256sum "$APK.age" | awk '{print $1}')" >> build-info.txt
+            echo "reassemble cat $APK.age.part* > $APK.age" >> build-info.txt
+          done
+          cat build-info.txt
 
-      - name: Publish the encrypted build to the delivery branch
+      - name: Publish the encrypted builds to the delivery branch
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # This repo publishes NO GitHub Actions artifacts at all:
           # on a public repo, artifacts are downloadable by any signed
           # in GitHub user, and the owner has ruled that out entirely.
-          # Instead the encrypted build is force pushed to the orphan
-          # "builds" branch, which always holds only the latest build,
-          # in locked (age encrypted) form. It is not an app anyone can
-          # install: only Nova Inc holds the private key that opens it.
-          # build-info.txt records the encrypted file hash, the exact
-          # commit built, the APK hash, the verified signing
-          # fingerprint, and the test gate outcome (P3.3).
-          sha256sum app-debug.apk.age | awk '{print $1}' > build-info.txt
-          echo "commit ${{ github.sha }}" >> build-info.txt
-          echo "apk-sha256 $(cat "$RUNNER_TEMP/apk-sha256.txt")" >> build-info.txt
-          echo "signer-sha256 $EXPECTED_CERT_SHA256" >> build-info.txt
-          echo "unit-tests passed" >> build-info.txt
-          echo "encrypted-size $(stat -c%s app-debug.apk.age)" >> build-info.txt
-          echo "reassemble cat app-debug.apk.age.part* > app-debug.apk.age" >> build-info.txt
+          # Instead the encrypted builds are force pushed to the
+          # orphan "builds" branch, which always holds only the
+          # latest builds, in locked (age encrypted) form. They are
+          # not apps anyone can install: only Nova Inc holds the
+          # private key that opens them. build-info.txt is the
+          # artifact manifest: both files, size, sha256, signer,
+          # version code, flavor and target phones.
+          VERSION_NAME=$(cat "$RUNNER_TEMP/version-name.txt")
           rm -rf publish && mkdir publish
-          # Bootstrap v7 grew the encrypted APK past GitHub 100 MB
-          # single file limit. Publish 40 MB parts, each under the
-          # limit, reassembled byte exact before age decrypt.
-          split -b 40M -d -a 2 app-debug.apk.age publish/app-debug.apk.age.part
+          # Each encrypted APK can pass the GitHub 100 MB single
+          # file limit. Publish 40 MB parts per file, each under
+          # the limit, reassembled byte exact before age decrypt.
+          for APK in "AGT_Redmi10C_${VERSION_NAME}.apk" "AGT_Universal_${VERSION_NAME}.apk"; do
+            split -b 40M -d -a 2 "$APK.age" "publish/$APK.age.part"
+          done
           cp build-info.txt publish/
           cd publish
           git init -q
           git config user.name "agt-ci"
           git config user.email "ci@novamail.store"
-          git add app-debug.apk.age.part* build-info.txt
-          git commit -qm "Encrypted build for ${{ github.sha }}"
+          git add AGT_Redmi10C_*.apk.age.part* AGT_Universal_*.apk.age.part* build-info.txt
+          git commit -qm "Encrypted builds for ${{ github.sha }}"
           git push --force "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:builds
-          echo "published encrypted build to the builds branch"
+          echo "published both encrypted builds to the builds branch"

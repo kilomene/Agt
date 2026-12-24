@@ -536,7 +536,26 @@ class DeviceServices(
         trigger: ReliefTrigger, trimLevel: Int? = null
     ): ReliefResult {
         val counterStarted = System.nanoTime()
-        val settings = settingsStore.load()
+        val stored = settingsStore.load()
+        // Device profile governor floor: lite and small
+        // phones act at lower memory pressure than the
+        // stored default. Full profile keeps 85, the old
+        // threshold. A stored owner threshold stricter
+        // than the profile still wins.
+        val profileThreshold = try {
+            DeviceDetection.detect(
+                appContext,
+                overrideWord = store.loadSettings()
+                    .deviceProfileOverride
+            ).caps.pressureThresholdPercent
+        } catch (e: Exception) {
+            stored.pressureThresholdPercent
+        }
+        val settings = stored.copy(
+            pressureThresholdPercent = minOf(
+                stored.pressureThresholdPercent, profileThreshold
+            )
+        )
         val (total, free) = memoryReading()
         val usedPercent = if (total > 0) {
             ((total - free) * 100 / total).toInt()

@@ -35,21 +35,76 @@ android {
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${System.getenv("SUPABASE_ANON_KEY") ?: ""}\"")
         buildConfigField("String", "TUNNEL_TOKEN", "\"${System.getenv("TUNNEL_TOKEN") ?: ""}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // Universal install road: the APK declares arm64-v8a,
-        // armeabi-v7a and x86_64, so the installer accepts it
-        // on all three CPU families instead of refusing a
-        // non arm64 phone as CPU incompatible. Only arm64-v8a
-        // carries the full native payload today (cloudflared,
-        // proot, the Linux bootstrap, the NovaBase desk).
-        // armeabi-v7a and x86_64 carry the core shell plus
-        // libagtpty compiled for that CPU, and the app states
-        // the missing Linux layer in plain words on those
-        // phones (core/DeviceArch.kt). Root is not part of
-        // install compatibility: no root requirement exists
-        // in the manifest or here, and the installer decision
-        // is these ABI folders against the phone ABI list.
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        // No abiFilters here. Each product flavor below
+        // declares its own, so the two builds can never mix:
+        // redmi10c is arm64 only exactly as the owner phone
+        // has always installed, universal carries arm64-v8a,
+        // armeabi-v7a and x86_64 for other phones. Root is
+        // not part of install compatibility in either build:
+        // no root requirement exists in the manifest or
+        // here, and the installer decision is the ABI
+        // folders in the APK against the phone ABI list.
+    }
+
+    // Two builds, never mixed, one codebase.
+    //
+    // redmi10c: the owner build. Continuity upgrade over
+    // the installed AGT on the owner Redmi 10C: same
+    // package id com.novainc.agt, same signer, arm64 only,
+    // bootstrap bundled and pinned exactly as today, full
+    // profile. Artifact name AGT_Redmi10C_<version>.apk.
+    //
+    // universal: the other phones build. Smaller RAM and
+    // CPU compatibility: arm64, armv7 and x86_64 native
+    // folders in one APK, detection first launch, RAM tier
+    // profiles, per CPU bootstrap selection, signed
+    // resumable download for packs that are not bundled.
+    // Artifact name AGT_Universal_<version>.apk.
+    //
+    // Same applicationId in both on purpose. A different id
+    // would let both run side by side on the owner phone
+    // fighting over tunnel, dashboard and desk ports, and
+    // would split the update and fleet identity road. Same
+    // id plus the in app guard (core/BuildGuard.kt) warns
+    // in plain words on the wrong phone and installing the
+    // right build over it keeps all app data.
+    flavorDimensions += "device"
+    productFlavors {
+        create("redmi10c") {
+            dimension = "device"
+            buildConfigField(
+                "String", "FLAVOR_NAME", "\"redmi10c\""
+            )
+            buildConfigField(
+                "String", "TARGET_PHONES",
+                "\"Owner Redmi 10C, arm64, full profile\""
+            )
+            buildConfigField(
+                "String", "BOOTSTRAP_MODE", "\"bundled\""
+            )
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+        }
+        create("universal") {
+            dimension = "device"
+            buildConfigField(
+                "String", "FLAVOR_NAME", "\"universal\""
+            )
+            buildConfigField(
+                "String", "TARGET_PHONES",
+                "\"Other phones, arm64 armv7 x86_64, " +
+                    "automatic RAM profile\""
+            )
+            buildConfigField(
+                "String", "BOOTSTRAP_MODE",
+                "\"bundled arm64, signed download other CPU\""
+            )
+            ndk {
+                abiFilters += listOf(
+                    "arm64-v8a", "armeabi-v7a", "x86_64"
+                )
+            }
         }
     }
 

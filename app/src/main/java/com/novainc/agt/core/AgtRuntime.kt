@@ -647,7 +647,8 @@ class AgtRuntime private constructor(private val context: Context) {
                 (android.os.Build.MODEL ?: "this phone"),
             ownEndpoint = { fleetEndpoint() },
             ownAppVersion = {
-                com.novainc.agt.BuildConfig.VERSION_NAME
+                com.novainc.agt.BuildConfig.VERSION_NAME + " " +
+                    com.novainc.agt.BuildConfig.FLAVOR_NAME
             },
             ownDeviceId = { deviceId() },
             executor = com.novainc.agt.dashboard.FleetLocalExecutor(
@@ -713,7 +714,8 @@ class AgtRuntime private constructor(private val context: Context) {
                     )
                 },
                 appVersion = {
-                    com.novainc.agt.BuildConfig.VERSION_NAME
+                    com.novainc.agt.BuildConfig.VERSION_NAME + " " +
+                        com.novainc.agt.BuildConfig.FLAVOR_NAME
                 },
                 deviceId = { deviceId() }
             )
@@ -790,7 +792,8 @@ class AgtRuntime private constructor(private val context: Context) {
                     " deployments running"
             ).joinToString(" · "),
             trust = "",
-            version = com.novainc.agt.BuildConfig.VERSION_NAME,
+            version = com.novainc.agt.BuildConfig.VERSION_NAME +
+                " " + com.novainc.agt.BuildConfig.FLAVOR_NAME,
             deviceId = host.deviceId,
             lastSeenMs = System.currentTimeMillis(),
             endpointKnown = true,
@@ -1824,7 +1827,15 @@ class AgtRuntime private constructor(private val context: Context) {
                 "linuxLadder",
                 _linuxLadder.value.take(if (light) 300 else 1800)
             )
-            addProperty("appVersion", com.novainc.agt.BuildConfig.VERSION_NAME)
+            addProperty(
+                "appVersion",
+                com.novainc.agt.BuildConfig.VERSION_NAME + " " +
+                    com.novainc.agt.BuildConfig.FLAVOR_NAME
+            )
+            addProperty(
+                "appFlavor",
+                com.novainc.agt.BuildConfig.FLAVOR_NAME
+            )
             addProperty("firebaseKeySet", firebase.hasUsableKey(settings))
             addProperty("activationState", activation.state.value.name)
             addProperty("activationDetail", activation.detail.value.take(160))
@@ -1968,12 +1979,69 @@ class AgtRuntime private constructor(private val context: Context) {
         return built
     }
 
+    /** The detected phone facts and chosen profile. The
+     * first launch surface and Settings show exactly this,
+     * so the owner sees the RAM, CPU and profile the app
+     * chose without knowing any of it beforehand. */
+    fun detectedDevice(): DetectedDevice = linux.detectedDevice()
+
+    /**
+     * Apply the detected profile caps to the live knobs:
+     * deployment quotas here, restore stagger at the
+     * restore call, governor pressure in DeviceServices,
+     * child heap in the Linux environment. Full profile
+     * writes the long standing defaults back, so the main
+     * phone is unchanged. A profile never flips an existing
+     * deployment or a deliberate stop; caps govern new
+     * work and restore pacing only.
+     */
+    fun applyDeviceProfile(): DetectedDevice {
+        val detected = detectedDevice()
+        AgentQuotas.maxDeploymentsPerAgent =
+            detected.caps.maxDeploymentsPerAgent
+        AgentQuotas.maxTotalDeployments =
+            detected.caps.maxTotalDeployments
+        return detected
+    }
+
+    /** Owner saw the first launch detection surface.
+     * Records it and lets the bootstrap road proceed. */
+    fun markDeviceProfileSeen() {
+        store.updateSettings { it.copy(deviceProfileSeen = true) }
+        if (!linux.isInstalled()) installLinux()
+    }
+
+    /** True while a fresh phone still owes the owner the
+     * detection surface before bootstrap starts. An
+     * installed Linux layer or a recorded bootstrap
+     * version means this is not a fresh phone, so updates
+     * on the main phone never wait on it. */
+    fun awaitingDeviceProfile(): Boolean {
+        if (linux.isInstalled()) return false
+        val settings = store.loadSettings()
+        if (settings.deviceProfileSeen == true) return false
+        return settings.rootfsVersion.isEmpty()
+    }
+
     /** First-run Linux install, with progress the UI can show. A
      * failed or interrupted install retries on its own after a
      * minute: the promise is that Linux is part of the app, so a
      * dead install never just sits there waiting for a human. */
     fun installLinux() {
         if (_installing.value) return
+        if (awaitingDeviceProfile()) {
+            // First launch on a fresh phone: the detection
+            // surface shows model, Android, CPU, RAM, free
+            // storage and the chosen profile before the
+            // bootstrap starts. Continue there calls
+            // markDeviceProfileSeen, which re-enters here.
+            val detected = detectedDevice()
+            _installStatus.value = "Detected " + detected.model +
+                ", " + detected.ramText() + " RAM, " +
+                detected.profileText() + " profile. " +
+                "Open AGT to confirm setup."
+            return
+        }
         val notShipped = linux.bootstrapNotShippedMessage()
         if (notShipped != null) {
             // Plain honest state, no retry timer: waiting
@@ -2451,6 +2519,7 @@ class AgtRuntime private constructor(private val context: Context) {
      * the roads back in stand before the heavy restore
      * work begins; deployment restore staggers after. */
     fun startAll() {
+        try { applyDeviceProfile() } catch (e: Exception) { }
         try { deviceServices.start() } catch (e: Exception) { }
         try {
             val receiver = object : android.content.BroadcastReceiver() {
@@ -2625,7 +2694,9 @@ class AgtRuntime private constructor(private val context: Context) {
                 false
             }
         }
-        supervisor.restoreAllStaggered()
+        supervisor.restoreAllStaggered(
+            detectedDevice().caps.restoreStaggerMs
+        )
         // Instance group balancers (item 12): one listener per
         // stored group on its public port. Targets are read
         // live per connection, so starting the listeners after

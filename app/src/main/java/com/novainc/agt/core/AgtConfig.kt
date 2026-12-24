@@ -67,6 +67,17 @@ object AgtConfig {
     // and python/git stayed inside the APK). The phase harness pins
     // this string together with the sha so the pair cannot drift.
     const val BOOTSTRAP_VERSION = "agt-bootstrap-v7"
+    // Signed bootstrap manifest for the per CPU download
+    // road (core/BootstrapDownload.kt). Empty means no pack
+    // is published on that road yet: arm64 installs from
+    // the bundled asset exactly as before, and other CPUs
+    // state not published in plain words. Setting this to
+    // the https manifest address is the deliberate switch
+    // that turns the download road on. The manifest must
+    // carry an Ed25519 signature verifiable against
+    // PHOENIX_PUBLIC_KEY and one entry per CPU with its
+    // sha256 pin, or the app refuses it whole.
+    const val BOOTSTRAP_MANIFEST_URL = ""
     // The NovaBase desk ships inside the APK as one compressed
     // bundle asset: NovaBase v0.1.10 Linux ARM64 from the official
     // release, verified against the release checksums file and

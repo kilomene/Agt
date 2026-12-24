@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -266,7 +267,84 @@ fun SettingsScreen(onBack: () -> Unit) {
                 if (runtime.linux.isInstalled()) "Installed (${settings.rootfsVersion})" else runtime.linux.bootstrapNotShippedMessage() ?: "Sets up automatically on first start",
                 if (runtime.linux.isInstalled()) AgtColors.Emerald else AgtColors.Amber
             )
-            StatusRow("App version", BuildConfig.VERSION_NAME, AgtColors.TextPrimary)
+            StatusRow(
+                "App version",
+                BuildConfig.VERSION_NAME + " (" +
+                    BuildConfig.FLAVOR_NAME + ")",
+                AgtColors.TextPrimary
+            )
+            StatusRow(
+                "Build",
+                com.novainc.agt.core.BuildGuard.flavorTitle(
+                    BuildConfig.FLAVOR_NAME
+                ) + ". " + BuildConfig.TARGET_PHONES + ".",
+                AgtColors.TextPrimary
+            )
+            StatusRow(
+                "Bootstrap road",
+                BuildConfig.BOOTSTRAP_MODE,
+                AgtColors.TextPrimary
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "DETECTED PHONE",
+                color = AgtColors.Gold, fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(8.dp))
+            val detected = remember(settings.deviceProfileOverride) {
+                runtime.detectedDevice()
+            }
+            for ((label, value) in detected.summaryLines()) {
+                StatusRow(label, value, AgtColors.TextPrimary)
+            }
+            val guardWarning = com.novainc.agt.core.BuildGuard.warning(
+                BuildConfig.FLAVOR_NAME,
+                detected,
+                BuildConfig.VERSION_NAME
+            )
+            if (guardWarning != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    guardWarning,
+                    color = AgtColors.Amber, fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Profile is automatic from detected RAM. " +
+                    "Override only if you want another one. " +
+                    "Caps govern new work and restore pacing. " +
+                    "Running deployments and deliberate stops " +
+                    "are never flipped by a profile.",
+                color = AgtColors.TextDim, fontSize = 12.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth()) {
+                for ((word, label) in listOf(
+                    null to "Auto",
+                    "lite" to "Lite",
+                    "small" to "Small",
+                    "full" to "Full"
+                )) {
+                    GhostButton(
+                        if (settings.deviceProfileOverride == word) {
+                            label + " ✓"
+                        } else {
+                            label
+                        },
+                        onClick = {
+                            settings = runtime.store.updateSettings {
+                                it.copy(deviceProfileOverride = word)
+                            }
+                            runtime.applyDeviceProfile()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
         AgtCard {

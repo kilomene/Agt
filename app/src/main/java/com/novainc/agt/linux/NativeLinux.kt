@@ -5,7 +5,10 @@ import android.system.Os
 import com.novainc.agt.core.AgentQuotas
 import com.novainc.agt.core.AgtConfig
 import com.novainc.agt.core.AgtStore
+import com.novainc.agt.core.BootstrapDownloader
+import com.novainc.agt.core.BootstrapManifest
 import com.novainc.agt.core.DeviceArch
+import com.novainc.agt.core.DeviceDetection
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -70,17 +73,121 @@ class NativeLinux(
         android.os.Build.SUPPORTED_ABIS?.toList() ?: emptyList()
     )
 
-    /** Plain state when the Linux bootstrap for this phone
-     * CPU is not shipped in this build yet, else null. The
-     * core shell, dashboard and fleet pairing work without
-     * it. Callers show this and do not retry on a timer,
-     * because waiting cannot produce a bootstrap that is
-     * not in the APK. */
+    /** Plain state when no Linux bootstrap road exists for
+     * this phone CPU yet, else null. Bundled in the APK
+     * counts, and so does a configured signed download
+     * manifest. The core shell, dashboard and fleet pairing
+     * work without it. Callers show this and do not retry
+     * on a timer, because waiting cannot produce a
+     * bootstrap that is neither in the APK nor published
+     * on the signed road. */
     fun bootstrapNotShippedMessage(): String? {
         val arch = deviceArch() ?: return "Linux layer cannot " +
             "run on this phone architecture. AGT installs on " +
             DeviceArch.INSTALLABLE_ABIS.joinToString(", ") + "."
+        if (com.novainc.agt.BuildConfig.FLAVOR_NAME ==
+            com.novainc.agt.core.BuildGuard.FLAVOR_REDMI10C &&
+            arch != DeviceArch.ARM64
+        ) {
+            return "This is the Redmi 10C owner build and " +
+                "this phone CPU is " + arch.abi + ". Install " +
+                "the Universal build on this phone instead. " +
+                "The core shell and fleet pairing work " +
+                "meanwhile and your data stays."
+        }
+        if (arch.bootstrapShipped) return null
+        if (AgtConfig.BOOTSTRAP_MANIFEST_URL.isNotBlank()) return null
         return arch.notShippedMessage("Linux bootstrap")
+    }
+
+    /** The detected phone facts and chosen profile, the
+     * same values the first launch surface and Settings
+     * show. */
+    fun detectedDevice() = DeviceDetection.detect(
+        context,
+        overrideWord = store.loadSettings().deviceProfileOverride,
+        downloadPublished =
+            AgtConfig.BOOTSTRAP_MANIFEST_URL.isNotBlank()
+    )
+
+    /**
+     * Download the bootstrap pack for this CPU from the
+     * signed manifest road and return its verified bytes.
+     * Every refusal is plain words. The manifest signature
+     * verifies against the Phoenix key baked into the
+     * build, the pack resumes from held bytes, and a
+     * checksum mismatch deletes the pack inside the
+     * downloader before this ever sees it.
+     */
+    private fun downloadBootstrapBytes(
+        arch: DeviceArch,
+        onProgress: (Int, String) -> Unit
+    ): ByteArray {
+        onProgress(2, "Reading the signed bootstrap list")
+        val manifest = BootstrapDownloader.fetchManifest(
+            AgtConfig.BOOTSTRAP_MANIFEST_URL
+        ) ?: throw IllegalStateException(
+            "Bootstrap list could not be read. Check the " +
+                "network, then retry. Nothing was installed."
+        )
+        val choice = BootstrapManifest.choose(
+            manifest,
+            arch,
+            AgtConfig.BOOTSTRAP_VERSION
+        ) { canonical, signature ->
+            com.novainc.agt.agent.DeviceIdentity.verify(
+                com.novainc.agt.agent.DeviceIdentity.decodeB64(
+                    AgtConfig.PHOENIX_PUBLIC_KEY
+                ),
+                canonical,
+                signature
+            )
+        }
+        val entry = when (choice) {
+            is BootstrapManifest.Choice.Ready -> choice.entry
+            is BootstrapManifest.Choice.Refused ->
+                throw IllegalStateException(choice.message)
+        }
+        val detected = detectedDevice()
+        if (detected.freeStorageBytes <
+            com.novainc.agt.core.DeviceProfile
+                .requiredFreeBytes(entry.sizeBytes)
+        ) {
+            throw IllegalStateException(
+                "Free storage is " + detected.freeStorageText() +
+                    ". The Linux layer needs about " +
+                    com.novainc.agt.core.DetectedDevice.formatBytes(
+                        com.novainc.agt.core.DeviceProfile
+                            .requiredFreeBytes(entry.sizeBytes)
+                    ) + " free before it downloads. Free some " +
+                    "space, then retry."
+            )
+        }
+        onProgress(3, "Downloading Linux for " + arch.abi)
+        val downloader = BootstrapDownloader(
+            BootstrapDownloader.httpTransport()
+        )
+        val result = downloader.fetch(
+            entry,
+            File(context.filesDir, "bootstrap-packs")
+        ) { held, total ->
+            if (total > 0L) {
+                onProgress(
+                    3 + (held * 2 / total).toInt().coerceIn(0, 2),
+                    "Downloading Linux for " + arch.abi +
+                        " (" + held / 1_000_000 + " of " +
+                        total / 1_000_000 + " MB)"
+                )
+            }
+        }
+        return when (result) {
+            is BootstrapDownloader.Result.Ready ->
+                result.file.readBytes()
+            is BootstrapDownloader.Result.Refused ->
+                throw IllegalStateException(result.message)
+            is BootstrapDownloader.Result.Offline ->
+                throw IllegalStateException(result.message)
+        }
     }
 
     /** The bootstrap for the current version is extracted and its
@@ -110,21 +217,38 @@ class NativeLinux(
             // extracting a Linux that half works.
             onProgress(2, "Checking the packaged Linux")
             val arch = deviceArch()
-            val pin = arch?.bootstrapSha256
-            if (arch == null || pin == null) {
+                ?: return Result.failure(IllegalStateException(
+                    bootstrapNotShippedMessage()
+                        ?: "Linux layer cannot run on this phone CPU."
+                ))
+            val pin = arch.bootstrapSha256
+            val assetBytes: ByteArray
+            if (pin != null) {
+                // Bundled road, unchanged: same asset, same
+                // pin, verified before a file lands. This is
+                // the arm64 main phone road.
+                assetBytes = context.assets.open(arch.bootstrapAsset)
+                    .use { it.readBytes() }
+                val digest = java.security.MessageDigest
+                    .getInstance("SHA-256")
+                    .digest(assetBytes)
+                    .joinToString("") { "%02x".format(it) }
+                if (digest != pin) {
+                    return Result.failure(IllegalStateException(
+                        "bootstrap checksum mismatch: the packaged " +
+                            "Linux does not match its pin"))
+                }
+            } else if (AgtConfig.BOOTSTRAP_MANIFEST_URL.isNotBlank()) {
+                // Signed download road for CPUs whose pack is
+                // not bundled. Bytes arrive checksum verified
+                // against the signed manifest inside the
+                // downloader, or not at all.
+                assetBytes = downloadBootstrapBytes(arch, onProgress)
+            } else {
                 return Result.failure(IllegalStateException(
                     bootstrapNotShippedMessage()
                         ?: "Linux bootstrap is not shipped for this phone yet."
                 ))
-            }
-            val assetBytes = context.assets.open(arch.bootstrapAsset)
-                .use { it.readBytes() }
-            val digest = java.security.MessageDigest.getInstance("SHA-256")
-                .digest(assetBytes).joinToString("") { "%02x".format(it) }
-            if (digest != pin) {
-                return Result.failure(IllegalStateException(
-                    "bootstrap checksum mismatch: the packaged Linux " +
-                        "does not match its pin"))
             }
             onProgress(5, "Unpacking the built-in Linux tools")
             stagingDir.deleteRecursively()
@@ -290,6 +414,23 @@ class NativeLinux(
             ).dirsFor(ownerAgentId!!)
             env["HOME"] = workspace.home.absolutePath
             env["TMPDIR"] = workspace.tmp.absolutePath
+        }
+        // Device profile caps for child processes. Lite and
+        // small phones cap the Node heap so one deployment
+        // cannot eat the phone, and every child can read
+        // the profile name and catalog cache budget. Full
+        // profile injects no heap cap, exactly the old
+        // environment. Caller extras below still win.
+        try {
+            val detected = detectedDevice()
+            env["AGT_PROFILE"] = detected.tier.name.lowercase()
+            env["AGT_CATALOG_CACHE_MB"] =
+                detected.caps.catalogCacheMb.toString()
+            if (detected.caps.childHeapCapMb > 0) {
+                env["NODE_OPTIONS"] = "--max-old-space-size=" +
+                    detected.caps.childHeapCapMb
+            }
+        } catch (e: Exception) {
         }
         env.putAll(extra)
         return env

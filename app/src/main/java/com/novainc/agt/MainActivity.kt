@@ -1372,6 +1372,86 @@ internal fun HomeScreen(
             Spacer(Modifier.height(14.dp))
         }
 
+        // First launch detection, fresh phones only: the app
+        // shows the phone it detected and the profile it
+        // chose before the bootstrap starts. The owner never
+        // guesses a variant and never needs to know the RAM
+        // or CPU beforehand. Continue records that the
+        // surface was seen and lets setup proceed.
+        var deviceProfileSeen by remember {
+            mutableStateOf(!runtime.awaitingDeviceProfile())
+        }
+        val detectedDevice = remember { runtime.detectedDevice() }
+        if (!deviceProfileSeen) {
+            AgtCard {
+                Text(
+                    "THIS PHONE",
+                    color = AgtColors.Gold, fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "AGT detected this phone and chose its " +
+                        "setup on its own. No variant to pick, " +
+                        "nothing to know beforehand.",
+                    color = AgtColors.TextPrimary, fontSize = 13.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    com.novainc.agt.core.BuildGuard.flavorTitle(
+                        com.novainc.agt.BuildConfig.FLAVOR_NAME
+                    ) + " " +
+                        com.novainc.agt.BuildConfig.VERSION_NAME +
+                        ". " +
+                        com.novainc.agt.BuildConfig.TARGET_PHONES +
+                        ".",
+                    color = AgtColors.TextDim, fontSize = 12.sp
+                )
+                val guardWarning =
+                    com.novainc.agt.core.BuildGuard.warning(
+                        com.novainc.agt.BuildConfig.FLAVOR_NAME,
+                        detectedDevice,
+                        com.novainc.agt.BuildConfig.VERSION_NAME
+                    )
+                if (guardWarning != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        guardWarning,
+                        color = AgtColors.Amber, fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                for ((label, value) in detectedDevice.summaryLines()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp)
+                    ) {
+                        Text(
+                            label, color = AgtColors.TextDim,
+                            fontSize = 13.sp,
+                            modifier = Modifier.width(120.dp)
+                        )
+                        Text(
+                            value, color = AgtColors.TextPrimary,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                GhostButton(
+                    "Continue setup",
+                    onClick = {
+                        runtime.markDeviceProfileSeen()
+                        deviceProfileSeen = true
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+
         // Linux layer: part of the app, extracted automatically on
         // first start. No install button; a retry appears only if the
         // automatic install actually failed.
