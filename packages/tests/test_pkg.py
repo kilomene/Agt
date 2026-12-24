@@ -102,6 +102,7 @@ def main():
             handle.write(pub + "\n")
         env = dict(os.environ)
         env["AGT_HOME"] = home
+        env["AGT_PKG_UNIVERSAL_OFFLINE"] = "1"
         # Simulate the arm64 phone CPU. The build host is
         # x86_64, and pkg now asks for its own CPU index
         # path, so without this the test would look for
@@ -119,8 +120,9 @@ def main():
             )
 
         result = pkg("search", "hello")
-        check("search before update refuses empty index",
-              result.returncode == 1 and "run pkg update" in result.stderr, result.stderr)
+        check("search before update still answers every road",
+              result.returncode == 0 and "Roads for hello" in result.stdout
+              and "native index is empty" in result.stdout, result.stdout + result.stderr)
 
         result = pkg("update")
         check("update verifies signature", result.returncode == 0
@@ -279,7 +281,7 @@ def main():
               not [n for n in os.listdir(cache) if n.endswith(".deb")])
 
         result = pkg("version")
-        check("version reports engine honestly", "agt-pkg 1.0.10" in result.stdout
+        check("version reports engine honestly", "agt-pkg 1.1.0" in result.stdout
               and "internal .deb engine" in result.stdout, result.stdout)
         result = pkg("config")
         check("maintainer script policy defaults prompt", "maintainer-scripts prompt" in result.stdout, result.stdout)
@@ -323,6 +325,121 @@ def main():
         result = pkg("help")
         check("help lists commands", "pkg install" in result.stdout
               and "pkg repair" in result.stdout, result.stdout[:200])
+
+        # Universal roads: parsers, scoring, shim, receipt, doctor.
+        import gzip as gzip_mod
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader(
+            "agt_pkg_engine", os.path.join(ROOT, "packages", "pkg"))
+        spec = importlib.util.spec_from_loader("agt_pkg_engine", loader)
+        engine = importlib.util.module_from_spec(spec)
+        loader.exec_module(engine)
+        apk = engine.parse_apkindex(
+            "P:figlet\nV:2.2.5-r3\nT:Banner maker\nD:so:libc\n\n"
+            "P:badpkg\nV:1.0\nT:Pulls excluded\nD:openssh-client\n\n",
+            "community")
+        check("apkindex parse", apk["figlet"]["version"] == "2.2.5-r3"
+              and apk["badpkg"]["blockedDep"] is True, apk)
+        deb_gz = gzip_mod.compress(
+            b"Package: figlet\nVersion: 2.2.5-3\nDescription: Banner\n\n"
+            b"Package: other\nVersion: 1\nDescription: Other\n\n")
+        deb = engine.parse_packages_gz(deb_gz, "universe")
+        check("packages gz parse", deb["figlet"]["version"] == "2.2.5-3"
+              and deb["other"]["repo"] == "universe", deb)
+        def road_search(roads, native=None):
+            return {"name": "x", "native": native, "roads": roads, "notes": []}
+        check("road scoring alpine first", engine.choose_road(road_search(
+            {"alpine": {"version": "1"}, "pypi": {"version": "2"},
+             "npm": {"version": "3", "bins": ["x"]}})) == "alpine")
+        check("road scoring npm command beats weak pypi", engine.choose_road(road_search(
+            {"pypi": {"version": "0.0.7"},
+             "npm": {"version": "3", "bins": ["x"]}})) == "npm")
+        check("road scoring pypi beats npm library", engine.choose_road(road_search(
+            {"pypi": {"version": "15.0"},
+             "npm": {"version": "0.0.0", "bins": []}})) == "pypi")
+        check("road scoring native wins", engine.choose_road(road_search(
+            {"alpine": {"version": "1"}}, native={"version": "1"})) == "native")
+        check("road scoring nowhere is none", engine.choose_road(road_search(
+            {"alpine": None, "pypi": None, "npm": None,
+             "ubuntu": None, "debian": None})) is None)
+        check("blocked names every road", engine._blocked_name("openssh")
+              and engine._blocked_name("openssh-client")
+              and engine._blocked_name("dropbear")
+              and not engine._blocked_name("figlet"))
+        check("queued snapshot exact count",
+              len(engine.QUEUED_NATIVE_NAMES) == 192
+              and "clang" in engine.QUEUED_NATIVE_NAMES
+              and "ansible" in engine.QUEUED_NATIVE_NAMES)
+        pm = engine.PackageManager(prefix=prefix)
+        pm.home = home
+        # Seed an alpine cache so offline federated search sees figlet.
+        engine._write_index_cache(pm, "alpine", {
+            "figlet": {"version": "2.2.5-r3", "description": "Banner maker",
+                       "repo": "community", "blockedDep": False}})
+        os.environ["AGT_PKG_UNIVERSAL_OFFLINE"] = "1"
+        try:
+            found = engine.federated_search(pm, "figlet")
+        finally:
+            os.environ.pop("AGT_PKG_UNIVERSAL_OFFLINE", None)
+        check("federated search offline cache",
+              found["roads"]["alpine"]["version"] == "2.2.5-r3"
+              and engine.choose_road(found) == "alpine", found)
+        result = pkg("search", "figlet")
+        check("search shows universal roads", result.returncode == 0
+              and "alpine: 2.2.5-r3" in result.stdout
+              and "pkg install figlet" in result.stdout, result.stdout)
+        result = pkg("search", "openssh")
+        check("search openssh plain unavailable", result.returncode == 0
+              and "openssh is unavailable in this AGT build" in result.stdout
+              and "alpine:" not in result.stdout, result.stdout)
+        # Shim never replaces a native binary, clash gets a suffix.
+        os.makedirs(os.path.join(prefix, "bin"), exist_ok=True)
+        native_bin = os.path.join(prefix, "bin", "figlet")
+        with open(native_bin, "w") as handle:
+            handle.write("#!/bin/sh\necho native figlet\n")
+        shim_path, used, note = engine.make_shim(
+            pm, "figlet", ["/bin/echo", "distro figlet"], "figlet")
+        check("shim conflict suffixed, native kept",
+              used == "figlet.figlet" and "already stands" in note
+              and "native figlet" in open(native_bin).read(), (used, note))
+        out = subprocess.run([shim_path, "hello"], capture_output=True, text=True)
+        check("shim passes args", "distro figlet hello" in out.stdout, out.stdout)
+        # Receipt list, doctor and remove logic with a fake distro rootfs.
+        rootfs = engine.distro_rootfs(pm, "alpine")
+        os.makedirs(os.path.join(rootfs, "var/lib/apk"), exist_ok=True)
+        with open(os.path.join(rootfs, "var/lib/apk/installed"), "w") as handle:
+            handle.write("P:figlet\nV:2.2.5-r3\n\n")
+        receipt = {
+            "name": "figlet", "road": "alpine", "distro": "alpine",
+            "package": "figlet", "version": "2.2.5-r3",
+            "binaries": ["/usr/bin/figlet"],
+            "shims": [{"command": used, "shim": shim_path,
+                       "target": "/usr/bin/figlet"}],
+            "installedAt": 1, "updatedAt": 1,
+        }
+        engine.save_universal_receipt(pm, receipt)
+        result = pkg("list-installed")
+        check("list shows universal road tag",
+              "figlet 2.2.5-r3 [alpine]" in result.stdout, result.stdout)
+        result = pkg("doctor")
+        check("doctor verifies universal receipt", result.returncode == 0
+              and "ok: figlet 2.2.5-r3 (alpine road)" in result.stdout,
+              result.stdout + result.stderr)
+        result = pkg("files", "figlet")
+        check("files shows universal shim", shim_path in result.stdout, result.stdout)
+        # Remove with the distro tool stubbed by a fake agt-distro.
+        fake_tool = os.path.join(prefix, "bin", "agt-distro")
+        with open(fake_tool, "w") as handle:
+            handle.write("#!/bin/sh\necho fake distro $@\nexit 0\n")
+        os.chmod(fake_tool, 0o755)
+        result = pkg("remove", "figlet")
+        check("universal remove clears shim and receipt",
+              result.returncode == 0 and not os.path.exists(shim_path)
+              and engine.find_universal_receipt(pm, "figlet") is None
+              and os.path.exists(native_bin), result.stdout + result.stderr)
+        os.remove(native_bin)
+        os.remove(fake_tool)
 
         receipts = os.listdir(os.path.join(state, "receipts"))
         check("receipts written", len(receipts) >= 4, receipts)

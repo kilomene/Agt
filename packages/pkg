@@ -13,12 +13,14 @@ status database, receipts and rollback journal.
 import base64
 import difflib
 import fcntl
+import gzip
 import hashlib
 import io
 import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import ssl
 import subprocess
@@ -26,9 +28,10 @@ import sys
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
-VERSION = "1.0.10"
+VERSION = "1.1.0"
 DEFAULT_PREFIX = "/data/data/com.novainc.agt/files/usr"
 DEFAULT_REPO = (
     "https://raw.githubusercontent.com/kilomene/Agt/"
@@ -1461,7 +1464,9 @@ def _not_found_message(name, pm=None):
 
 
 def do_request(pm, names):
-    _check_names(names)
+    for name in names:
+        if not _valid_universal_name(name):
+            raise PkgError("bad package name: " + name)
     path = os.path.join(pm.prefix, "var", "lib", "agt-pkg", "package-requests.jsonl")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     catalog = _catalog_names(pm)
@@ -1475,14 +1480,1299 @@ def do_request(pm, names):
                 "status": "requested",
             }, sort_keys=True) + "\n")
     for name in names:
-        if name.startswith("openssh") or name == "dropbear":
+        if _blocked_name(name):
             print("%s is unavailable in this AGT build." % name)
         elif name in catalog:
             print("%s is already in the catalog. Run: pkg install %s" % (name, name))
         else:
             print("Native recipe requested: " + name)
             print("Saved in " + path)
-            print("Until it is built, use pip for Python packages or agt-distro login alpine, ubuntu or debian for distro packages.")
+            if pm.assume_yes and not pm.dry_run:
+                print("Installing it today through the universal road.")
+                try:
+                    install_universal_one(pm, name)
+                except PkgError as exc:
+                    print("Universal road could not install it yet: " + str(exc))
+            else:
+                print("Install it today through the universal road: pkg install --yes " + name)
+    return 0
+
+
+# ---- Universal roads: federated search and install beyond native ----
+# Native signed catalog always wins. When a name is not native, pkg
+# checks Alpine, Ubuntu, Debian, PyPI and npm, then installs through
+# the best road that truly has it. Distro binaries get a small shim
+# in prefix bin. Python and Node packages land under home local with
+# a shim in prefix bin too, so the command works from any shell.
+# One exclusion stands on every road: the SSH server and client
+# packages named in _blocked_name stay unavailable in this build,
+# and a distro install that would pull them in is refused whole.
+
+UNIVERSAL_NAME_RE = re.compile(r"^@?[A-Za-z0-9][A-Za-z0-9@._/+~-]*$")
+ALPINE_INDEX_URLS = [
+    ("main", "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz"),
+    ("community", "https://dl-cdn.alpinelinux.org/alpine/v3.22/community/aarch64/APKINDEX.tar.gz"),
+]
+DEB_INDEX_URLS = {
+    "ubuntu": [
+        ("main", "https://ports.ubuntu.com/ubuntu-ports/dists/noble/main/binary-arm64/Packages.gz"),
+        ("universe", "https://ports.ubuntu.com/ubuntu-ports/dists/noble/universe/binary-arm64/Packages.gz"),
+    ],
+    "debian": [
+        ("main", "https://deb.debian.org/debian/dists/trixie/main/binary-arm64/Packages.gz"),
+    ],
+}
+INDEX_TTL = {"alpine": 86400, "ubuntu": 604800, "debian": 604800}
+ROADS = ("native", "alpine", "pypi", "npm", "ubuntu", "debian")
+
+# Native recipe queue snapshot, 191 queued plus clang failed, from
+# packages/catalog-queue.json. Search names the queue honestly while
+# the universal road installs the package today. A refreshed queue
+# file in the state dir, when present, adds to this list.
+QUEUED_NATIVE_NAMES = frozenset(
+    "age aircrack-ng alsa-lib android-tools ansible ant aom apktool aria2 "
+    "autoconf automake binutils boost btop bun byobu cairo capnp cargo "
+    "catch2 chromaprint clang crystal curlpp dash dav1d deno dnsutils duf "
+    "dust eigen elixir emacs erlang expat expect ffmpeg fftw ffuf flac "
+    "flatbuffers fmt fontconfig freetype frida-tools fzf gallery-dl gcc "
+    "ghc ghostscript glib gnupg gobuster gradle groff groovy grpc gsl "
+    "gtest gtk3 harfbuzz hashcat helix helm hiredis hydra imagemagick "
+    "iproute2 iredisiredis jack2 jadx jed joe john kakoune kotlin kubectl "
+    "lame lapack lf lftp libid3tag libjpeg-turbo libmad libogg libopus "
+    "libpng libpq libsndfile libtiff libtool libuv libvorbis libvpx "
+    "libwebp libwebsockets libxml2 libxslt litecli lsd man-db mandoc "
+    "mariadb mariadb-connector-c maven mc mercurial mesa meson mg micro "
+    "mksh mosquitto mpg123 msgpack-c mtr mycli ncdu neovim nikto nim "
+    "ninja nlohmann-json nmap nnn ocaml openblas openjdk-17 openjdk-21 "
+    "opus-tools p7zip paho-mqtt-c pandoc pango pass pdfgrep pgcli php "
+    "pipx pnpm poetry poppler portaudio postgresql protobuf psmisc "
+    "pugixml pulseaudio qemu-utils qpdf qt6-base radare2 ranger rapidjson "
+    "rav1e rclone rustc scala screen sdl2 shineenc socat sox spdlog "
+    "sqlitebrowser sqlmap subversion svt-av1 taglib tcpdump tcsh thrift "
+    "tinyxml2 tomlplusplus traceroute twolame unixodbc uv vifm "
+    "vorbis-tools vulkan-loader websocketpp x264 x265 xmlstarlet yaml-cpp "
+    "yarn yq yt-dlp zellij zig zile".split()
+)
+
+
+def _blocked_name(name):
+    lowered = str(name).strip().lower()
+    return lowered.startswith("openssh") or lowered == "dropbear"
+
+
+def _valid_universal_name(name):
+    return bool(UNIVERSAL_NAME_RE.match(name or "")) and ".." not in name
+
+
+def _universal_dir(pm):
+    path = os.path.join(pm.state_dir, "universal")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _universal_offline():
+    return os.environ.get("AGT_PKG_UNIVERSAL_OFFLINE", "").strip().lower() in (
+        "1", "true", "yes",
+    )
+
+
+def _http_get(pm, url, timeout=90):
+    """Return status, body, error. Status 0 means network failure."""
+    if url.startswith("file://"):
+        try:
+            with open(url[7:], "rb") as handle:
+                return 200, handle.read(), ""
+        except OSError as exc:
+            return 0, b"", str(exc)
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "AGT-pkg/" + VERSION}
+    )
+    context = None
+    cert = os.environ.get("SSL_CERT_FILE") or os.path.join(
+        pm.prefix, "etc/tls/cert.pem"
+    )
+    if url.startswith("https://") and os.path.exists(cert):
+        context = ssl.create_default_context(cafile=cert)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
+            return response.status, response.read(), ""
+    except urllib.error.HTTPError as exc:
+        return exc.code, b"", "HTTP %d" % exc.code
+    except (urllib.error.URLError, OSError) as exc:
+        return 0, b"", str(exc)
+
+
+def parse_apkindex(text, repo):
+    """Parse one Alpine APKINDEX text into name records."""
+    result = {}
+    current = {}
+    for raw in text.splitlines() + [""]:
+        if not raw.strip():
+            name = current.get("P")
+            if name:
+                depends = current.get("D", "")
+                blocked = any(
+                    _blocked_name(token.split("=")[0].split("<")[0].split(">")[0])
+                    for token in depends.split()
+                )
+                result[name] = {
+                    "version": current.get("V", ""),
+                    "description": current.get("T", ""),
+                    "repo": repo,
+                    "blockedDep": blocked,
+                }
+            current = {}
+            continue
+        if len(raw) > 2 and raw[1] == ":":
+            current[raw[0]] = raw[2:]
+    return result
+
+
+def parse_packages_gz(data, repo):
+    """Parse a Debian style Packages.gz body into name records."""
+    result = {}
+    name = version = description = None
+
+    def flush():
+        if name and name not in result:
+            result[name] = {
+                "version": version or "",
+                "description": (description or "")[:120],
+                "repo": repo,
+                "blockedDep": False,
+            }
+
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as handle:
+        for raw in handle:
+            line = raw.decode("utf-8", "replace").rstrip("\n")
+            if not line:
+                flush()
+                name = version = description = None
+            elif line.startswith("Package: "):
+                name = line[9:].strip()
+            elif line.startswith("Version: "):
+                version = line[9:].strip()
+            elif line.startswith("Description: "):
+                description = line[13:].strip()
+    flush()
+    return result
+
+
+def _index_cache_paths(pm, source):
+    base = os.path.join(_universal_dir(pm), source + ".index")
+    return base + ".tsv", base + ".json"
+
+
+def _write_index_cache(pm, source, records):
+    tsv_path, meta_path = _index_cache_paths(pm, source)
+    tmp = tsv_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        for name in sorted(records):
+            record = records[name]
+            fields = [
+                name,
+                record.get("version", ""),
+                (record.get("description", "") or "").replace("\t", " ")[:120],
+                "1" if record.get("blockedDep") else "0",
+                record.get("repo", ""),
+            ]
+            handle.write("\t".join(fields) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, tsv_path)
+    with open(meta_path, "w", encoding="utf-8") as handle:
+        json.dump(
+            {"fetchedAt": int(time.time()), "count": len(records), "source": source},
+            handle, sort_keys=True,
+        )
+
+
+def _read_index_cache(pm, source):
+    tsv_path, meta_path = _index_cache_paths(pm, source)
+    if not os.path.exists(tsv_path):
+        return None, 0
+    records = {}
+    with open(tsv_path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 2:
+                records[parts[0]] = {
+                    "version": parts[1],
+                    "description": parts[2] if len(parts) > 2 else "",
+                    "blockedDep": len(parts) > 3 and parts[3] == "1",
+                    "repo": parts[4] if len(parts) > 4 else "",
+                }
+    fetched = 0
+    try:
+        fetched = int(json.load(open(meta_path, encoding="utf-8")).get("fetchedAt") or 0)
+    except (OSError, ValueError):
+        fetched = int(os.path.getmtime(tsv_path))
+    return records, fetched
+
+
+def load_universal_index(pm, source):
+    """Return records or None, plus a plain note. Cache first, stale
+    cache beats a dead network, one dead source never crashes pkg."""
+    cached, fetched = _read_index_cache(pm, source)
+    ttl = int(os.environ.get("AGT_PKG_UNIVERSAL_TTL") or INDEX_TTL[source])
+    if cached is not None and time.time() - fetched < ttl:
+        return cached, ""
+    if _universal_offline():
+        if cached is not None:
+            return cached, source + " index from cache, offline mode"
+        return None, source + " index not cached yet, offline mode"
+    urls = ALPINE_INDEX_URLS if source == "alpine" else DEB_INDEX_URLS[source]
+    merged = {}
+    errors = []
+    for repo, url in urls:
+        status, body, error = _http_get(pm, url, timeout=180)
+        if status != 200:
+            errors.append("%s %s" % (repo, error or status))
+            continue
+        try:
+            if source == "alpine":
+                with tarfile.open(fileobj=io.BytesIO(body), mode="r:gz") as archive:
+                    member = archive.extractfile("APKINDEX")
+                    text = member.read().decode("utf-8", "replace") if member else ""
+                records = parse_apkindex(text, repo)
+            else:
+                records = parse_packages_gz(body, repo)
+        except Exception as exc:
+            errors.append("%s parse failed: %s" % (repo, exc))
+            continue
+        for name, record in records.items():
+            merged.setdefault(name, record)
+    if merged and not errors:
+        _write_index_cache(pm, source, merged)
+        return merged, ""
+    if merged:
+        _write_index_cache(pm, source, merged)
+        return merged, source + " index partial, " + "; ".join(errors)
+    if cached is not None:
+        return cached, source + " index from stale cache, refresh failed: " + "; ".join(errors)
+    return None, source + " index unavailable: " + "; ".join(errors)
+
+
+def _probe_cache_path(pm, road, name):
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+    folder = os.path.join(_universal_dir(pm), "probes")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, road + "-" + safe + ".json")
+
+
+def _probe_cached(pm, road, name, ttl=86400):
+    path = _probe_cache_path(pm, road, name)
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    age = time.time() - int(data.get("fetchedAt") or 0)
+    limit = ttl if data.get("found") else min(ttl, 21600)
+    return data if age < limit else None
+
+
+def _probe_save(pm, road, name, record):
+    record = dict(record)
+    record["fetchedAt"] = int(time.time())
+    path = _probe_cache_path(pm, road, name)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(record, handle, sort_keys=True)
+    os.replace(tmp, path)
+    return record
+
+
+def probe_pypi(pm, name):
+    cached = _probe_cached(pm, "pypi", name)
+    if cached is not None:
+        return cached, ""
+    if _universal_offline():
+        return None, "pypi not checked, offline mode and no cache"
+    url = "https://pypi.org/pypi/%s/json" % urllib.parse.quote(
+        name.lower().replace("_", "-"), safe=""
+    )
+    status, body, error = _http_get(pm, url, timeout=45)
+    if status == 404:
+        return _probe_save(pm, "pypi", name, {"found": False}), ""
+    if status != 200:
+        return None, "pypi check failed: " + (error or str(status))
+    try:
+        info = json.loads(body.decode("utf-8", "replace")).get("info") or {}
+    except ValueError:
+        return None, "pypi answer was not readable"
+    return _probe_save(pm, "pypi", name, {
+        "found": True,
+        "version": info.get("version", ""),
+        "description": (info.get("summary") or "")[:120],
+        "repo": "pypi",
+    }), ""
+
+
+def probe_npm(pm, name):
+    cached = _probe_cached(pm, "npm", name)
+    if cached is not None:
+        return cached, ""
+    if _universal_offline():
+        return None, "npm not checked, offline mode and no cache"
+    url = "https://registry.npmjs.org/" + urllib.parse.quote(name, safe="@")
+    status, body, error = _http_get(pm, url, timeout=45)
+    if status == 404:
+        return _probe_save(pm, "npm", name, {"found": False}), ""
+    if status != 200:
+        return None, "npm check failed: " + (error or str(status))
+    try:
+        data = json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        return None, "npm answer was not readable"
+    latest = (data.get("dist-tags") or {}).get("latest", "")
+    version_info = (data.get("versions") or {}).get(latest) or {}
+    bin_field = version_info.get("bin")
+    bins = sorted(bin_field) if isinstance(bin_field, dict) else (
+        [name.split("/")[-1]] if bin_field else []
+    )
+    return _probe_save(pm, "npm", name, {
+        "found": True,
+        "version": latest,
+        "description": (data.get("description") or "")[:120],
+        "repo": "npm",
+        "bins": bins,
+    }), ""
+
+
+def queued_native_names(pm):
+    names = set(QUEUED_NATIVE_NAMES)
+    path = os.path.join(pm.state_dir, "catalog-queue.json")
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+        for entry in data.get("queue", []):
+            if entry.get("status") in ("queued", "failed"):
+                names.add(entry.get("name", ""))
+    except (OSError, ValueError, AttributeError):
+        pass
+    return names
+
+
+def native_exact(pm, name):
+    try:
+        stanzas = pm.index(required=False)
+    except Exception:
+        stanzas = []
+    found = [s for s in stanzas if s.get("Package") == name]
+    if not found:
+        return None
+    found.sort(key=lambda s: _version_key(s.get("Version", "0")), reverse=True)
+    return found[0]
+
+
+def federated_search(pm, name):
+    """Exact name across every road. Never raises for one dead road."""
+    result = {
+        "name": name,
+        "blocked": _blocked_name(name),
+        "native": None,
+        "queued": name.lower() in queued_native_names(pm),
+        "roads": {},
+        "notes": [],
+    }
+    if result["blocked"]:
+        return result
+    stanza = native_exact(pm, name.lower())
+    if stanza:
+        installed = pm.status().get(name.lower())
+        result["native"] = {
+            "version": stanza.get("Version", ""),
+            "description": (stanza.get("Description", "") or "").splitlines()[0]
+            if stanza.get("Description") else "",
+            "installed": (installed or {}).get("Version"),
+            "repo": "agt native",
+        }
+    elif not pm.index(required=False):
+        result["notes"].append("native index is empty, run pkg update")
+    for source in ("alpine", "ubuntu", "debian"):
+        records, note = load_universal_index(pm, source)
+        if note:
+            result["notes"].append(note)
+        record = (records or {}).get(name.lower())
+        result["roads"][source] = dict(record) if record else None
+    if name.startswith("@"):
+        result["roads"]["pypi"] = None
+        result["notes"].append("pypi skipped, scoped names live on npm")
+    else:
+        record, note = probe_pypi(pm, name)
+        if note:
+            result["notes"].append(note)
+        result["roads"]["pypi"] = record if record and record.get("found") else None
+    record, note = probe_npm(pm, name)
+    if note:
+        result["notes"].append(note)
+    result["roads"]["npm"] = record if record and record.get("found") else None
+    return result
+
+
+def choose_road(search, prefer=None):
+    """Pick the install road. Pure, so tests can pin the scoring.
+    Alpine system packages win, an npm package that ships a command
+    beats a same name Python library, a real PyPI release beats an
+    npm library, Ubuntu and Debian proot roads come last."""
+    roads = search.get("roads") or {}
+    if prefer:
+        if prefer == "native":
+            return "native" if search.get("native") else None
+        return prefer if roads.get(prefer) else None
+    if search.get("native"):
+        return "native"
+    scores = {}
+    if roads.get("alpine"):
+        scores["alpine"] = 50
+    npm = roads.get("npm")
+    if npm:
+        scores["npm"] = 45 if npm.get("bins") else 25
+    pypi = roads.get("pypi")
+    if pypi:
+        version = str(pypi.get("version") or "")
+        scores["pypi"] = 20 if version.startswith("0.0.") else 40
+    if roads.get("ubuntu"):
+        scores["ubuntu"] = 30
+    if roads.get("debian"):
+        scores["debian"] = 28
+    if not scores:
+        return None
+    order = {"alpine": 0, "npm": 1, "pypi": 2, "ubuntu": 3, "debian": 4}
+    return sorted(scores, key=lambda road: (-scores[road], order[road]))[0]
+
+
+def print_federated(pm, search):
+    name = search["name"]
+    print("Roads for " + name + ":")
+    if search.get("native"):
+        native = search["native"]
+        mark = "installed " + native["installed"] if native.get("installed") else "not installed"
+        print("  native: %s [%s] %s" % (native["version"], mark, native.get("description", "")))
+    else:
+        queue_note = "native recipe queued" if search.get("queued") else "no native recipe queued"
+        print("  native: not in catalog yet (%s)" % queue_note)
+    for road in ("alpine", "ubuntu", "debian", "pypi", "npm"):
+        record = (search.get("roads") or {}).get(road)
+        if record:
+            extra = record.get("repo") or road
+            if road == "alpine":
+                extra += ", v3.22 index"
+            print("  %s: %s (%s) %s" % (
+                road, record.get("version", ""), extra, record.get("description", "")
+            ))
+        else:
+            print("  %s: not found" % road)
+    for note in search.get("notes") or []:
+        print("  note: " + note)
+    road = choose_road(search)
+    if road and road != "native":
+        print("Install now through the %s road: pkg install %s" % (road, name))
+        print("Choose another road with: pkg install --road ROAD %s" % name)
+    elif road == "native":
+        print("Install: pkg install " + name)
+    else:
+        print("No road has %s yet. Request a native recipe: pkg request %s" % (name, name))
+
+
+# ---- universal receipts, shims and runners ----
+
+def _receipt_safe(name):
+    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
+
+
+def universal_receipt_path(pm, name):
+    return os.path.join(
+        pm.receipt_dir, "universal." + _receipt_safe(name) + ".json"
+    )
+
+
+def load_universal_receipts(pm):
+    receipts = []
+    if os.path.isdir(pm.receipt_dir):
+        for entry in sorted(os.listdir(pm.receipt_dir)):
+            if entry.startswith("universal.") and entry.endswith(".json"):
+                try:
+                    receipts.append(json.load(open(
+                        os.path.join(pm.receipt_dir, entry), encoding="utf-8"
+                    )))
+                except (OSError, ValueError):
+                    continue
+    return receipts
+
+
+def find_universal_receipt(pm, name):
+    for receipt in load_universal_receipts(pm):
+        if receipt.get("name", "").lower() == name.lower():
+            return receipt
+    return None
+
+
+def save_universal_receipt(pm, receipt):
+    os.makedirs(pm.receipt_dir, exist_ok=True)
+    path = universal_receipt_path(pm, receipt["name"])
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(receipt, handle, indent=2, sort_keys=True)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    return path
+
+
+SHIM_MARKER = "agt universal shim"
+
+
+def shim_text(pm, command, target_argv):
+    lines = [
+        "#!/bin/sh",
+        "# " + SHIM_MARKER + ": " + command,
+        "exec " + " ".join(shlex.quote(part) for part in target_argv) + ' "$@"',
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def make_shim(pm, command, target_argv, owner_name):
+    """Write prefix bin shim. A real native binary is never replaced,
+    a clash lands on a suffixed name and the caller prints the note.
+    Returns shim path, command name used, conflict note."""
+    bin_dir = os.path.join(pm.prefix, "bin")
+    os.makedirs(bin_dir, exist_ok=True)
+    used = command
+    note = ""
+    path = os.path.join(bin_dir, used)
+    if os.path.lexists(path):
+        try:
+            existing = open(path, encoding="utf-8", errors="replace").read(400)
+        except OSError:
+            existing = ""
+        if SHIM_MARKER not in existing:
+            used = command + "." + _receipt_safe(owner_name)
+            path = os.path.join(bin_dir, used)
+            note = (
+                "%s already stands in prefix bin, shim saved as %s"
+                % (command, used)
+            )
+            if os.path.lexists(path):
+                try:
+                    existing = open(path, encoding="utf-8", errors="replace").read(400)
+                except OSError:
+                    existing = ""
+                if SHIM_MARKER not in existing:
+                    raise PkgError(
+                        "cannot place shim, %s and %s both stand in prefix bin"
+                        % (command, used)
+                    )
+    tmp = path + ".agt-tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(shim_text(pm, used, target_argv))
+    os.chmod(tmp, 0o755)
+    os.replace(tmp, path)
+    return path, used, note
+
+
+def remove_shim(path):
+    try:
+        head = open(path, encoding="utf-8", errors="replace").read(400)
+    except OSError:
+        return False
+    if SHIM_MARKER not in head:
+        return False
+    os.remove(path)
+    return True
+
+
+def _universal_env(pm):
+    env = dict(os.environ)
+    env.update({
+        "PREFIX": pm.prefix,
+        "HOME": pm.home,
+        "PATH": os.pathsep.join([
+            os.path.join(pm.prefix, "bin"),
+            os.path.join(pm.home, ".local", "bin"),
+            "/system/bin", "/system/xbin",
+        ]),
+        "LD_LIBRARY_PATH": os.path.join(pm.prefix, "lib"),
+        "TMPDIR": os.path.join(pm.prefix, "tmp"),
+        "PYTHONUSERBASE": os.path.join(pm.home, ".local"),
+        "npm_config_prefix": os.path.join(pm.home, ".local"),
+        "npm_config_cache": os.path.join(pm.home, ".npm"),
+    })
+    env.pop("PYTHONNOUSERSITE", None)
+    cert = os.path.join(pm.prefix, "etc/tls/cert.pem")
+    if os.path.exists(cert):
+        env.setdefault("SSL_CERT_FILE", cert)
+    return env
+
+
+def _run_stream(pm, argv, timeout=900):
+    print("Running: " + " ".join(shlex.quote(str(part)) for part in argv))
+    try:
+        result = subprocess.run(
+            argv, env=_universal_env(pm), cwd=pm.home, timeout=timeout
+        )
+    except FileNotFoundError:
+        raise PkgError("command not found: " + str(argv[0]))
+    except subprocess.TimeoutExpired:
+        raise PkgError("command timed out: " + os.path.basename(str(argv[0])))
+    return result.returncode
+
+
+def _run_capture(pm, argv, timeout=300):
+    try:
+        result = subprocess.run(
+            argv, env=_universal_env(pm), cwd=pm.home,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, errors="replace",
+            timeout=timeout,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        return 127, str(exc)
+    return result.returncode, result.stdout or ""
+
+
+def distro_rootfs(pm, distro):
+    return os.path.join(
+        pm.home, ".local", "share", "agt-distro", distro, "rootfs"
+    )
+
+
+def distro_installed(pm, distro):
+    return os.path.isdir(distro_rootfs(pm, distro))
+
+
+def ensure_distro(pm, distro):
+    if distro_installed(pm, distro):
+        return
+    tool = os.path.join(pm.prefix, "bin", "agt-distro")
+    print("%s is not installed yet, installing it first." % distro)
+    code = _run_stream(pm, [tool, "install", distro], timeout=1200)
+    if code != 0 or not distro_installed(pm, distro):
+        raise PkgError(
+            "%s could not be installed, run agt-distro install %s and retry"
+            % (distro, distro)
+        )
+
+
+def distro_exec_argv(pm, distro, command):
+    tool = os.path.join(pm.prefix, "bin", "agt-distro")
+    return [tool, "exec", distro, "--", "/bin/sh", "-c", command]
+
+
+def distro_run(pm, distro, command, timeout=900):
+    code = _run_stream(pm, distro_exec_argv(pm, distro, command), timeout=timeout)
+    if code == 2:
+        # Older agt-distro without exec. The run road banners, yet it
+        # installs fine and keeps the exit code.
+        tool = os.path.join(pm.prefix, "bin", "agt-distro")
+        code = _run_stream(
+            pm, [tool, "run", distro, "--", command], timeout=timeout
+        )
+    return code
+
+
+def distro_capture(pm, distro, command, timeout=300):
+    code, output = _run_capture(
+        pm, distro_exec_argv(pm, distro, command), timeout=timeout
+    )
+    if code == 2 and "invalid choice" in output:
+        tool = os.path.join(pm.prefix, "bin", "agt-distro")
+        code, output = _run_capture(
+            pm, [tool, "run", distro, "--", command], timeout=timeout
+        )
+        lines = [
+            line for line in output.splitlines()
+            if not line.startswith("Entering ") and not line.startswith("Exited ")
+        ]
+        output = "\n".join(lines)
+    return code, output
+
+
+def _simulate_blocked(output):
+    """True when a distro plan would install the excluded packages."""
+    for line in output.splitlines():
+        tokens = re.split(r"[\s()]+", line.strip())
+        for token in tokens:
+            if _blocked_name(token):
+                return token
+    return None
+
+
+def distro_binaries(pm, distro, name):
+    if distro == "alpine":
+        code, output = distro_capture(
+            pm, distro, "apk info -L " + shlex.quote(name)
+        )
+        paths = ["/" + line.strip() for line in output.splitlines() if line.strip()]
+    else:
+        code, output = distro_capture(
+            pm, distro, "dpkg -L " + shlex.quote(name)
+        )
+        paths = [line.strip() for line in output.splitlines() if line.strip()]
+    if code != 0:
+        return []
+    root = distro_rootfs(pm, distro)
+    binaries = []
+    for path in paths:
+        if not re.match(r"^/(usr/)?(s?bin|games)/[^/]+$", path):
+            continue
+        host_path = root + path
+        if os.path.islink(host_path) or (
+            os.path.isfile(host_path) and os.access(host_path, os.X_OK)
+        ):
+            binaries.append(path)
+    return sorted(set(binaries))
+
+
+def distro_version(pm, distro, name):
+    if distro == "alpine":
+        code, output = distro_capture(
+            pm, distro, "apk info -v " + shlex.quote(name)
+        )
+        text = output.strip().splitlines()[0].strip() if output.strip() else ""
+        prefix = name + "-"
+        return text[len(prefix):] if text.startswith(prefix) else text
+    code, output = distro_capture(
+        pm, distro,
+        "dpkg-query -W -f='${Version}' " + shlex.quote(name),
+    )
+    return output.strip() if code == 0 else ""
+
+
+def distro_package_present(pm, distro, name):
+    root = distro_rootfs(pm, distro)
+    if distro == "alpine":
+        path = os.path.join(root, "var/lib/apk/installed")
+        try:
+            text = open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            return False
+        return ("\nP:" + name + "\n") in ("\n" + text)
+    path = os.path.join(root, "var/lib/dpkg/status")
+    try:
+        text = open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return False
+    for stanza in parse_stanzas(text) if text.strip() else []:
+        if stanza.get("Package") == name and stanza.get(
+            "Status", ""
+        ).startswith("install ok installed"):
+            return True
+    return False
+
+
+def install_distro_road(pm, name, distro, record, upgrade=False):
+    ensure_distro(pm, distro)
+    quoted = shlex.quote(name.lower())
+    if distro == "alpine":
+        code, plan = distro_capture(
+            pm, distro, "apk add --no-cache --simulate " + quoted, timeout=300
+        )
+        blocked = _simulate_blocked(plan)
+        if blocked:
+            raise PkgError(
+                "%s would pull in %s, which is unavailable in this build, "
+                "so nothing was installed" % (name, blocked)
+            )
+        command = "apk add --no-cache " + ("--upgrade " if upgrade else "") + quoted
+    else:
+        lists = os.path.join(
+            distro_rootfs(pm, distro), "var/lib/apt/lists"
+        )
+        fresh = False
+        try:
+            fresh = any(
+                time.time() - os.path.getmtime(os.path.join(lists, entry)) < 604800
+                for entry in os.listdir(lists)
+                if entry.endswith("_Packages")
+            )
+        except OSError:
+            fresh = False
+        if not fresh:
+            code = distro_run(pm, distro, "apt-get update", timeout=900)
+            if code != 0:
+                raise PkgError("apt-get update failed inside " + distro)
+        code, plan = distro_capture(
+            pm, distro,
+            "DEBIAN_FRONTEND=noninteractive apt-get install -s -y "
+            "--no-install-recommends " + quoted,
+            timeout=300,
+        )
+        blocked = _simulate_blocked(plan)
+        if blocked:
+            raise PkgError(
+                "%s would pull in %s, which is unavailable in this build, "
+                "so nothing was installed" % (name, blocked)
+            )
+        command = (
+            "DEBIAN_FRONTEND=noninteractive apt-get install -y "
+            "--no-install-recommends " + quoted
+        )
+    code = distro_run(pm, distro, command, timeout=1200)
+    if code != 0:
+        raise PkgError(
+            "%s install of %s failed with code %d" % (distro, name, code)
+        )
+    binaries = distro_binaries(pm, distro, name.lower())
+    tool = os.path.join(pm.prefix, "bin", "agt-distro")
+    shims = []
+    notes = []
+    for binary in binaries:
+        command_name = os.path.basename(binary)
+        shim_path, used, note = make_shim(
+            pm, command_name, [tool, "exec", distro, "--", binary], name
+        )
+        shims.append({"command": used, "shim": shim_path, "target": binary})
+        if note:
+            notes.append(note)
+    version = distro_version(pm, distro, name.lower()) or (
+        (record or {}).get("version", "")
+    )
+    return {
+        "name": name, "road": distro, "distro": distro,
+        "package": name.lower(), "version": version,
+        "binaries": binaries, "shims": shims, "notes": notes,
+    }
+
+
+def _local_bin_snapshot(pm):
+    folder = os.path.join(pm.home, ".local", "bin")
+    try:
+        return set(os.listdir(folder))
+    except OSError:
+        return set()
+
+
+def _shims_for_local_scripts(pm, scripts, owner_name):
+    shims = []
+    notes = []
+    for script in sorted(scripts):
+        target = os.path.join(pm.home, ".local", "bin", script)
+        if not os.path.lexists(target):
+            continue
+        shim_path, used, note = make_shim(
+            pm, script,
+            ["/bin/sh", "-c",
+             'PATH="%s:$PATH" exec %s "$@"' % (
+                 os.path.join(pm.prefix, "bin"), shlex.quote(target)
+             ), "agt-universal"],
+            owner_name,
+        )
+        shims.append({"command": used, "shim": shim_path, "target": target})
+        if note:
+            notes.append(note)
+    return shims, notes
+
+
+def _python_binary(pm):
+    for candidate in ("python3", "python"):
+        path = os.path.join(pm.prefix, "bin", candidate)
+        if os.path.isfile(path):
+            return path
+    raise PkgError("python is not installed in the prefix, run pkg install python")
+
+
+def install_pypi_road(pm, name, record, upgrade=False):
+    python = _python_binary(pm)
+    before = _local_bin_snapshot(pm)
+    argv = [python, "-m", "pip", "install", "--user",
+            "--no-warn-script-location"]
+    if upgrade:
+        argv.append("--upgrade")
+    argv.append(name)
+    code = _run_stream(pm, argv, timeout=1200)
+    if code != 0:
+        # Some prefix pythons ship without pip. Bootstrap it once
+        # through ensurepip, then retry the same install once.
+        boot = _run_stream(
+            pm, [python, "-m", "ensurepip", "--user"], timeout=300
+        )
+        if boot == 0:
+            code = _run_stream(pm, argv, timeout=1200)
+    if code != 0:
+        raise PkgError("pip install of %s failed with code %d" % (name, code))
+    after = _local_bin_snapshot(pm)
+    scripts = sorted(after - before)
+    code, show = _run_capture(
+        pm, [python, "-m", "pip", "show", "-f", name], timeout=120
+    )
+    version = (record or {}).get("version", "")
+    for line in show.splitlines():
+        if line.startswith("Version: "):
+            version = line[9:].strip()
+        stripped = line.strip()
+        if "/bin/" in stripped or stripped.startswith("bin/"):
+            script = os.path.basename(stripped)
+            if script and script not in scripts:
+                scripts.append(script)
+    shims, notes = _shims_for_local_scripts(pm, scripts, name)
+    return {
+        "name": name, "road": "pypi", "distro": None,
+        "package": name, "version": version,
+        "binaries": scripts, "shims": shims, "notes": notes,
+    }
+
+
+def install_npm_road(pm, name, record, upgrade=False):
+    npm = os.path.join(pm.prefix, "bin", "npm")
+    if not os.path.isfile(npm):
+        raise PkgError("npm is not installed in the prefix, run pkg install nodejs")
+    before = _local_bin_snapshot(pm)
+    spec = name + "@latest" if upgrade else name
+    code = _run_stream(
+        pm,
+        [npm, "install", "-g", "--prefix",
+         os.path.join(pm.home, ".local"), spec],
+        timeout=1200,
+    )
+    if code != 0:
+        raise PkgError("npm install of %s failed with code %d" % (name, code))
+    after = _local_bin_snapshot(pm)
+    scripts = sorted(after - before)
+    for script in (record or {}).get("bins") or []:
+        if script not in scripts and os.path.lexists(
+            os.path.join(pm.home, ".local", "bin", script)
+        ):
+            scripts.append(script)
+    version = (record or {}).get("version", "")
+    meta = os.path.join(
+        pm.home, ".local", "lib", "node_modules", name, "package.json"
+    )
+    try:
+        version = json.load(open(meta, encoding="utf-8")).get("version", version)
+    except (OSError, ValueError):
+        pass
+    shims, notes = _shims_for_local_scripts(pm, scripts, name)
+    return {
+        "name": name, "road": "npm", "distro": None,
+        "package": name, "version": version,
+        "binaries": scripts, "shims": shims, "notes": notes,
+    }
+
+
+def install_universal_one(pm, name, prefer=None):
+    if _blocked_name(name):
+        raise PkgError(_not_found_message(name.lower(), pm))
+    if not _valid_universal_name(name):
+        raise PkgError("bad package name: " + name)
+    search = federated_search(pm, name)
+    road = choose_road(search, prefer=prefer)
+    if road is None:
+        if prefer:
+            raise PkgError(
+                "%s was not found on the %s road. Run pkg search %s "
+                "to see every road." % (name, prefer, name)
+            )
+        raise PkgError(_universal_not_found(pm, name, search))
+    if road == "native":
+        return do_install(pm, [name.lower()])
+    record = (search.get("roads") or {}).get(road) or {}
+    print(
+        "Universal plan: install %s %s through the %s road."
+        % (name, record.get("version", ""), road)
+    )
+    if search.get("queued"):
+        print("A native recipe is queued too. This installs it today.")
+    if pm.dry_run:
+        print("Dry run only, nothing changed.")
+        return 0
+    if not pm.assume_yes:
+        if not sys.stdin.isatty():
+            raise PkgError(
+                "confirmation needed, rerun with --yes after reading the plan"
+            )
+        answer = input("Continue? [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            print("Aborted, nothing changed.")
+            return 0
+    pm.acquire_lock()
+    try:
+        if road in ("alpine", "ubuntu", "debian"):
+            receipt = install_distro_road(pm, name, road, record)
+        elif road == "pypi":
+            receipt = install_pypi_road(pm, name, record)
+        else:
+            receipt = install_npm_road(pm, name, record)
+        receipt["installedAt"] = int(time.time())
+        receipt["updatedAt"] = receipt["installedAt"]
+        path = save_universal_receipt(pm, receipt)
+    finally:
+        pm.release_lock()
+    print(
+        "installed %s %s through %s"
+        % (name, receipt.get("version", ""), road)
+    )
+    for shim in receipt.get("shims") or []:
+        print("command ready: " + shim["command"])
+    if not receipt.get("shims"):
+        print(
+            "No command came with it. It is installed as a library "
+            "or data package on the %s road." % road
+        )
+    for note in receipt.get("notes") or []:
+        print("note: " + note)
+    print("Receipt " + path)
+    pm.log("universal install name=%s road=%s version=%s" % (
+        name, road, receipt.get("version", "")))
+    return 0
+
+
+def _universal_not_found(pm, name, search):
+    lines = [_not_found_message(name.lower(), pm)]
+    tried = []
+    for road in ("alpine", "ubuntu", "debian", "pypi", "npm"):
+        tried.append(road + " " + (
+            "has it" if (search.get("roads") or {}).get(road) else "no"
+        ))
+    lines.append("Universal roads checked for the exact name: " + ", ".join(tried) + ".")
+    for note in search.get("notes") or []:
+        lines.append("note: " + note)
+    lines.append(
+        "Honest limit: a package that exists on no road, or needs "
+        "kernel access, real root, the system partition, a privileged "
+        "port or another CPU type, cannot run here. Closest matches "
+        "above and pkg request are the next steps."
+    )
+    return "\n".join(lines)
+
+
+def do_install_any(pm, names, prefer=None, reinstall=False):
+    for name in names:
+        if _blocked_name(name):
+            raise PkgError(_not_found_message(name.lower(), pm))
+        if not _valid_universal_name(name):
+            raise PkgError("bad package name: " + name)
+    native_names = []
+    universal_names = []
+    for name in names:
+        if prefer and prefer != "native":
+            universal_names.append(name)
+        elif native_exact(pm, name.lower()):
+            native_names.append(name.lower())
+        elif not pm.index(required=False) and NAME_RE.match(name):
+            # No index yet. Let the native road raise its plain
+            # empty index error instead of guessing.
+            native_names.append(name.lower())
+        else:
+            universal_names.append(name)
+    result = 0
+    if native_names:
+        result = do_install(pm, native_names, reinstall=reinstall)
+    for name in universal_names:
+        result = install_universal_one(pm, name, prefer=prefer)
+    return result
+
+
+def remove_universal_one(pm, receipt):
+    name = receipt["name"]
+    road = receipt.get("road")
+    print("Universal plan: remove %s from the %s road." % (name, road))
+    if pm.dry_run:
+        print("Dry run only, nothing changed.")
+        return 0
+    if not pm.assume_yes:
+        if not sys.stdin.isatty():
+            raise PkgError(
+                "confirmation needed, rerun with --yes after reading the plan"
+            )
+        answer = input("Continue? [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            print("Aborted, nothing changed.")
+            return 0
+    pm.acquire_lock()
+    try:
+        if road == "alpine":
+            code = distro_run(
+                pm, "alpine", "apk del " + shlex.quote(receipt["package"]),
+                timeout=600,
+            )
+        elif road in ("ubuntu", "debian"):
+            code = distro_run(
+                pm, road,
+                "DEBIAN_FRONTEND=noninteractive apt-get remove -y "
+                + shlex.quote(receipt["package"]),
+                timeout=900,
+            )
+        elif road == "pypi":
+            code = _run_stream(
+                pm,
+                [_python_binary(pm), "-m", "pip", "uninstall", "-y",
+                 receipt["package"]],
+                timeout=600,
+            )
+        elif road == "npm":
+            code = _run_stream(
+                pm,
+                [os.path.join(pm.prefix, "bin", "npm"), "uninstall", "-g",
+                 "--prefix", os.path.join(pm.home, ".local"),
+                 receipt["package"]],
+                timeout=600,
+            )
+        else:
+            raise PkgError("unknown universal road in receipt: " + str(road))
+        if code != 0:
+            raise PkgError(
+                "remove of %s on the %s road failed with code %d, "
+                "receipt kept" % (name, road, code)
+            )
+        for shim in receipt.get("shims") or []:
+            if remove_shim(shim.get("shim", "")):
+                print("shim removed: " + shim.get("command", ""))
+        try:
+            os.remove(universal_receipt_path(pm, name))
+        except OSError:
+            pass
+    finally:
+        pm.release_lock()
+    print("removed %s (%s road)" % (name, road))
+    pm.log("universal remove name=%s road=%s" % (name, road))
+    return 0
+
+
+def do_remove_any(pm, names):
+    result = 0
+    for name in names:
+        if not _valid_universal_name(name):
+            raise PkgError("bad package name: " + name)
+        receipt = find_universal_receipt(pm, name)
+        native_installed = name.lower() in pm.status()
+        if receipt and not native_installed:
+            result = remove_universal_one(pm, receipt)
+        elif receipt and native_installed:
+            result = remove_universal_one(pm, receipt)
+            print(
+                "note: native %s still stands. Run pkg remove %s "
+                "again to remove the native one." % (name, name)
+            )
+        else:
+            result = do_remove(pm, [name.lower()])
+    return result
+
+
+def upgrade_universal_one(pm, receipt):
+    name = receipt["name"]
+    road = receipt.get("road")
+    print("Universal upgrade check: %s on the %s road." % (name, road))
+    if pm.dry_run:
+        print("Dry run only, nothing changed.")
+        return 0
+    pm.acquire_lock()
+    try:
+        if road in ("alpine", "ubuntu", "debian"):
+            fresh = install_distro_road(pm, name, road, {}, upgrade=True)
+        elif road == "pypi":
+            fresh = install_pypi_road(pm, name, {}, upgrade=True)
+        elif road == "npm":
+            fresh = install_npm_road(pm, name, {}, upgrade=True)
+        else:
+            print("note: unknown road %s, skipped" % road)
+            return 0
+        fresh["installedAt"] = receipt.get("installedAt") or int(time.time())
+        fresh["updatedAt"] = int(time.time())
+        save_universal_receipt(pm, fresh)
+    finally:
+        pm.release_lock()
+    if fresh.get("version") == receipt.get("version"):
+        print("%s is current at %s (%s road)" % (name, fresh.get("version", ""), road))
+    else:
+        print(
+            "upgraded %s %s to %s (%s road)"
+            % (name, receipt.get("version", ""), fresh.get("version", ""), road)
+        )
+    return 0
+
+
+def do_upgrade_any(pm, names, prefer=None):
+    receipts = load_universal_receipts(pm)
+    if names:
+        universal = []
+        native = []
+        for name in names:
+            receipt = find_universal_receipt(pm, name)
+            if receipt and not native_exact(pm, name.lower()):
+                universal.append(receipt)
+            else:
+                native.append(name)
+        result = 0
+        if native:
+            result = do_install(pm, [n.lower() for n in native], upgrade_all=True)
+        for receipt in universal:
+            result = upgrade_universal_one(pm, receipt)
+        return result
+    result = do_install(pm, [], upgrade_all=True)
+    for receipt in receipts:
+        try:
+            upgrade_universal_one(pm, receipt)
+        except PkgError as exc:
+            print("note: universal upgrade of %s failed: %s" % (
+                receipt.get("name"), exc))
+    return result
+
+
+def do_doctor(pm):
+    problems = 0
+    index = pm.index(required=False)
+    installed = pm.status()
+    print("agt-pkg " + VERSION)
+    print("native index: %d packages" % len(index))
+    print("native installed: %d packages" % len(installed))
+    if not index:
+        print("problem: native index is empty, run pkg update")
+        problems += 1
+    receipts = load_universal_receipts(pm)
+    print("universal installed: %d packages" % len(receipts))
+    for receipt in receipts:
+        name = receipt.get("name", "")
+        road = receipt.get("road", "")
+        issues = []
+        for shim in receipt.get("shims") or []:
+            if not os.path.lexists(shim.get("shim", "")):
+                issues.append("shim missing " + shim.get("command", ""))
+        if road in ("alpine", "ubuntu", "debian"):
+            if not distro_installed(pm, road):
+                issues.append(road + " distro is not installed")
+            elif not distro_package_present(pm, road, receipt.get("package", "")):
+                issues.append("package missing inside " + road)
+        elif road == "pypi":
+            code, _out = _run_capture(
+                pm,
+                [_python_binary(pm), "-m", "pip", "show", receipt.get("package", "")],
+                timeout=120,
+            )
+            if code != 0:
+                issues.append("pip metadata missing")
+        elif road == "npm":
+            meta = os.path.join(
+                pm.home, ".local", "lib", "node_modules",
+                receipt.get("package", ""), "package.json",
+            )
+            if not os.path.exists(meta):
+                issues.append("npm metadata missing")
+        if issues:
+            problems += 1
+            print("problem: %s (%s road) %s" % (name, road, "; ".join(issues)))
+        else:
+            print("ok: %s %s (%s road)" % (name, receipt.get("version", ""), road))
+    for distro in ("alpine", "ubuntu", "debian"):
+        print("distro %s: %s" % (
+            distro, "installed" if distro_installed(pm, distro) else "not installed"
+        ))
+    if problems:
+        print("Doctor found %d problem(s)." % problems)
+        return 1
+    print("Doctor clean. Every road checks out.")
+    return 0
+
+
+def do_update_universal(pm):
+    for source in ("alpine", "ubuntu", "debian"):
+        records, note = load_universal_index(pm, source)
+        if records is None:
+            print("%s index: unavailable. %s" % (source, note))
+        else:
+            print("%s index: %d packages cached.%s" % (
+                source, len(records), (" " + note) if note else ""
+            ))
     return 0
 
 
@@ -1876,8 +3166,9 @@ Channel: {channel}
 Usage:
   pkg update                 Fetch and verify the signed stable index
   pkg upgrade                Upgrade every installed package
-  pkg search [text]          Search the verified index
-  pkg install <name>...      Install packages with dependencies
+  pkg search [text]          Search native, Alpine, Ubuntu, Debian, PyPI and npm
+  pkg install <name>...      Install native first, else best universal road
+  pkg install --road ROAD <name>  Force alpine, ubuntu, debian, pypi or npm
   pkg reinstall <name>...    Reinstall packages at index version
   pkg remove <name>...       Remove packages, protected core refused
   pkg uninstall <name>...    Same as remove
@@ -1885,7 +3176,9 @@ Usage:
   pkg list-installed         List installed packages
   pkg show <name>            Show package detail
   pkg files <name>           List files owned by an installed package
-  pkg request <name>...      Save a native recipe request
+  pkg request <name>...      Save a native recipe request, universal install offered
+  pkg doctor                 Check native and universal installs
+  pkg update-universal       Refresh Alpine, Ubuntu and Debian index cache
   pkg clean                  Clear downloaded package cache
   pkg repair                 Recover interrupted work and verify index
   pkg queue                  Show the dashboard action queue
@@ -1904,10 +3197,11 @@ Usage:
 Options: --yes, --dry-run, --json, --prefix PATH, --repo URL,
   --allow-protected-core     Owner override for protected removal
 
-External apt sources are owner controlled. Native AGT is bionic,
-so glibc Debian or Ubuntu binaries usually will not run here.
-Use agt-distro login debian or ubuntu for those packages. Pip,
-Alpine apk and distro apt repositories remain open roads.
+Universal roads: a name outside the native catalog installs
+through Alpine, PyPI, npm, Ubuntu or Debian, whichever truly has
+it, with a command shim in prefix bin. Search shows every road.
+External apt sources stay owner controlled. Native AGT is bionic,
+so glibc binaries run inside their distro through the shim.
 """.format(version=VERSION, engine="{engine}", channel="{channel}")
 
 
@@ -1923,6 +3217,7 @@ def main(argv):
     dry_run = False
     allow_protected = False
     as_json = False
+    road = None
     rest = []
     index = 0
     while index < len(args):
@@ -1941,6 +3236,12 @@ def main(argv):
         elif arg == "--repo" and index + 1 < len(args):
             index += 1
             repo = args[index]
+        elif arg == "--road" and index + 1 < len(args):
+            index += 1
+            road = args[index].lower()
+            if road not in ROADS:
+                print("pkg: road must be one of " + ", ".join(ROADS), file=sys.stderr)
+                return 1
         else:
             rest.append(arg)
         index += 1
@@ -1973,30 +3274,38 @@ def main(argv):
             )
             return 0
         if command == "upgrade":
-            return do_install(pm, names, upgrade_all=True)
+            return do_upgrade_any(pm, names, prefer=road)
         if command == "install":
             if not names:
                 raise PkgError("install needs at least one package name")
-            return do_install(pm, names)
+            return do_install_any(pm, names, prefer=road)
         if command == "reinstall":
             if not names:
                 raise PkgError("reinstall needs at least one package name")
-            return do_install(pm, names, reinstall=True)
+            return do_install_any(pm, names, prefer=road, reinstall=True)
         if command in ("remove", "uninstall"):
             if not names:
                 raise PkgError("remove needs at least one package name")
-            return do_remove(pm, names)
+            return do_remove_any(pm, names)
+        if command == "doctor":
+            return do_doctor(pm)
+        if command == "update-universal":
+            return do_update_universal(pm)
         if command == "search":
-            text = " ".join(names).lower()
+            text = " ".join(names).strip()
+            lowered = text.lower()
+            if text and _blocked_name(lowered):
+                print(_not_found_message(lowered, pm))
+                return 0
             installed = pm.status()
             rows = []
             seen = set()
-            for stanza in pm.index():
+            for stanza in pm.index(required=False):
                 name = stanza["Package"]
                 if name in seen:
                     continue
                 haystack = (name + " " + stanza.get("Description", "")).lower()
-                if text and text not in haystack:
+                if lowered and lowered not in haystack:
                     continue
                 seen.add(name)
                 best = pm.candidates(name)[0]
@@ -2004,51 +3313,88 @@ def main(argv):
                     "name": name, "version": best["Version"],
                     "installed": (installed.get(name) or {}).get("Version"),
                     "description": best.get("Description", "").splitlines()[0] if best.get("Description") else "",
+                    "road": "native",
                 })
+            search = None
+            if text and len(names) == 1 and _valid_universal_name(text):
+                search = federated_search(pm, text)
             if as_json:
-                print_json(rows)
-            elif not rows:
-                if text and (text.startswith("openssh") or text == "dropbear"):
-                    print(_not_found_message(text, pm))
-                    return 0
-                print("No packages match %s in the AGT native catalog yet." % (text or "that search"))
-                if text:
-                    closest = _closest_matches(text, pm)
-                    if closest:
-                        print("Closest matches: " + ", ".join(closest))
-                    print("Try: pip install " + text + "  # Python package")
-                    print("Or: agt-distro login alpine, then apk add " + text)
-                    print("Or: agt-distro login ubuntu, then apt-get install -y " + text)
-                    print("Request native recipe: pkg request " + text)
-            else:
+                out = list(rows)
+                if search:
+                    for road_name in ("alpine", "ubuntu", "debian", "pypi", "npm"):
+                        record = (search.get("roads") or {}).get(road_name)
+                        if record:
+                            out.append({
+                                "name": text, "road": road_name,
+                                "version": record.get("version", ""),
+                                "description": record.get("description", ""),
+                                "installed": None,
+                            })
+                print_json(out)
+                return 0
+            if rows:
                 for row in rows:
                     mark = "installed " + row["installed"] if row["installed"] else "not installed"
                     print("%s %s [%s] %s" % (row["name"], row["version"], mark, row["description"]))
+            elif text:
+                print("No packages match %s in the AGT native catalog yet." % text)
+                closest = _closest_matches(lowered, pm)
+                if closest:
+                    print("Closest matches: " + ", ".join(closest))
+            if search:
+                print_federated(pm, search)
+            elif text:
+                print("Request native recipe: pkg request " + text)
             return 0
         if command == "list":
             return main((["--json"] if as_json else []) + ["search"] + names) if False else _list(pm, as_json)
         if command == "list-installed":
             installed = pm.status()
             rows = [
-                {"name": name, "version": stanza.get("Version", "")}
+                {"name": name, "version": stanza.get("Version", ""), "road": "native"}
                 for name, stanza in sorted(installed.items())
             ]
+            for receipt in load_universal_receipts(pm):
+                rows.append({
+                    "name": receipt.get("name", ""),
+                    "version": receipt.get("version", ""),
+                    "road": receipt.get("road", ""),
+                })
+            rows.sort(key=lambda row: row["name"].lower())
             if as_json:
                 print_json(rows)
             elif not rows:
                 print("No packages installed through pkg yet.")
             else:
                 for row in rows:
-                    print("%s %s" % (row["name"], row["version"]))
+                    print("%s %s [%s]" % (row["name"], row["version"], row["road"]))
             return 0
         if command == "show":
             if len(names) != 1:
                 raise PkgError("show needs exactly one package name")
-            _check_names(names)
-            found = pm.candidates(names[0])
-            installed = pm.status().get(names[0])
+            if not _valid_universal_name(names[0]):
+                raise PkgError("bad package name: " + names[0])
+            if _blocked_name(names[0]):
+                raise PkgError(_not_found_message(names[0].lower(), pm))
+            found = pm.candidates(names[0].lower()) if pm.index(required=False) else []
+            installed = pm.status().get(names[0].lower())
             if not found and not installed:
-                raise PkgError(_not_found_message(names[0], pm))
+                receipt = find_universal_receipt(pm, names[0])
+                if receipt:
+                    if as_json:
+                        print_json(receipt)
+                    else:
+                        print("Package: " + receipt.get("name", ""))
+                        print("Version: " + str(receipt.get("version", "")))
+                        print("Road: " + str(receipt.get("road", "")))
+                        for shim in receipt.get("shims") or []:
+                            print("Command: " + shim.get("command", ""))
+                    return 0
+                search = federated_search(pm, names[0])
+                if choose_road(search):
+                    print_federated(pm, search)
+                    return 0
+                raise PkgError(_universal_not_found(pm, names[0], search))
             stanza = found[0] if found else installed
             if as_json:
                 detail = dict(stanza)
@@ -2065,9 +3411,22 @@ def main(argv):
         if command == "files":
             if len(names) != 1:
                 raise PkgError("files needs exactly one package name")
-            _check_names(names)
-            files = pm.package_files(names[0])
+            if not _valid_universal_name(names[0]):
+                raise PkgError("bad package name: " + names[0])
+            files = pm.package_files(names[0].lower())
             if not files:
+                receipt = find_universal_receipt(pm, names[0])
+                if receipt:
+                    entries = [shim.get("shim", "") for shim in receipt.get("shims") or []]
+                    entries += [
+                        str(item) for item in receipt.get("binaries") or []
+                    ]
+                    if as_json:
+                        print_json(entries)
+                    else:
+                        for entry in entries:
+                            print(entry)
+                    return 0
                 raise PkgError("package is not installed or owns no files: " + names[0])
             if as_json:
                 print_json(files)
@@ -2188,7 +3547,7 @@ def _list(pm, as_json):
     installed = pm.status()
     rows = []
     seen = set()
-    for stanza in pm.index():
+    for stanza in pm.index(required=False):
         name = stanza["Package"]
         if name in seen:
             continue
@@ -2198,15 +3557,29 @@ def _list(pm, as_json):
             "name": name, "version": best["Version"],
             "installed": (installed.get(name) or {}).get("Version"),
             "description": best.get("Description", "").splitlines()[0] if best.get("Description") else "",
+            "road": "native",
         })
+    universal = [
+        {
+            "name": receipt.get("name", ""),
+            "version": receipt.get("version", ""),
+            "installed": receipt.get("version", ""),
+            "description": "universal install",
+            "road": receipt.get("road", ""),
+        }
+        for receipt in load_universal_receipts(pm)
+    ]
     if as_json:
-        print_json(rows)
-    elif not rows:
+        print_json(rows + universal)
+    elif not rows and not universal:
         print("Index is empty, run pkg update.")
     else:
         for row in rows:
             mark = "installed " + row["installed"] if row["installed"] else "not installed"
             print("%s %s [%s] %s" % (row["name"], row["version"], mark, row["description"]))
+        for row in universal:
+            print("%s %s [installed, %s road] %s" % (
+                row["name"], row["version"], row["road"], row["description"]))
     return 0
 
 

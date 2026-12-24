@@ -1,7 +1,7 @@
 {
   "arch": "all",
-  "depends": "python, ca-certificates",
-  "description": "AGT core pkg signed package manager for the native prefix",
+  "depends": "python, ca-certificates, agt-distro",
+  "description": "AGT core pkg signed package manager with universal Alpine Ubuntu Debian PyPI npm roads",
   "filesFrom": {
     "bin/pkg": "packages/bin/pkg",
     "etc/agt-pkg/trusted.pub": "packages/repo/trusted.pub",
@@ -13,6 +13,6 @@
   },
   "name": "agt-pkg",
   "proof": "pkg version",
-  "proofExpect": "agt-pkg 1.0.10",
-  "version": "1.0.10"
+  "proofExpect": "agt-pkg 1.1.0",
+  "version": "1.1.0"
 }

@@ -171,5 +171,23 @@ class DistroShellTests(unittest.TestCase):
                 setup.HOME = old_home
 
 
+    def test_exec_command_text(self):
+        distro = load("agt_distro_exec", os.path.join(ROOT, "packages/agt-distro"))
+        self.assertEqual(
+            distro.normalize_argv(["exec", "alphine", "--", "figlet", "hi"]),
+            ["exec", "alpine", "--", "figlet", "hi"],
+        )
+        text = distro.exec_command_text(
+            ["/usr/bin/figlet", "a b", "it's"],
+            cwd="/data/data/com.novainc.agt/files/home/work dir",
+            owner_home="/data/data/com.novainc.agt/files/home",
+        )
+        self.assertTrue(text.startswith("cd '/home/agt/work dir' && exec /usr/bin/figlet 'a b' "), text)
+        outside = distro.exec_command_text(
+            ["/usr/bin/id"], cwd="/system",
+            owner_home="/data/data/com.novainc.agt/files/home",
+        )
+        self.assertEqual(outside, "exec /usr/bin/id")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import resource
+import shlex
 import shutil
 import ssl
 import subprocess
@@ -22,7 +23,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 PREFIX = "/data/data/com.novainc.agt/files/usr"
 DISTROS = {
     "alpine": {
@@ -111,7 +112,7 @@ def normalize_distro_name(name):
 
 def normalize_argv(argv):
     argv = list(argv or [])
-    commands = {"install", "login", "remove", "backup", "proof", "repair", "run", "restore"}
+    commands = {"install", "login", "remove", "backup", "proof", "repair", "run", "restore", "exec"}
     if len(argv) >= 2 and argv[0] in commands:
         argv[1] = normalize_distro_name(argv[1])
     return argv
@@ -639,6 +640,34 @@ def run_distro(name, command=None):
     return result.returncode
 
 
+def exec_command_text(argv, cwd=None, owner_home=None):
+    """Shell text for one clean exec. Working directory inside the
+    owner home maps to the home bind, anywhere else starts in the
+    distro root home. Args stay quoted one by one, stdin, stdout,
+    stderr and the exit code pass straight through, no banner."""
+    command = "exec " + " ".join(shlex.quote(str(part)) for part in argv)
+    cwd = os.path.abspath(cwd or os.getcwd())
+    owner_home = os.path.abspath(owner_home or home_dir())
+    if cwd == owner_home:
+        return "cd /home/agt && " + command
+    if cwd.startswith(owner_home + os.sep):
+        rel = os.path.relpath(cwd, owner_home)
+        return "cd " + shlex.quote("/home/agt/" + rel) + " && " + command
+    return command
+
+
+def exec_distro(name, argv):
+    if not argv:
+        raise DistroError("exec needs a command")
+    proot_argv, env = proot_command(name, exec_command_text(argv))
+    try:
+        os.nice(5)
+    except OSError:
+        pass
+    result = subprocess.run(proot_argv, env=env)
+    return result.returncode
+
+
 def list_distros():
     for name in ("alpine", "ubuntu", "debian"):
         info = DISTROS[name]
@@ -748,6 +777,9 @@ def main(argv=None):
     run = sub.add_parser("run")
     run.add_argument("name", choices=sorted(DISTROS))
     run.add_argument("args", nargs=argparse.REMAINDER)
+    exec_parser = sub.add_parser("exec")
+    exec_parser.add_argument("name", choices=sorted(DISTROS))
+    exec_parser.add_argument("args", nargs=argparse.REMAINDER)
     restore_parser = sub.add_parser("restore")
     restore_parser.add_argument("name", choices=sorted(DISTROS))
     restore_parser.add_argument("archive")
@@ -769,6 +801,11 @@ def main(argv=None):
             if not command:
                 raise DistroError("run needs a command")
             return run_distro(args.name, command)
+        if args.command == "exec":
+            command_args = list(args.args)
+            if command_args and command_args[0] == "--":
+                command_args = command_args[1:]
+            return exec_distro(args.name, command_args)
         if args.command == "repair":
             if not installed(args.name):
                 raise DistroError(args.name + " is not installed, run agt-distro install " + args.name)
