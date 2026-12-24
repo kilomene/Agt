@@ -590,14 +590,18 @@ class DeskSupervisorTest {
 
     @Test
     fun armv7BundleWithPendingPinVerifiesElfMachine() {
-        // While the armv7 pin reads PENDING_CI_PIN, the
-        // installer claims no pin: zip structure plus the
-        // novabase ELF machine for armeabi-v7a carry it.
-        assertEquals("PENDING_CI_PIN", AgtConfig.DESK_BUNDLE_ARMV7_SHA256)
+        // The shipped armv7 pin is a real sha256 now. The
+        // pending pin road stays covered by passing the
+        // placeholder explicitly: installer claims no pin,
+        // zip structure plus the novabase ELF machine for
+        // armeabi-v7a carry it.
         assertTrue(
-            !AssetDeskBundleInstaller.isSha256Pin(
+            AssetDeskBundleInstaller.isSha256Pin(
                 AgtConfig.DESK_BUNDLE_ARMV7_SHA256
             )
+        )
+        assertTrue(
+            !AssetDeskBundleInstaller.isSha256Pin("PENDING_CI_PIN")
         )
         assertTrue(
             AssetDeskBundleInstaller.isSha256Pin(
@@ -610,7 +614,7 @@ class DeskSupervisorTest {
             openBundle = { bytes.inputStream() },
             deskRoot = root,
             version = "test-armv7-v1",
-            sha256 = AgtConfig.DESK_BUNDLE_ARMV7_SHA256,
+            sha256 = "PENDING_CI_PIN",
             expectedElfMachine = 40,
             expectedElfName = "armeabi-v7a"
         )
@@ -628,7 +632,7 @@ class DeskSupervisorTest {
             openBundle = { bytes.inputStream() },
             deskRoot = root,
             version = "test-armv7-v1",
-            sha256 = AgtConfig.DESK_BUNDLE_ARMV7_SHA256,
+            sha256 = "PENDING_CI_PIN",
             expectedElfMachine = 40,
             expectedElfName = "armeabi-v7a"
         )
@@ -653,7 +657,7 @@ class DeskSupervisorTest {
             openBundle = { "not a zip".byteInputStream() },
             deskRoot = root,
             version = "test-armv7-v1",
-            sha256 = AgtConfig.DESK_BUNDLE_ARMV7_SHA256,
+            sha256 = "PENDING_CI_PIN",
             expectedElfMachine = 40,
             expectedElfName = "armeabi-v7a"
         )
@@ -676,7 +680,7 @@ class DeskSupervisorTest {
             openBundle = { out.toByteArray().inputStream() },
             deskRoot = File(tmp.root, "desk-nobin-" + System.nanoTime()),
             version = "test-armv7-v1",
-            sha256 = AgtConfig.DESK_BUNDLE_ARMV7_SHA256,
+            sha256 = "PENDING_CI_PIN",
             expectedElfMachine = 40,
             expectedElfName = "armeabi-v7a"
         )
