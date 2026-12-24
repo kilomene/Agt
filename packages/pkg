@@ -31,7 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 DEFAULT_PREFIX = "/data/data/com.novainc.agt/files/usr"
 DEFAULT_REPO = (
     "https://raw.githubusercontent.com/kilomene/Agt/"
@@ -1864,8 +1864,10 @@ def native_exact(pm, name):
     return found[0]
 
 
-def federated_search(pm, name):
-    """Exact name across every road. Never raises for one dead road."""
+def federated_search(pm, name, only=None):
+    """Exact name across every road. Never raises for one dead road.
+    With only set, just that road is checked, so a forced road
+    install never downloads the other big indexes."""
     result = {
         "name": name,
         "blocked": _blocked_name(name),
@@ -1889,6 +1891,9 @@ def federated_search(pm, name):
     elif not pm.index(required=False):
         result["notes"].append("native index is empty, run pkg update")
     for source in ("alpine", "ubuntu", "debian"):
+        if only and only != source:
+            result["roads"][source] = None
+            continue
         records, note = load_universal_index(pm, source)
         if note:
             result["notes"].append(note)
@@ -1896,16 +1901,22 @@ def federated_search(pm, name):
         result["roads"][source] = dict(record) if record else None
     if name.startswith("@"):
         result["roads"]["pypi"] = None
-        result["notes"].append("pypi skipped, scoped names live on npm")
+        if not only:
+            result["notes"].append("pypi skipped, scoped names live on npm")
+    elif only and only != "pypi":
+        result["roads"]["pypi"] = None
     else:
         record, note = probe_pypi(pm, name)
         if note:
             result["notes"].append(note)
         result["roads"]["pypi"] = record if record and record.get("found") else None
-    record, note = probe_npm(pm, name)
-    if note:
-        result["notes"].append(note)
-    result["roads"]["npm"] = record if record and record.get("found") else None
+    if only and only != "npm":
+        result["roads"]["npm"] = None
+    else:
+        record, note = probe_npm(pm, name)
+        if note:
+            result["notes"].append(note)
+        result["roads"]["npm"] = record if record and record.get("found") else None
     return result
 
 
@@ -2343,7 +2354,7 @@ def _local_bin_snapshot(pm):
         return set()
 
 
-def _shims_for_local_scripts(pm, scripts, owner_name):
+def _shims_for_local_scripts(pm, scripts, owner_name, env_prefix=""):
     shims = []
     notes = []
     for script in sorted(scripts):
@@ -2353,7 +2364,7 @@ def _shims_for_local_scripts(pm, scripts, owner_name):
         shim_path, used, note = make_shim(
             pm, script,
             ["/bin/sh", "-c",
-             'PATH="%s:$PATH" exec %s "$@"' % (
+             env_prefix + 'PATH="%s:$PATH" exec %s "$@"' % (
                  os.path.join(pm.prefix, "bin"), shlex.quote(target)
              ), "agt-universal"],
             owner_name,
@@ -2376,7 +2387,7 @@ def install_pypi_road(pm, name, record, upgrade=False):
     python = _python_binary(pm)
     before = _local_bin_snapshot(pm)
     argv = [python, "-m", "pip", "install", "--user",
-            "--no-warn-script-location"]
+            "--break-system-packages", "--no-warn-script-location"]
     if upgrade:
         argv.append("--upgrade")
     argv.append(name)
@@ -2405,7 +2416,11 @@ def install_pypi_road(pm, name, record, upgrade=False):
             script = os.path.basename(stripped)
             if script and script not in scripts:
                 scripts.append(script)
-    shims, notes = _shims_for_local_scripts(pm, scripts, name)
+    shims, notes = _shims_for_local_scripts(
+        pm, scripts, name,
+        env_prefix='PYTHONNOUSERSITE=0 PYTHONUSERBASE="%s" ' % os.path.join(
+            pm.home, ".local"),
+    )
     return {
         "name": name, "road": "pypi", "distro": None,
         "package": name, "version": version,
@@ -2455,7 +2470,7 @@ def install_universal_one(pm, name, prefer=None):
         raise PkgError(_not_found_message(name.lower(), pm))
     if not _valid_universal_name(name):
         raise PkgError("bad package name: " + name)
-    search = federated_search(pm, name)
+    search = federated_search(pm, name, only=prefer)
     road = choose_road(search, prefer=prefer)
     if road is None:
         if prefer:
@@ -2597,7 +2612,7 @@ def remove_universal_one(pm, receipt):
             code = _run_stream(
                 pm,
                 [_python_binary(pm), "-m", "pip", "uninstall", "-y",
-                 receipt["package"]],
+                 "--break-system-packages", receipt["package"]],
                 timeout=600,
             )
         elif road == "npm":
