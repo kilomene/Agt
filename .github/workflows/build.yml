@@ -154,13 +154,19 @@ jobs:
           echo "apk-sha256 $(cat "$RUNNER_TEMP/apk-sha256.txt")" >> build-info.txt
           echo "signer-sha256 $EXPECTED_CERT_SHA256" >> build-info.txt
           echo "unit-tests passed" >> build-info.txt
+          echo "encrypted-size $(stat -c%s app-debug.apk.age)" >> build-info.txt
+          echo "reassemble cat app-debug.apk.age.part* > app-debug.apk.age" >> build-info.txt
           rm -rf publish && mkdir publish
-          cp app-debug.apk.age build-info.txt publish/
+          # Bootstrap v7 grew the encrypted APK past GitHub 100 MB
+          # single file limit. Publish 40 MB parts, each under the
+          # limit, reassembled byte exact before age decrypt.
+          split -b 40M -d -a 2 app-debug.apk.age publish/app-debug.apk.age.part
+          cp build-info.txt publish/
           cd publish
           git init -q
           git config user.name "agt-ci"
           git config user.email "ci@novamail.store"
-          git add app-debug.apk.age build-info.txt
+          git add app-debug.apk.age.part* build-info.txt
           git commit -qm "Encrypted build for ${{ github.sha }}"
           git push --force "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:builds
           echo "published encrypted build to the builds branch"
