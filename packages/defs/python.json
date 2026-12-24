@@ -20,7 +20,7 @@
   "proof": "python3 -m pip --version",
   "proofExpect": "pip 25.0.1",
   "scripts": {
-    "postinst": "#!/bin/sh\nset -e\n\"$PREFIX/bin/python3\" -m ensurepip --upgrade --default-pip\n"
+    "postinst": "#!/bin/sh\nset -e\nPYTHONNOUSERSITE=1 \"$PREFIX/bin/python3\" -m ensurepip --upgrade --default-pip\n"
   },
   "version": "3.12.10"
 }

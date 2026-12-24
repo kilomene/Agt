@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 DEFAULT_PREFIX = "/data/data/com.novainc.agt/files/usr"
 DEFAULT_REPO = (
     "https://raw.githubusercontent.com/kilomene/Agt/"
@@ -1074,6 +1074,7 @@ class PackageManager:
             "LD_LIBRARY_PATH": os.path.join(self.prefix, "lib"),
             "TMPDIR": os.path.join(self.prefix, "tmp"),
             "DEBIAN_FRONTEND": "noninteractive",
+            "PYTHONNOUSERSITE": "1",
         })
         result = subprocess.run(
             argv, cwd=os.path.join(self.prefix, "tmp"),

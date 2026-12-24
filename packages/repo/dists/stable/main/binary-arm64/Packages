@@ -1,14 +1,14 @@
 Package: agt-pkg
-Version: 1.0.2
+Version: 1.0.3
 Architecture: all
 Maintainer: Nova Inc
 Depends: python, ca-certificates
 Installed-Size: 72
-Filename: pool/main/agt-pkg_1.0.2_all.deb
-Size: 17666
-SHA256: 9dd51bfb21350cd6bcace0f936a7f6e8c8a182153e416ebee736816fb938942f
+Filename: pool/main/agt-pkg_1.0.3_all.deb
+Size: 17684
+SHA256: c9f4c7ef648cb7cbc53e5c02049fe073c10a023c6c5418a3083a3f471de98ba6
 X-Agt-Proof: pkg version
-X-Agt-Proof-Expect: agt-pkg 1.0.2
+X-Agt-Proof-Expect: agt-pkg 1.0.3
 Description: AGT pkg signed package manager for the native prefix
 
 Package: apt
@@ -253,8 +253,8 @@ Maintainer: Nova Inc
 Depends: libffi, libsqlite3, libssl, libncurses, libexpat, libz, ca-certificates
 Installed-Size: 23367
 Filename: pool/main/python_3.12.10_arm64.deb
-Size: 7702058
-SHA256: b2449da457e86413d8ffb69eb6fde9077e21722f5085f949823d8587bf3a33f1
+Size: 7702078
+SHA256: 92656a45a18afb985940f9f9b32c4ee3ecb8430f87d3171e759e58b5b94e0431
 X-Agt-Proof: python3 -m pip --version
 X-Agt-Proof-Expect: pip 25.0.1
 Description: Python 3.12 with pip and venv fixed at source
