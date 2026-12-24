@@ -263,7 +263,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             StatusRow("Device id", runtime.deviceId(), AgtColors.TextPrimary)
             StatusRow(
                 "Linux layer",
-                if (runtime.linux.isInstalled()) "Installed (${settings.rootfsVersion})" else "Sets up automatically on first start",
+                if (runtime.linux.isInstalled()) "Installed (${settings.rootfsVersion})" else runtime.linux.bootstrapNotShippedMessage() ?: "Sets up automatically on first start",
                 if (runtime.linux.isInstalled()) AgtColors.Emerald else AgtColors.Amber
             )
             StatusRow("App version", BuildConfig.VERSION_NAME, AgtColors.TextPrimary)

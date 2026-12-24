@@ -5,6 +5,7 @@ import android.system.Os
 import com.novainc.agt.core.AgentQuotas
 import com.novainc.agt.core.AgtConfig
 import com.novainc.agt.core.AgtStore
+import com.novainc.agt.core.DeviceArch
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
@@ -62,6 +63,26 @@ class NativeLinux(
 
     val bashPath: String = File(binDir, "bash").absolutePath
 
+    /** This phone CPU family, from its supported ABI list in
+     * its own preference order. Null outside the installable
+     * set. */
+    fun deviceArch(): DeviceArch? = DeviceArch.select(
+        android.os.Build.SUPPORTED_ABIS?.toList() ?: emptyList()
+    )
+
+    /** Plain state when the Linux bootstrap for this phone
+     * CPU is not shipped in this build yet, else null. The
+     * core shell, dashboard and fleet pairing work without
+     * it. Callers show this and do not retry on a timer,
+     * because waiting cannot produce a bootstrap that is
+     * not in the APK. */
+    fun bootstrapNotShippedMessage(): String? {
+        val arch = deviceArch() ?: return "Linux layer cannot " +
+            "run on this phone architecture. AGT installs on " +
+            DeviceArch.INSTALLABLE_ABIS.joinToString(", ") + "."
+        return arch.notShippedMessage("Linux bootstrap")
+    }
+
     /** The bootstrap for the current version is extracted and its
      * shell is present and executable. A file fact only; readiness
      * is diagnose()'s probe verdict, never this. */
@@ -88,11 +109,19 @@ class NativeLinux(
             // asset fails the install in the open instead of
             // extracting a Linux that half works.
             onProgress(2, "Checking the packaged Linux")
-            val assetBytes = context.assets.open(AgtConfig.BOOTSTRAP_ASSET)
+            val arch = deviceArch()
+            val pin = arch?.bootstrapSha256
+            if (arch == null || pin == null) {
+                return Result.failure(IllegalStateException(
+                    bootstrapNotShippedMessage()
+                        ?: "Linux bootstrap is not shipped for this phone yet."
+                ))
+            }
+            val assetBytes = context.assets.open(arch.bootstrapAsset)
                 .use { it.readBytes() }
             val digest = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(assetBytes).joinToString("") { "%02x".format(it) }
-            if (digest != AgtConfig.BOOTSTRAP_SHA256) {
+            if (digest != pin) {
                 return Result.failure(IllegalStateException(
                     "bootstrap checksum mismatch: the packaged Linux " +
                         "does not match its pin"))
@@ -312,6 +341,12 @@ class NativeLinux(
         env: Map<String, String> = emptyMap(),
         timeoutSec: Long = 120
     ): RunResult {
+        bootstrapNotShippedMessage()?.let { message ->
+            // A command job on a phone whose CPU bootstrap
+            // is not shipped yet gets the plain state as its
+            // result, never a missing bash crash.
+            return RunResult(126, "", message + "\n")
+        }
         val dir = resolveWorkdir(workdir)
         val pb = ProcessBuilder(bashPath, "-c", command)
         pb.directory(dir)
@@ -398,6 +433,9 @@ class NativeLinux(
         redact: ((String) -> String)? = null,
         ownerAgentId: String? = null
     ): Process {
+        bootstrapNotShippedMessage()?.let { message ->
+            throw IllegalStateException(message)
+        }
         val pb = ProcessBuilder(bashPath, "-c", command)
         pb.directory(workdir)
         val pbEnv = pb.environment()

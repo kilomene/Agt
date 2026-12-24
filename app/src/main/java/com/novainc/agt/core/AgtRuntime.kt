@@ -1974,6 +1974,17 @@ class AgtRuntime private constructor(private val context: Context) {
      * dead install never just sits there waiting for a human. */
     fun installLinux() {
         if (_installing.value) return
+        val notShipped = linux.bootstrapNotShippedMessage()
+        if (notShipped != null) {
+            // Plain honest state, no retry timer: waiting
+            // cannot produce a bootstrap that is not in the
+            // APK. Core shell, dashboard and fleet pairing
+            // carry on. An update carrying this phone CPU
+            // bootstrap clears this on its own first start.
+            _installStatus.value = notShipped
+            _linuxDetail.value = notShipped.take(160)
+            return
+        }
         _installing.value = true
         scope.launch {
             val result = linux.install { p, s ->
@@ -1991,7 +2002,7 @@ class AgtRuntime private constructor(private val context: Context) {
             // install retries on its own.
             if (linux.isInstalled()) {
                 runLinuxSelfTest()
-            } else {
+            } else if (linux.bootstrapNotShippedMessage() == null) {
                 delay(60_000)
                 if (!linux.isInstalled()) installLinux()
             }

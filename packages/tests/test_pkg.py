@@ -102,6 +102,11 @@ def main():
             handle.write(pub + "\n")
         env = dict(os.environ)
         env["AGT_HOME"] = home
+        # Simulate the arm64 phone CPU. The build host is
+        # x86_64, and pkg now asks for its own CPU index
+        # path, so without this the test would look for
+        # binary-amd64 in an arm64 test repo.
+        env["AGT_PKG_ARCH"] = "arm64"
 
         def pkg(*args, repo_url=None):
             command = [

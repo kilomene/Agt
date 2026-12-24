@@ -3,6 +3,7 @@ package com.novainc.agt.legs
 import android.content.Context
 import android.system.Os
 import com.novainc.agt.core.AgtConfig
+import com.novainc.agt.core.DeviceArch
 import com.novainc.agt.core.ResidualCounters
 import com.novainc.agt.linux.NativeLinux
 import kotlinx.coroutines.CoroutineScope
@@ -75,7 +76,15 @@ class DeskSupervisor(
      * phone the desk supervisor starts before the bootstrap
      * install finishes, and without this gate that race read as
      * a cryptic desk failure instead of a named wait. */
-    private val firstStartPrerequisite: () -> String? = { null }
+    private val firstStartPrerequisite: () -> String? = { null },
+    /** Why the desk cannot run on this phone at all, or
+     * null when it can. The desk binary ships for arm64
+     * only today, so on armeabi-v7a and x86_64 phones the
+     * supervisor reports this plain state once and starts
+     * no retry loop. Waiting cannot produce a desk binary
+     * that is not in the APK, and the core shell, dashboard
+     * and fleet pairing must not pay battery for it. */
+    private val unsupportedReason: () -> String? = { null }
 ) {
     enum class State { STOPPED, STARTING, RUNNING, FAILED }
 
@@ -153,6 +162,17 @@ class DeskSupervisor(
      * retries on its backoff while the service runs on. */
     fun start() {
         try {
+            val unsupported = try {
+                unsupportedReason()
+            } catch (e: Exception) {
+                null
+            }
+            if (unsupported != null) {
+                desired = false
+                _state.value = State.FAILED
+                _lastError.value = unsupported
+                return
+            }
             if (monitorJob?.isActive == true) return
             desired = true
             monitorJob = supervisorScope.launch { supervise() }
@@ -538,6 +558,21 @@ class DeskSupervisor(
                     } else {
                         "waiting for the built in Linux bootstrap " +
                             "to install before first desk setup"
+                    }
+                },
+                unsupportedReason = {
+                    val arch = DeviceArch.select(
+                        android.os.Build.SUPPORTED_ABIS?.toList()
+                            ?: emptyList()
+                    )
+                    when {
+                        arch == null ->
+                            "NovaBase desk cannot run on this " +
+                                "phone architecture. AGT installs " +
+                                "on " +
+                                DeviceArch.INSTALLABLE_ABIS
+                                    .joinToString(", ") + "."
+                        else -> arch.notShippedMessage("NovaBase desk")
                     }
                 }
             )

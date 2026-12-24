@@ -20,8 +20,18 @@ import java.io.OutputStream
  * between the app and the shell.
  */
 object NativePty {
-    init {
+    /** Why the PTY library could not load, or null when it
+     * loaded. The library ships for every installable CPU,
+     * so a failure here names a broken install in plain
+     * words instead of crashing the app at class load. The
+     * core shell and fleet pairing never touch this object
+     * until a terminal is opened. */
+    val loadError: String? = try {
         System.loadLibrary("agtpty")
+        null
+    } catch (e: Throwable) {
+        "terminal library for this phone CPU could not load: " +
+            (e.message ?: e.javaClass.simpleName)
     }
 
     /** Returns [masterFd, pid], or [negativeStage, 0] on failure:
@@ -53,6 +63,7 @@ object NativePty {
         rows: Int = 40,
         cols: Int = 120
     ): ShellProcess {
+        check(loadError == null) { loadError ?: "terminal unavailable" }
         val envp = env.entries.map { "${it.key}=${it.value}" }.toTypedArray()
         val result = createSubprocess(cmd, argv.toTypedArray(), envp, cwd, rows, cols)
         val fd = result.getOrElse(0) { -1 }

@@ -79,7 +79,7 @@ class NativeProvisioningTest {
     fun unsupportedPhoneArchitectureIsNotAPackagingFault() {
         val dir = tmp.newFolder("lib")
         val checks = NativeProvisioning.assessNativeLibraryDir(
-            dir, listOf("armeabi-v7a"),
+            dir, listOf("x86"),
             NativeProvisioning.TUNNEL_BINARIES
         )
         assertTrue(checks.all {
@@ -87,7 +87,57 @@ class NativeProvisioningTest {
         })
         assertTrue(
             NativeProvisioning.summary(checks)
-                .contains("arm64-v8a native binaries only")
+                .contains("AGT installs on arm64-v8a, armeabi-v7a, x86_64")
+        )
+        assertFalse(NativeProvisioning.supportsAbi(listOf("x86")))
+        assertTrue(NativeProvisioning.supportsAbi(listOf("armeabi-v7a")))
+        assertTrue(NativeProvisioning.supportsAbi(listOf("x86_64")))
+        assertFalse(NativeProvisioning.payloadShipped(listOf("armeabi-v7a")))
+        assertTrue(
+            NativeProvisioning.payloadShipped(
+                listOf("arm64-v8a", "armeabi-v7a")
+            )
+        )
+    }
+
+    @Test
+    fun armv7PhoneTunnelWaitsPlainlyAndPtyProvesAsArmElf() {
+        val dir = tmp.newFolder("lib")
+        writeBinary(dir, "libagtpty.so", 40, executable = false)
+        val checks = NativeProvisioning.assessNativeLibraryDir(
+            dir, listOf("armeabi-v7a", "armeabi")
+        )
+        val tunnel = checks.filter { it.name != "agtpty" }
+        assertTrue(tunnel.all {
+            it.problem ==
+                NativeProvisioning.Problem.NOT_SHIPPED_FOR_ARCH
+        })
+        assertTrue(
+            NativeProvisioning.summary(checks)
+                .contains("not shipped in this build yet")
+        )
+        val pty = checks.first { it.name == "agtpty" }
+        assertTrue(pty.ok)
+        assertEquals("agtpty present and armeabi-v7a", pty.detail)
+    }
+
+    @Test
+    fun x8664PtyProvesAndArm64PtyInItsFolderIsWrongArch() {
+        val dir = tmp.newFolder("lib")
+        val good = writeBinary(dir, "libagtpty.so", 62, executable = false)
+        assertTrue(
+            NativeProvisioning.checkBinary(
+                "agtpty", good, listOf("x86_64", "x86"),
+                mustExecute = false
+            ).ok
+        )
+        val wrong = writeBinary(dir, "libwrong.so", 183, executable = false)
+        assertEquals(
+            NativeProvisioning.Problem.WRONG_ARCHITECTURE,
+            NativeProvisioning.checkBinary(
+                "agtpty", wrong, listOf("x86_64"),
+                mustExecute = false
+            ).problem
         )
     }
 

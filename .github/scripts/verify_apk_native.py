@@ -8,13 +8,16 @@ against the same sha256 pins the Gradle staging task verifies:
   lib/arm64-v8a/libcloudflared.so   the tunnel binary
   lib/arm64-v8a/libproot.so         the tunnel resolver road
   lib/arm64-v8a/libagtpty.so        the shell PTY library
-  assets/bootstrap-aarch64.zip      the built in Linux
-  assets/desk.bundle                the NovaBase desk
+  lib/armeabi-v7a/libagtpty.so      PTY library, core shell CPU
+  lib/x86_64/libagtpty.so           PTY library, core shell CPU
+  assets/bootstrap-aarch64.zip      the built in Linux, arm64
+  assets/desk.bundle                the NovaBase desk, arm64
 
-It also proves no other ABI directory rides along (the build
-declares arm64-v8a only, because every native binary in the
-tree is an arm64 build) and that each native library is really
-an AArch64 ELF. Socket free and read only: run it on any APK
+It also proves no ABI directory beyond arm64-v8a,
+armeabi-v7a and x86_64 rides along, that each native library
+is an ELF for its own folder CPU, and that no bootstrap
+asset for a CPU whose bootstrap is not built yet is faked
+into the APK. Socket free and read only: run it on any APK
 from any build road before that APK reaches a phone.
 
 Usage: verify_apk_native.py <apk>
@@ -31,13 +34,21 @@ EXPECTED = {
         "fa10b1a7818c2f5b1dcb5834450570c368c9ecf66d31521509621b95c4538a45",
     "lib/arm64-v8a/libagtpty.so":
         "06aabdf71b7fbcd49e4a858f78f0ccd5d2b7c02777132a9ab81f80b9c8258152",
+    "lib/armeabi-v7a/libagtpty.so":
+        "31af31407903e45e714fe2e432639154c26bb639f8da397b6af3cf89f6294caa",
+    "lib/x86_64/libagtpty.so":
+        "3aa68514dbbb580c9e6af10b69797688442c5c5b2309eea82a2777e212e5b192",
     "assets/bootstrap-aarch64.zip":
         "b3ec7218caf34d6234879f4d493b0a4eb766f9f6e568c7f2d0b2f81689864cd4",
     "assets/desk.bundle":
         "2afcbf290a3f95509052f3b6980f8a7bd43baf70284b45a1a349bf5464cd739f",
 }
 
-ELF_MACHINE_AARCH64 = 183
+ELF_MACHINE_BY_ABI = {
+    "arm64-v8a": 183,
+    "armeabi-v7a": 40,
+    "x86_64": 62,
+}
 
 
 def elf_machine(data):
@@ -67,19 +78,37 @@ def verify(apk_path):
                     "checksum mismatch: %s (got %s)" % (entry, got))
                 continue
             if entry.startswith("lib/"):
+                abi = entry.split("/")[1]
                 machine = elf_machine(data)
-                if machine != ELF_MACHINE_AARCH64:
+                if machine != ELF_MACHINE_BY_ABI.get(abi):
                     faults.append(
-                        "not an AArch64 ELF: %s (ELF machine %s)"
+                        "ELF machine does not match its ABI "
+                        "folder: %s (ELF machine %s)"
                         % (entry, machine))
                     continue
             proofs.append("present and pinned: %s (%d bytes)"
                           % (entry, len(data)))
         for name in sorted(names):
-            if name.startswith("lib/") and not name.startswith(
-                    "lib/arm64-v8a/"):
+            if name.startswith("lib/"):
+                abi = name.split("/")[1] if "/" in name[4:] else ""
+                if abi not in ELF_MACHINE_BY_ABI:
+                    faults.append(
+                        "unexpected ABI entry in the universal "
+                        "APK: " + name)
+                elif name not in EXPECTED:
+                    # A library from a dependency AAR is fine
+                    # only when its ELF matches its folder.
+                    machine = elf_machine(apk.read(name))
+                    if machine != ELF_MACHINE_BY_ABI[abi]:
+                        faults.append(
+                            "dependency library ELF machine does "
+                            "not match its ABI folder: %s "
+                            "(ELF machine %s)" % (name, machine))
+            if name in ("assets/bootstrap-armv7.zip",
+                        "assets/bootstrap-x86_64.zip"):
                 faults.append(
-                    "unexpected ABI entry in an arm64 only APK: " + name)
+                    "bootstrap asset present for a CPU whose "
+                    "bootstrap pin is not landed yet: " + name)
     return proofs, faults
 
 
@@ -96,8 +125,9 @@ def main(argv):
         print("APK native proof FAILED: %d fault(s)" % len(faults),
               file=sys.stderr)
         return 1
-    print("APK native proof OK: cloudflared, proot, libagtpty, "
-          "bootstrap and desk bundle all present and pinned")
+    print("APK native proof OK: arm64 payload pinned, "
+          "libagtpty present for arm64-v8a, armeabi-v7a and "
+          "x86_64, bootstrap and desk bundle present")
     return 0
 
 

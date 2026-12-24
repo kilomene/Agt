@@ -1,29 +1,37 @@
 package com.novainc.agt.legs
 
+import com.novainc.agt.core.DeviceArch
 import java.io.File
 
 /**
  * Fresh install proof for the native binaries AGT executes.
  *
- * Every native binary in the APK (cloudflared, proot, the PTY
- * library, the Linux bootstrap and the NovaBase desk) is an
- * arm64 build. There is no armv7 or x86 variant in the tree, so
- * the build declares arm64-v8a as its only ABI and this object is
- * the runtime half of that contract: before a leg tries to exec a
- * binary it proves the file is present, non empty, executable
- * where execution is required, and really an AArch64 ELF. A
- * missing or wrong architecture binary is then reported in exact
- * words (unsupported phone architecture, missing from the app
- * install, not executable, wrong architecture) instead of one
- * vague failure discovered by the owner.
+ * The APK installs on arm64-v8a, armeabi-v7a and x86_64.
+ * Only arm64-v8a carries cloudflared, proot, the Linux
+ * bootstrap and the NovaBase desk today. The other two carry
+ * the core shell plus libagtpty compiled for that CPU, and
+ * this object is the runtime half of that contract: before a
+ * leg tries to exec a binary it proves the file is present,
+ * non empty, executable where execution is required, and an
+ * ELF for this phone CPU. A binary whose CPU build is not
+ * shipped yet is reported as exactly that, never as a
+ * packaging fault and never as a crash, so the tunnel and
+ * desk wait quietly while the core shell and fleet pairing
+ * work. Root plays no part in any of this: nothing here, in
+ * the manifest or in the build asks for root, and CPU
+ * compatibility is decided by the ABI folders in the APK
+ * against the phone supported ABI list alone.
  *
- * Pure file logic with no Android types, so the whole verdict is
- * unit testable off device with no sockets and no phone.
+ * Pure file logic with no Android types, so the whole verdict
+ * is unit testable off device with no sockets and no phone.
  */
 object NativeProvisioning {
 
-    /** The one ABI every bundled native binary is built for. */
+    /** The ABI carrying the full native payload today. */
     const val SUPPORTED_ABI = "arm64-v8a"
+
+    /** Every ABI the APK installs on. */
+    val INSTALLABLE_ABIS: List<String> = DeviceArch.INSTALLABLE_ABIS
 
     /** ELF e_machine value for AArch64. */
     const val ELF_MACHINE_AARCH64 = 183
@@ -31,6 +39,7 @@ object NativeProvisioning {
     enum class Problem {
         NONE,
         UNSUPPORTED_ABI,
+        NOT_SHIPPED_FOR_ARCH,
         MISSING,
         EMPTY,
         NOT_EXECUTABLE,
@@ -58,8 +67,14 @@ object NativeProvisioning {
     val NATIVE_LIBRARIES = TUNNEL_BINARIES +
         Expected("libagtpty.so", mustExecute = false)
 
+    /** True when the APK can install on this phone CPU. */
     fun supportsAbi(supportedAbis: List<String>): Boolean =
-        supportedAbis.contains(SUPPORTED_ABI)
+        DeviceArch.select(supportedAbis) != null
+
+    /** True when the full native payload ships for this
+     * phone CPU. Arm64 only today. */
+    fun payloadShipped(supportedAbis: List<String>): Boolean =
+        DeviceArch.select(supportedAbis)?.nativePayloadShipped == true
 
     /**
      * The ELF machine type from the first bytes of a file, or
@@ -99,9 +114,13 @@ object NativeProvisioning {
     }
 
     /**
-     * Prove one binary. The ABI verdict comes first: on a phone
-     * whose architecture the build does not carry, a missing file
-     * is not a packaging fault and must not be reported as one.
+     * Prove one binary. The CPU verdict comes first: on a
+     * phone whose CPU the APK does not install on at all, and
+     * on a phone whose CPU build is not shipped yet, a
+     * missing tunnel binary is not a packaging fault and
+     * must not be reported as one. libagtpty ships for every
+     * installable CPU, so it is always proved as a real file
+     * for this phone CPU.
      */
     fun checkBinary(
         name: String,
@@ -109,12 +128,19 @@ object NativeProvisioning {
         supportedAbis: List<String>,
         mustExecute: Boolean = true
     ): Check {
-        if (!supportsAbi(supportedAbis)) {
-            return Check(
+        val arch = DeviceArch.select(supportedAbis)
+            ?: return Check(
                 name, Problem.UNSUPPORTED_ABI,
                 "$name cannot run on this phone architecture " +
                     "(${supportedAbis.joinToString(", ").ifEmpty { "unknown" }}); " +
-                    "AGT ships $SUPPORTED_ABI native binaries only"
+                    "AGT installs on " +
+                    INSTALLABLE_ABIS.joinToString(", ")
+            )
+        val shipsForArch = name == "agtpty" || arch.nativePayloadShipped
+        if (!shipsForArch) {
+            return Check(
+                name, Problem.NOT_SHIPPED_FOR_ARCH,
+                arch.notShippedMessage(name) ?: name
             )
         }
         if (!file.exists()) {
@@ -130,10 +156,11 @@ object NativeProvisioning {
             )
         }
         val machine = elfMachine(file)
-        if (machine != ELF_MACHINE_AARCH64) {
+        if (machine != arch.elfMachine) {
             return Check(
                 name, Problem.WRONG_ARCHITECTURE,
-                "$name binary in the app install is not an AArch64 ELF" +
+                "$name binary in the app install is not a " +
+                    "${arch.abi} ELF" +
                     (machine?.let { " (ELF machine $it)" } ?: "")
             )
         }
@@ -143,7 +170,7 @@ object NativeProvisioning {
                 "$name binary in the app install is not executable"
             )
         }
-        return Check(name, Problem.NONE, "$name present and AArch64")
+        return Check(name, Problem.NONE, "$name present and ${arch.abi}")
     }
 
     /** Prove every expected binary in a native library dir. */

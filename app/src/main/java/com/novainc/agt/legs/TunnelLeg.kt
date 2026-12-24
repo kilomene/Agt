@@ -310,6 +310,23 @@ class TunnelLeg(
         )
         if (!NativeProvisioning.allOk(proof)) {
             _state.value = State.ERROR
+            if (proof.any {
+                    it.problem ==
+                        NativeProvisioning.Problem.NOT_SHIPPED_FOR_ARCH ||
+                        it.problem ==
+                        NativeProvisioning.Problem.UNSUPPORTED_ABI
+                }
+            ) {
+                // This phone CPU tunnel build is not in the
+                // APK yet. Retrying cannot change that, so
+                // the leg waits in plain words and burns no
+                // battery. Core shell and fleet pairing are
+                // unaffected. An update carrying this CPU
+                // native build starts the tunnel on its own.
+                _detail.value = NativeProvisioning.summary(proof)
+                appendTunnelLog(_detail.value)
+                return
+            }
             _detail.value = NativeProvisioning.summary(proof) + "; retrying"
             appendTunnelLog(_detail.value)
             val waitMs = restartBackoffMs

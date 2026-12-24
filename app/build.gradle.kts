@@ -26,8 +26,8 @@ android {
         // (Termux included) targets 28 for this reason.
         // compileSdk stays 34; only the target is pinned.
         targetSdk = 28
-        versionCode = 75
-        versionName = "1.7.39"
+        versionCode = 76
+        versionName = "1.7.40"
         // Client config injected at build time from CI secrets (GitHub
         // repo secrets SUPABASE_ANON_KEY and TUNNEL_TOKEN). Local builds
         // without the env vars build with empty values and the legs
@@ -35,15 +35,21 @@ android {
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${System.getenv("SUPABASE_ANON_KEY") ?: ""}\"")
         buildConfigField("String", "TUNNEL_TOKEN", "\"${System.getenv("TUNNEL_TOKEN") ?: ""}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // Every native binary in the tree (cloudflared, proot,
-        // libagtpty, the Linux bootstrap, the NovaBase desk) is
-        // an arm64 build; there is no armv7 or x86 variant. The
-        // APK therefore declares arm64-v8a as its only ABI, so it
-        // cannot install on a phone where the native library dir
-        // would stand empty and the tunnel would report
-        // "cloudflared binary missing from the app install".
+        // Universal install road: the APK declares arm64-v8a,
+        // armeabi-v7a and x86_64, so the installer accepts it
+        // on all three CPU families instead of refusing a
+        // non arm64 phone as CPU incompatible. Only arm64-v8a
+        // carries the full native payload today (cloudflared,
+        // proot, the Linux bootstrap, the NovaBase desk).
+        // armeabi-v7a and x86_64 carry the core shell plus
+        // libagtpty compiled for that CPU, and the app states
+        // the missing Linux layer in plain words on those
+        // phones (core/DeviceArch.kt). Root is not part of
+        // install compatibility: no root requirement exists
+        // in the manifest or here, and the installer decision
+        // is these ABI folders against the phone ABI list.
         ndk {
-            abiFilters += "arm64-v8a"
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
 
@@ -150,11 +156,20 @@ android {
 // tracked in src/main/assets and verified here so a swapped or
 // corrupted bundle fails the build instead of the fresh phone.
 val stageAgtNativeBinaries by tasks.registering {
-    description = "Stage pin-verified arm64 native binaries and bootstrap"
+    description = "Stage pin verified native binaries and bootstrap per CPU"
     group = "build"
     val repoRoot = rootProject.projectDir
+    val jniRoot = layout.buildDirectory.dir(
+        "generated/agtNative/jniLibs"
+    )
     val jniOut = layout.buildDirectory.dir(
         "generated/agtNative/jniLibs/arm64-v8a"
+    )
+    val jniArmv7Out = layout.buildDirectory.dir(
+        "generated/agtNative/jniLibs/armeabi-v7a"
+    )
+    val jniX86Out = layout.buildDirectory.dir(
+        "generated/agtNative/jniLibs/x86_64"
     )
     val assetsOut = layout.buildDirectory.dir("generated/agtNative/assets")
     val cloudflaredParts = listOf(
@@ -168,9 +183,22 @@ val stageAgtNativeBinaries by tasks.registering {
     ).map { File(repoRoot, it) }
     val proot = File(repoRoot, "native-binaries/proot-aarch64")
     val agtpty = File(repoRoot, "native-binaries/libagtpty.so")
+    // libagtpty compiled from native-binaries/src/agtpty.c
+    // with the NDK clang for API 26, the minSdk floor. The
+    // arm64 library above keeps its long standing pin byte
+    // for byte; these two are new files for the new CPUs.
+    val agtptyArmv7 = File(
+        repoRoot, "native-binaries/libagtpty-armeabi-v7a.so"
+    )
+    val agtptyX86 = File(
+        repoRoot, "native-binaries/libagtpty-x86_64.so"
+    )
     val deskBundle = File(projectDir, "src/main/assets/desk.bundle")
-    inputs.files(cloudflaredParts + bootstrapParts + proot + agtpty + deskBundle)
-    outputs.dir(jniOut)
+    inputs.files(
+        cloudflaredParts + bootstrapParts + proot + agtpty +
+            agtptyArmv7 + agtptyX86 + deskBundle
+    )
+    outputs.dir(jniRoot)
     outputs.dir(assetsOut)
     doLast {
         fun sha256(bytes: ByteArray): String =
@@ -211,6 +239,25 @@ val stageAgtNativeBinaries by tasks.registering {
             }
             return bytes
         }
+        fun elfFor(bytes: ByteArray, machineWanted: Int, what: String): ByteArray {
+            check(bytes.size >= 20 &&
+                bytes[0] == 0x7f.toByte() &&
+                bytes[1] == 'E'.code.toByte() &&
+                bytes[2] == 'L'.code.toByte() &&
+                bytes[3] == 'F'.code.toByte()
+            ) { "$what is not an ELF binary" }
+            val lo = bytes[18].toInt() and 0xff
+            val hi = bytes[19].toInt() and 0xff
+            val machine = if (bytes[5].toInt() == 2) {
+                hi or (lo shl 8)
+            } else {
+                lo or (hi shl 8)
+            }
+            check(machine == machineWanted) {
+                "$what ELF machine $machine, wanted $machineWanted"
+            }
+            return bytes
+        }
         val jniDir = jniOut.get().asFile.apply { mkdirs() }
         val assetsDir = assetsOut.get().asFile.apply { mkdirs() }
         File(jniDir, "libcloudflared.so").writeBytes(
@@ -243,6 +290,41 @@ val stageAgtNativeBinaries by tasks.registering {
                     "libagtpty"
                 ),
                 "libagtpty"
+            )
+        )
+        // Core shell CPUs: libagtpty only. No cloudflared, no
+        // proot and no bootstrap asset is faked for these
+        // folders. The app reads that absence through
+        // DeviceArch and states it plainly, so a wrong CPU
+        // binary can never be execed by mistake.
+        val jniArmv7Dir = jniArmv7Out.get().asFile.apply { mkdirs() }
+        check(agtptyArmv7.isFile) {
+            "libagtpty armeabi-v7a missing from the repo: $agtptyArmv7"
+        }
+        File(jniArmv7Dir, "libagtpty.so").writeBytes(
+            elfFor(
+                pinned(
+                    agtptyArmv7.readBytes(),
+                    "31af31407903e45e714fe2e432639154c26bb639f8da397b6af3cf89f6294caa",
+                    "libagtpty armeabi-v7a"
+                ),
+                40,
+                "libagtpty armeabi-v7a"
+            )
+        )
+        val jniX86Dir = jniX86Out.get().asFile.apply { mkdirs() }
+        check(agtptyX86.isFile) {
+            "libagtpty x86_64 missing from the repo: $agtptyX86"
+        }
+        File(jniX86Dir, "libagtpty.so").writeBytes(
+            elfFor(
+                pinned(
+                    agtptyX86.readBytes(),
+                    "3aa68514dbbb580c9e6af10b69797688442c5c5b2309eea82a2777e212e5b192",
+                    "libagtpty x86_64"
+                ),
+                62,
+                "libagtpty x86_64"
             )
         )
         File(assetsDir, "bootstrap-aarch64.zip").writeBytes(

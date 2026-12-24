@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import os
+import platform
 import re
 import shutil
 import ssl
@@ -40,6 +41,55 @@ PROTECTED = {
     "sqlite", "proot", "agt-distro", "agt-shell", "ncurses",
 }
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
+
+# Debian architecture names per CPU family. The catalog is
+# published per architecture under dists/<channel>/main/
+# binary-<arch>/Packages. Only binary-arm64 is published
+# today. On an armhf or amd64 phone pkg asks for its own
+# index path and reports the catalog as not published yet
+# in plain words, instead of installing arm64 packages that
+# cannot run or failing with a bare network error.
+MACHINE_TO_ARCH = {
+    "aarch64": "arm64",
+    "arm64": "arm64",
+    "armv7l": "armhf",
+    "armv8l": "armhf",
+    "armhf": "armhf",
+    "x86_64": "amd64",
+    "amd64": "amd64",
+    "i386": "i386",
+    "i686": "i386",
+}
+KNOWN_ARCHES = ("arm64", "armhf", "amd64", "i386")
+
+
+def detect_arch(machine=None, environ=None):
+    """This phone package architecture in Debian naming.
+
+    AGT_PKG_ARCH wins when set, which is how tests simulate
+    a phone CPU on a build host. Otherwise the machine name
+    decides. An unknown CPU is a plain refusal, never a
+    silent arm64 guess.
+    """
+    environ = os.environ if environ is None else environ
+    override = (environ.get("AGT_PKG_ARCH") or "").strip().lower()
+    if override:
+        if override in KNOWN_ARCHES:
+            return override
+        raise PkgError(
+            "AGT_PKG_ARCH names an unknown architecture: " + override
+            + " (known: " + ", ".join(KNOWN_ARCHES) + ")"
+        )
+    name = (machine or platform.machine() or "").strip().lower()
+    arch = MACHINE_TO_ARCH.get(name)
+    if arch is None:
+        raise PkgError(
+            "package catalog has no architecture for this CPU ("
+            + (name or "unknown") + ") yet. Known CPUs map to "
+            + ", ".join(KNOWN_ARCHES) + "."
+        )
+    return arch
+
 
 
 class PkgError(Exception):
@@ -284,7 +334,7 @@ def _version_key(version):
     return epoch, chunks(upstream), chunks(revision)
 
 class PackageManager:
-    def __init__(self, prefix=None, repo=None, assume_yes=False, dry_run=False, allow_protected=False):
+    def __init__(self, prefix=None, repo=None, assume_yes=False, dry_run=False, allow_protected=False, arch=None):
         self.prefix = os.path.abspath(
             prefix or os.environ.get("AGT_PREFIX") or DEFAULT_PREFIX
         )
@@ -296,6 +346,9 @@ class PackageManager:
         self.assume_yes = assume_yes
         self.dry_run = dry_run
         self.allow_protected = allow_protected
+        self.arch = arch or detect_arch()
+        if self.arch not in KNOWN_ARCHES:
+            raise PkgError("unknown package architecture: " + str(self.arch))
         self.state_dir = os.path.join(self.prefix, "var/lib/agt-pkg")
         self.index_dir = os.path.join(self.state_dir, "index")
         self.cache_dir = os.path.join(self.prefix, "var/cache/agt-pkg/archives")
@@ -491,8 +544,19 @@ class PackageManager:
         channel = self.channel()
         base = self.repo_url()
         release_url = "%s/dists/%s/Release" % (base, channel)
-        packages_rel = "dists/%s/main/binary-arm64/Packages" % channel
-        release = self.fetch(release_url)
+        packages_rel = "dists/%s/main/binary-%s/Packages" % (channel, self.arch)
+        try:
+            release = self.fetch(release_url)
+        except PkgError as exc:
+            if self.arch != "arm64":
+                raise PkgError(
+                    "package catalog for " + self.arch
+                    + " is not published yet. The core shell and "
+                    "fleet pairing work on this phone. Packages "
+                    "wait for the " + self.arch + " native build. ("
+                    + str(exc) + ")"
+                )
+            raise
         signature_text = self.fetch(release_url + ".sig").decode("utf-8", "replace").strip()
         try:
             signature = base64.b64decode(signature_text)
@@ -505,18 +569,30 @@ class PackageManager:
             fields.update(stanza)
         if fields.get("Suite") not in (channel, None) and fields.get("Codename") != channel:
             raise PkgError("index channel mismatch")
-        packages = self.fetch(base + "/" + packages_rel)
+        try:
+            packages = self.fetch(base + "/" + packages_rel)
+        except PkgError as exc:
+            if self.arch != "arm64":
+                raise PkgError(
+                    "package catalog for " + self.arch
+                    + " is not published yet. The core shell and "
+                    "fleet pairing work on this phone. Packages "
+                    "wait for the " + self.arch + " native build "
+                    "and its signed binary-" + self.arch
+                    + " index. (" + str(exc) + ")"
+                )
+            raise
         expected = None
         for line in fields.get("SHA256", "").splitlines():
             parts = line.split()
-            if len(parts) >= 3 and parts[2] == "main/binary-arm64/Packages":
+            if len(parts) >= 3 and parts[2] == "main/binary-%s/Packages" % self.arch:
                 expected = (parts[0], int(parts[1]))
         if expected is None:
             # Release SHA256 continuation lines are flattened by the
             # stanza parser into one field with newlines preserved.
             raw = release.decode("utf-8", "replace")
             match = re.search(
-                r"^ ([0-9a-f]{64})\s+(\d+)\s+main/binary-arm64/Packages$",
+                r"^ ([0-9a-f]{64})\s+(\d+)\s+main/binary-" + re.escape(self.arch) + r"/Packages$",
                 raw, re.MULTILINE,
             )
             if match:
@@ -554,8 +630,11 @@ class PackageManager:
         name = stanza.get("Package", "")
         if not NAME_RE.match(name):
             raise PkgError("index carries bad package name: " + name)
-        if stanza.get("Architecture") not in ("arm64", "all"):
-            raise PkgError("index package has wrong architecture: " + name)
+        if stanza.get("Architecture") not in (self.arch, "all"):
+            raise PkgError(
+                "index package has wrong architecture for "
+                + self.arch + ": " + name
+            )
         filename = stanza.get("Filename", "")
         if not filename.startswith("pool/") or ".." in filename.split("/"):
             raise PkgError("index package has unsafe filename: " + name)
@@ -567,7 +646,7 @@ class PackageManager:
     def write_apt_mirror(self, packages, release):
         root = os.path.join(
             self.state_dir, "apt-repo", "dists", self.channel(),
-            "main", "binary-arm64",
+            "main", "binary-" + self.arch,
         )
         os.makedirs(root, exist_ok=True)
         with open(os.path.join(root, "Packages"), "wb") as handle:
@@ -596,8 +675,8 @@ class PackageManager:
         mirror = os.path.join(self.state_dir, "apt-repo")
         with open(os.path.join(apt_dir, "sources.list"), "w", encoding="utf-8") as handle:
             handle.write(
-                "deb [trusted=yes arch=arm64] file://%s %s main\n"
-                % (mirror, self.channel())
+                "deb [trusted=yes arch=%s] file://%s %s main\n"
+                % (self.arch, mirror, self.channel())
             )
         conf = "\n".join([
             'Dir::State "%s/var/lib/apt";' % self.prefix,
@@ -623,7 +702,7 @@ class PackageManager:
             'APT::Sandbox::User "root";',
             'Acquire::https::CaInfo "%s/etc/tls/cert.pem";' % self.prefix,
             'Acquire::EnableSrvRecords "false";',
-            'APT::Architecture "arm64";',
+            'APT::Architecture "%s";' % self.arch,
             'Acquire::AllowInsecureRepositories "true";',
             'Acquire::AllowDowngradeToInsecureRepositories "true";',
             'Acquire::AllowWeakRepositories "true";',
@@ -644,7 +723,7 @@ class PackageManager:
         lists_dir = os.path.join(self.prefix, "var/lib/apt/lists")
         os.makedirs(os.path.join(lists_dir, "partial"), exist_ok=True)
         encoded = mirror.replace("/", "_")
-        list_name = "%s_dists_%s_main_binary-arm64_Packages" % (encoded, self.channel())
+        list_name = "%s_dists_%s_main_binary-%s_Packages" % (encoded, self.channel(), self.arch)
         with open(os.path.join(lists_dir, list_name), "wb") as handle:
             handle.write(packages)
         for suffix in ("Release", "InRelease"):
@@ -2038,7 +2117,8 @@ def main(argv):
             if os.path.exists(path):
                 lines = [line for line in open(path, encoding="utf-8").read().splitlines()
                          if not line.rstrip().endswith("# agt-user-source:" + source_name)]
-            lines.append("deb [arch=arm64] %s %s %s # agt-user-source:%s" % (
+            lines.append("deb [arch=%s] %s %s %s # agt-user-source:%s" % (
+                pm.arch,
                 url, suite, " ".join(components), source_name))
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write("\n".join(lines) + "\n")
