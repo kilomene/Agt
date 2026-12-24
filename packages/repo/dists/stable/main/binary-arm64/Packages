@@ -250,13 +250,13 @@ X-Agt-Proof-Expect: iconv (GNU libiconv 1.17)
 Description: GNU iconv character encoding converter
 
 Package: iputils
-Version: 20240905
+Version: 20240905+agt1
 Architecture: arm64
 Maintainer: Nova Inc
 Installed-Size: 226
-Filename: pool/main/iputils_20240905_arm64.deb
-Size: 66928
-SHA256: 613d8f354c47fb2b1e66e975574c6fbb75cb157833a7ea3e3d4c3442e52e3bfe
+Filename: pool/main/iputils_20240905+agt1_arm64.deb
+Size: 66934
+SHA256: f286b7911a1e167f49bb27865efbc853dd20d198ea826d4477e876c1fa510641
 X-Agt-Proof: tracepath -V
 X-Agt-Proof-Expect: tracepath
 Description: iputils ping tracepath arping clockdiff native AGT package
