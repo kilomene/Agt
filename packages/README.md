@@ -138,6 +138,18 @@ only sh and ash links, real packages replace applet paths, and
 removing a real tool restores the BusyBox applet link when
 BusyBox remains.
 
+Phone proof 24 Dec 2026: catalog 64 installed count 64, ruby
+3.4.5 with gem 3.6.9, fish 4.0.2, iputils 20240905+agt1 and
+agt-distro 1.0.4 in prefix. Distro state anchors to owner home
+beside the prefix, so agent job, app console and dashboard
+terminal see the same guests. Alpine 3.25.1 at 79.8 MB, Ubuntu
+Base 24.04.5 at 592.8 MB and Debian 13 trixie at 690.8 MB all
+passed package manager update, DNS, HTTPS, Python, pip, git,
+curl and jq proof, with one apt source shape and clean exit
+back to native bash. Extension spec v28 activated on phone,
+v30 published through Supabase, Firebase pointer and intake
+with catalog 64 snapshot, activation by phone poll.
+
 Queue ledger holds 268 names: 64 catalog, 203 queued, 1 failed
 in batch 1. Failed exact blocker: perl Configure cross mode
 requires running target executables through a target execution
