@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "make native AGT package",
+  "name": "make",
+  "payloadRoot": "../stage/make/usr",
+  "proof": "make --version",
+  "proofExpect": "GNU Make",
+  "version": "4.4.1"
+}

@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libncurses",
+  "description": "htop native AGT package",
+  "name": "htop",
+  "payloadRoot": "../stage/htop/usr",
+  "proof": "htop --version",
+  "proofExpect": "htop",
+  "version": "3.4.1"
+}

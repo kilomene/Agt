@@ -1,0 +1,11 @@
+{
+  "arch": "arm64",
+  "depends": "libiconv",
+  "description": "GNU core file shell and text utilities",
+  "name": "coreutils",
+  "payloadRoot": "../stage/coreutils/usr",
+  "proof": "ls --version",
+  "proofExpect": "ls",
+  "replaces": "busybox",
+  "version": "9.7"
+}

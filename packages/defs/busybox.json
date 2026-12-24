@@ -1,0 +1,14 @@
+{
+  "bootstrapPaths": [
+    "bin/busybox"
+  ],
+  "description": "BusyBox multi call binary for AGT prefix, applet links remain available and real packages may replace them",
+  "links": {
+    "bin/ash": "busybox",
+    "bin/sh": "busybox"
+  },
+  "name": "busybox",
+  "proof": "busybox",
+  "proofExpect": "BusyBox v1.36.1",
+  "version": "1.36.1"
+}

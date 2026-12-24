@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+import importlib.machinery
+import importlib.util
+import io
+import os
+import tarfile
+import tempfile
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, path)
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class DistroShellTests(unittest.TestCase):
+    def test_distro_catalog_three(self):
+        distro = load("agt_distro", os.path.join(ROOT, "packages/agt-distro"))
+        self.assertEqual(sorted(distro.DISTROS), ["alpine", "debian", "ubuntu"])
+        for info in distro.DISTROS.values():
+            self.assertTrue(info["url"].startswith("https://"))
+            self.assertEqual(len(info["sha256"]), 64)
+            self.assertNotIn("openssh", " ".join(info["proof"]).lower())
+            self.assertNotIn("ssh", " ".join(info["proof"]).lower().replace("https", ""))
+
+    def test_checksum_refusal(self):
+        distro = load("agt_distro2", os.path.join(ROOT, "packages/agt-distro"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "rootfs.tar.gz")
+            open(path, "wb").write(b"bad")
+            with self.assertRaises(distro.DistroError):
+                distro.verify_checksum(path, "0" * 64)
+
+    def test_safe_extract_and_configure(self):
+        distro = load("agt_distro3", os.path.join(ROOT, "packages/agt-distro"))
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = os.path.join(tmp, "rootfs.tar.gz")
+            with tarfile.open(archive, "w:gz") as tar:
+                for name, data, mode in [
+                    ("bin/sh", b"#!/bin/sh\n", 0o755),
+                    ("etc/os-release", b"ID=alpine\n", 0o644),
+                ]:
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    info.mode = mode
+                    tar.addfile(info, io.BytesIO(data))
+                link = tarfile.TarInfo("bin/ash")
+                link.type = tarfile.SYMTYPE
+                link.linkname = "sh"
+                tar.addfile(link)
+            root = os.path.join(tmp, "rootfs")
+            skipped = distro.extract_rootfs(archive, root)
+            distro.configure("alpine", root)
+            self.assertEqual(skipped, [])
+            self.assertTrue(os.path.exists(os.path.join(root, "etc/resolv.conf")))
+            self.assertIn("v3.25", open(os.path.join(root, "etc/apk/repositories")).read())
+
+    def test_unsafe_path_refused(self):
+        distro = load("agt_distro4", os.path.join(ROOT, "packages/agt-distro"))
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(distro.DistroError):
+                distro.safe_member_path(tmp, "../escape")
+
+    def test_shell_profile_features(self):
+        text = open(os.path.join(ROOT, "packages/shell/agt-profile.sh"), encoding="utf-8").read()
+        for needle in [
+            "HISTFILE", "histappend", "checkwinsize", "alias ll", "grep --color=auto",
+            "MANPATH", "EDITOR", "C.UTF-8", "command_not_found_handle",
+            "_agt_pkg_complete", "_agt_distro_complete", "complete -F _agt_simple_complete apt apt-get dpkg pip pip3 git",
+            "[agt:$(agt_context)]",
+        ]:
+            self.assertIn(needle, text)
+
+    def test_shell_setup_idempotent(self):
+        setup = load("agt_shell_setup", os.path.join(ROOT, "packages/shell/agt-shell-setup"))
+        with tempfile.TemporaryDirectory() as tmp:
+            old_home = setup.HOME
+            setup.HOME = tmp
+            try:
+                self.assertEqual(setup.main(), 0)
+                first = open(os.path.join(tmp, ".bashrc"), encoding="utf-8").read()
+                self.assertEqual(setup.main(), 0)
+                second = open(os.path.join(tmp, ".bashrc"), encoding="utf-8").read()
+                self.assertEqual(first, second)
+                self.assertEqual(second.count(setup.MARKER), 1)
+                self.assertTrue(os.path.exists(os.path.join(tmp, ".agt-profile.sh")))
+            finally:
+                setup.HOME = old_home
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

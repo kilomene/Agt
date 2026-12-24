@@ -1,0 +1,50 @@
+#!/data/data/com.novainc.agt/files/usr/bin/python3.12
+"""Wire AGT shell profile into home profile files, idempotent."""
+import os
+import sys
+
+MARKER = "# AGT_SHELL_PROFILE"
+LINE = '[ -f "$HOME/.agt-profile.sh" ] && . "$HOME/.agt-profile.sh"  ' + MARKER
+PREFIX = os.environ.get("AGT_PREFIX") or "/data/data/com.novainc.agt/files/usr"
+HOME = os.path.abspath(os.environ.get("HOME") or os.path.join(os.path.dirname(PREFIX), "home"))
+
+
+def main():
+    if "--version" in sys.argv:
+        print("agt-shell 1.0.0")
+        return 0
+    candidates = [
+        os.path.join(PREFIX, "etc/agt-shell/agt-profile.sh"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "etc/agt-shell/agt-profile.sh"),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "agt-profile.sh"),
+    ]
+    source = next((path for path in candidates if os.path.exists(path)), candidates[0])
+    if not os.path.exists(source):
+        print("agt-shell-setup: profile source missing", file=sys.stderr)
+        return 1
+    dest = os.path.join(HOME, ".agt-profile.sh")
+    data = open(source, "rb").read()
+    with open(dest, "wb") as handle:
+        handle.write(data)
+    os.chmod(dest, 0o644)
+    changed = []
+    for name in (".bashrc", ".bash_profile", ".profile"):
+        path = os.path.join(HOME, name)
+        text = ""
+        if os.path.exists(path):
+            text = open(path, encoding="utf-8", errors="replace").read()
+        lines = [line for line in text.splitlines() if MARKER not in line]
+        lines.append(LINE)
+        new_text = "\n".join(lines).rstrip() + "\n"
+        if new_text != text:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(new_text)
+            changed.append(name)
+    print("AGT shell profile installed at " + dest)
+    print("Profile files wired: " + (", ".join(changed) if changed else "already current"))
+    print("Fresh terminal will show [agt:native] prompt, history, aliases and completion.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

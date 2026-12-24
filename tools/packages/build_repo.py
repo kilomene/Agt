@@ -154,7 +154,7 @@ def build_deb(control, files, scripts=None):
     order = [
         "Package", "Version", "Architecture", "Maintainer", "Depends",
         "Conflicts", "Provides", "Replaces", "Installed-Size",
-        "X-Agt-Proof", "X-Agt-Proof-Expect", "Description",
+        "X-Agt-Proof", "X-Agt-Proof-Expect", "X-Agt-Maintainer-Scripts", "Description",
     ]
     for key in order:
         if control.get(key):
@@ -250,7 +250,7 @@ def collect_files(definition, defs_dir, repo_root):
     return files
 
 
-def build_repo(defs_dir, repo_dir, seed, channel="stable"):
+def build_repo(defs_dir, repo_dir, seed, channel="stable", strict_dependencies=True):
     repo_root = os.path.abspath(os.path.join(defs_dir, "..", ".."))
     pool = os.path.join(repo_dir, "pool", "main")
     index_dir = os.path.join(
@@ -267,6 +267,15 @@ def build_repo(defs_dir, repo_dir, seed, channel="stable"):
         files = collect_files(definition, defs_dir, repo_root)
         if not files:
             raise SystemExit("definition %s has no payload files" % name)
+        seen = set()
+        for dest, kind, data, _mode in files:
+            if dest in seen:
+                raise SystemExit("definition %s duplicates payload path %s" % (name, dest))
+            seen.add(dest)
+            if kind == "file" and b"com.termux" in data:
+                raise SystemExit("definition %s payload %s carries wrong Termux prefix" % (name, dest))
+            if kind == "link" and "com.termux" in str(data):
+                raise SystemExit("definition %s link %s carries wrong Termux prefix" % (name, dest))
         installed_kb = max(
             1,
             sum(len(data) for _n, kind, data, _m in files if kind == "file")
@@ -283,6 +292,7 @@ def build_repo(defs_dir, repo_dir, seed, channel="stable"):
             "Installed-Size": str(installed_kb),
             "X-Agt-Proof": definition.get("proof", ""),
             "X-Agt-Proof-Expect": definition.get("proofExpect", ""),
+            "X-Agt-Maintainer-Scripts": ", ".join(sorted((definition.get("scripts") or {}).keys())),
             "Description": definition.get("description", definition["name"]),
         }
         scripts = {
@@ -301,12 +311,26 @@ def build_repo(defs_dir, repo_dir, seed, channel="stable"):
         stanza["SHA256"] = hashlib.sha256(deb).hexdigest()
         stanzas.append(stanza)
         built.append((definition["name"], definition["version"], len(deb)))
+    known = {stanza["Package"] for stanza in stanzas}
+    provides = set()
+    for stanza in stanzas:
+        for item in (stanza.get("Provides") or "").split(","):
+            item = item.strip().split(" ")[0]
+            if item:
+                provides.add(item)
+    for stanza in stanzas:
+        for group in (stanza.get("Depends") or "").split(","):
+            options = [part.strip().split(" ")[0] for part in group.split("|") if part.strip()]
+            if strict_dependencies and options and not any(option in known or option in provides for option in options):
+                raise SystemExit(
+                    "package %s depends on missing %s" % (stanza["Package"], " | ".join(options))
+                )
     packages_text = ""
     for stanza in sorted(stanzas, key=lambda s: s["Package"]):
         order = [
             "Package", "Version", "Architecture", "Maintainer", "Depends",
             "Conflicts", "Provides", "Installed-Size", "Filename",
-            "Size", "SHA256", "X-Agt-Proof", "X-Agt-Proof-Expect",
+            "Size", "SHA256", "X-Agt-Proof", "X-Agt-Proof-Expect", "X-Agt-Maintainer-Scripts",
             "Description",
         ]
         for key in order:

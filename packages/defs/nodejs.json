@@ -1,0 +1,18 @@
+{
+  "bootstrapPaths": [
+    "bin/node",
+    "lib/node_modules",
+    "share/man/man1/node.1"
+  ],
+  "depends": "libz, ca-certificates",
+  "description": "Node.js runtime with corepack built for AGT prefix",
+  "links": {
+    "bin/corepack": "../lib/node_modules/corepack/dist/corepack.js",
+    "bin/npm": "../lib/node_modules/corepack/dist/npm.js",
+    "bin/npx": "../lib/node_modules/corepack/dist/npx.js"
+  },
+  "name": "nodejs",
+  "proof": "node --version",
+  "proofExpect": "v22.23.5",
+  "version": "22.23.5"
+}

@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libncurses",
+  "description": "zsh native AGT package",
+  "name": "zsh",
+  "payloadRoot": "../stage/zsh/usr",
+  "proof": "zsh --version",
+  "proofExpect": "zsh 5.9",
+  "version": "5.9"
+}

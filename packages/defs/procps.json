@@ -1,0 +1,11 @@
+{
+  "arch": "arm64",
+  "depends": "libncurses",
+  "description": "Process and system status utilities",
+  "name": "procps",
+  "payloadRoot": "../stage/procps/usr",
+  "proof": "ps --version",
+  "proofExpect": "ps",
+  "replaces": "busybox",
+  "version": "4.0.4"
+}

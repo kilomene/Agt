@@ -1,0 +1,11 @@
+{
+  "bootstrapPaths": [
+    "bin/bash"
+  ],
+  "depends": "libncurses",
+  "description": "GNU Bash shell built for AGT prefix",
+  "name": "bash",
+  "proof": "bash --version",
+  "proofExpect": "5.2.37",
+  "version": "5.2.37"
+}

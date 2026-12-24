@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libiconv, libncurses",
+  "description": "vim native AGT package",
+  "name": "vim",
+  "payloadRoot": "../stage/vim/usr",
+  "proof": "vim --version",
+  "proofExpect": "VIM",
+  "version": "9.1.1500"
+}

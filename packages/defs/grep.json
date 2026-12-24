@@ -1,0 +1,11 @@
+{
+  "arch": "arm64",
+  "depends": "libiconv",
+  "description": "grep native AGT package",
+  "name": "grep",
+  "payloadRoot": "../stage/grep/usr",
+  "proof": "grep --version",
+  "proofExpect": "grep",
+  "replaces": "busybox",
+  "version": "3.11"
+}

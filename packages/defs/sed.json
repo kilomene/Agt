@@ -1,0 +1,11 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "sed native AGT package",
+  "name": "sed",
+  "payloadRoot": "../stage/sed/usr",
+  "proof": "sed --version",
+  "proofExpect": "sed",
+  "replaces": "busybox",
+  "version": "4.9"
+}

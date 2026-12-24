@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libz",
+  "description": "file native AGT package",
+  "name": "file",
+  "payloadRoot": "../stage/file/usr",
+  "proof": "file --version",
+  "proofExpect": "file",
+  "version": "5.46"
+}

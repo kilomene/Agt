@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libiconv",
+  "description": "rsync native AGT package",
+  "name": "rsync",
+  "payloadRoot": "../stage/rsync/usr",
+  "proof": "rsync --version",
+  "proofExpect": "rsync",
+  "version": "3.3.0"
+}

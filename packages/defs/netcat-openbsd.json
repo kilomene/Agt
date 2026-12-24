@@ -1,0 +1,11 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "OpenBSD netcat network utility",
+  "name": "netcat-openbsd",
+  "payloadRoot": "../stage/netcat-openbsd/usr",
+  "proof": "ls /data/data/com.novainc.agt/files/usr/bin/nc",
+  "proofExpect": "nc",
+  "replaces": "busybox",
+  "version": "1.226"
+}

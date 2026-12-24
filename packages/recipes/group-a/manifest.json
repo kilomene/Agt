@@ -1,0 +1,1144 @@
+{
+  "prefix": "/data/data/com.novainc.agt/files/usr",
+  "arch": "aarch64",
+  "api": 26,
+  "compiler": "aarch64-linux-android26-clang (NDK 28.2.13676358)",
+  "notes": [
+    "Built from official upstream tarballs only; ~/workspace/agt-termux-scale/termux-packages not used.",
+    "No OpenSSH/SSH. Binaries stripped, RUNPATH set to prefix/lib.",
+    "Proof commands are for on-device run; host is x86_64 with no qemu-aarch64, so ELF checks below are host-side proof."
+  ],
+  "packages": [
+    {
+      "name": "tree",
+      "version": "2.2.1",
+      "source_url": "https://oldmanprogrammer.net/tar/tree/tree-2.2.1.tgz",
+      "sha256": "68ac45dc78c0c311ada06200ffc3c285e74223ba208061f8d15ffac25e44b2ec",
+      "checksum_verification": "no upstream signature/checksum file found on official site; sha256 recorded from official tarball",
+      "depends": [
+        "bionic (system)"
+      ],
+      "proof_command": "/data/data/com.novainc.agt/files/usr/bin/tree --version",
+      "proof_expect": "prints 'tree v2.2.1' (approx) and exits 0",
+      "status": "done",
+      "stage": "stage/tree/usr",
+      "stage_bytes": 114296,
+      "file_list": [
+        {
+          "path": "usr/bin/tree",
+          "bytes": 79208
+        },
+        {
+          "path": "usr/share/doc/tree/LICENSE",
+          "bytes": 18009
+        },
+        {
+          "path": "usr/share/man/man1/tree.1",
+          "bytes": 17079
+        }
+      ],
+      "needed_libs": [
+        "libc.so",
+        "libdl.so"
+      ],
+      "elf_checks": [
+        {
+          "file": "usr/bin/tree",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libdl.so",
+            "libc.so"
+          ]
+        }
+      ],
+      "forbidden_strings_found": [],
+      "log": "logs/tree.log",
+      "failures": [],
+      "notes": ""
+    },
+    {
+      "name": "less",
+      "version": "668",
+      "source_url": "https://www.greenwoodsoftware.com/less/less-668.tar.gz",
+      "sha256": "2819f55564d86d542abbecafd82ff61e819a3eec967faa36cd3e68f1596a44b8",
+      "checksum_verification": "no upstream signature/checksum file found on official site; sha256 recorded from official tarball",
+      "depends": [
+        "bionic (system)",
+        "ncurses"
+      ],
+      "proof_command": "/data/data/com.novainc.agt/files/usr/bin/less --version",
+      "proof_expect": "prints 'less 668' and exits 0",
+      "status": "done",
+      "stage": "stage/less/usr",
+      "stage_bytes": 414298,
+      "file_list": [
+        {
+          "path": "usr/bin/less",
+          "bytes": 239448
+        },
+        {
+          "path": "usr/bin/lessecho",
+          "bytes": 7760
+        },
+        {
+          "path": "usr/bin/lesskey",
+          "bytes": 18392
+        },
+        {
+          "path": "usr/share/doc/less/COPYING",
+          "bytes": 35149
+        },
+        {
+          "path": "usr/share/doc/less/LICENSE",
+          "bytes": 1271
+        },
+        {
+          "path": "usr/share/man/man1/less.1",
+          "bytes": 98650
+        },
+        {
+          "path": "usr/share/man/man1/lessecho.1",
+          "bytes": 1745
+        },
+        {
+          "path": "usr/share/man/man1/lesskey.1",
+          "bytes": 11883
+        }
+      ],
+      "needed_libs": [
+        "libc.so",
+        "libdl.so",
+        "libncurses.so.6"
+      ],
+      "elf_checks": [
+        {
+          "file": "usr/bin/less",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libncurses.so.6",
+            "libdl.so",
+            "libc.so"
+          ]
+        },
+        {
+          "file": "usr/bin/lessecho",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libncurses.so.6",
+            "libdl.so",
+            "libc.so"
+          ]
+        },
+        {
+          "file": "usr/bin/lesskey",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libncurses.so.6",
+            "libdl.so",
+            "libc.so"
+          ]
+        }
+      ],
+      "forbidden_strings_found": [],
+      "log": "logs/less.log",
+      "failures": [],
+      "notes": "editor path compiled as prefix/bin/vi; termcap via narrow ncurses."
+    },
+    {
+      "name": "nano",
+      "version": "8.4",
+      "source_url": "https://www.nano-editor.org/dist/v8/nano-8.4.tar.xz",
+      "sha256": "5ad29222bbd55624d87ea677928b3106a743114d6c6f9b41f36c97be2a8e628d",
+      "checksum_verification": "GPG good signature (Benno Schulenberg) verified against official GNU keyring from ftp.gnu.org",
+      "depends": [
+        "bionic (system)",
+        "ncursesw 6.5 (bundled in nano stage usr/lib; stage ncurses is narrow, no wget_wch)"
+      ],
+      "proof_command": "/data/data/com.novainc.agt/files/usr/bin/nano --version",
+      "proof_expect": "prints 'GNU nano, version 8.4' and exits 0",
+      "status": "done",
+      "stage": "stage/nano/usr",
+      "stage_bytes": 1258287,
+      "file_list": [
+        {
+          "path": "usr/bin/nano",
+          "bytes": 434272
+        },
+        {
+          "path": "usr/bin/rnano",
+          "symlink_to": "nano"
+        },
+        {
+          "path": "usr/lib/libncursesw.so.6",
+          "bytes": 426728
+        },
+        {
+          "path": "usr/share/doc/nano/AUTHORS",
+          "bytes": 2936
+        },
+        {
+          "path": "usr/share/doc/nano/COPYING",
+          "bytes": 35068
+        },
+        {
+          "path": "usr/share/doc/nano/COPYING.DOC",
+          "bytes": 20403
+        },
+        {
+          "path": "usr/share/doc/nano/faq.html",
+          "bytes": 30336
+        },
+        {
+          "path": "usr/share/doc/nano/nano.html",
+          "bytes": 104568
+        },
+        {
+          "path": "usr/share/doc/ncursesw/COPYING",
+          "bytes": 1447
+        },
+        {
+          "path": "usr/share/info/nano.info",
+          "bytes": 82903
+        },
+        {
+          "path": "usr/share/man/man1/nano.1",
+          "bytes": 21290
+        },
+        {
+          "path": "usr/share/man/man1/rnano.1",
+          "bytes": 1941
+        },
+        {
+          "path": "usr/share/man/man5/nanorc.5",
+          "bytes": 42089
+        },
+        {
+          "path": "usr/share/nano/asm.nanorc",
+          "bytes": 759
+        },
+        {
+          "path": "usr/share/nano/autoconf.nanorc",
+          "bytes": 652
+        },
+        {
+          "path": "usr/share/nano/awk.nanorc",
+          "bytes": 1487
+        },
+        {
+          "path": "usr/share/nano/c.nanorc",
+          "bytes": 1950
+        },
+        {
+          "path": "usr/share/nano/changelog.nanorc",
+          "bytes": 790
+        },
+        {
+          "path": "usr/share/nano/cmake.nanorc",
+          "bytes": 859
+        },
+        {
+          "path": "usr/share/nano/css.nanorc",
+          "bytes": 518
+        },
+        {
+          "path": "usr/share/nano/default.nanorc",
+          "bytes": 775
+        },
+        {
+          "path": "usr/share/nano/elisp.nanorc",
+          "bytes": 1142
+        },
+        {
+          "path": "usr/share/nano/email.nanorc",
+          "bytes": 340
+        },
+        {
+          "path": "usr/share/nano/go.nanorc",
+          "bytes": 1446
+        },
+        {
+          "path": "usr/share/nano/groff.nanorc",
+          "bytes": 790
+        },
+        {
+          "path": "usr/share/nano/guile.nanorc",
+          "bytes": 596
+        },
+        {
+          "path": "usr/share/nano/html.nanorc",
+          "bytes": 1286
+        },
+        {
+          "path": "usr/share/nano/java.nanorc",
+          "bytes": 654
+        },
+        {
+          "path": "usr/share/nano/javascript.nanorc",
+          "bytes": 850
+        },
+        {
+          "path": "usr/share/nano/json.nanorc",
+          "bytes": 805
+        },
+        {
+          "path": "usr/share/nano/lua.nanorc",
+          "bytes": 2461
+        },
+        {
+          "path": "usr/share/nano/makefile.nanorc",
+          "bytes": 552
+        },
+        {
+          "path": "usr/share/nano/man.nanorc",
+          "bytes": 876
+        },
+        {
+          "path": "usr/share/nano/markdown.nanorc",
+          "bytes": 947
+        },
+        {
+          "path": "usr/share/nano/nanohelp.nanorc",
+          "bytes": 594
+        },
+        {
+          "path": "usr/share/nano/nanorc.nanorc",
+          "bytes": 4349
+        },
+        {
+          "path": "usr/share/nano/nftables.nanorc",
+          "bytes": 927
+        },
+        {
+          "path": "usr/share/nano/objc.nanorc",
+          "bytes": 1522
+        },
+        {
+          "path": "usr/share/nano/ocaml.nanorc",
+          "bytes": 831
+        },
+        {
+          "path": "usr/share/nano/patch.nanorc",
+          "bytes": 641
+        },
+        {
+          "path": "usr/share/nano/perl.nanorc",
+          "bytes": 2119
+        },
+        {
+          "path": "usr/share/nano/php.nanorc",
+          "bytes": 1118
+        },
+        {
+          "path": "usr/share/nano/po.nanorc",
+          "bytes": 1360
+        },
+        {
+          "path": "usr/share/nano/python.nanorc",
+          "bytes": 1462
+        },
+        {
+          "path": "usr/share/nano/ruby.nanorc",
+          "bytes": 1382
+        },
+        {
+          "path": "usr/share/nano/rust.nanorc",
+          "bytes": 1036
+        },
+        {
+          "path": "usr/share/nano/sh.nanorc",
+          "bytes": 1557
+        },
+        {
+          "path": "usr/share/nano/sql.nanorc",
+          "bytes": 2444
+        },
+        {
+          "path": "usr/share/nano/tcl.nanorc",
+          "bytes": 2170
+        },
+        {
+          "path": "usr/share/nano/tex.nanorc",
+          "bytes": 199
+        },
+        {
+          "path": "usr/share/nano/texinfo.nanorc",
+          "bytes": 834
+        },
+        {
+          "path": "usr/share/nano/xml.nanorc",
+          "bytes": 721
+        },
+        {
+          "path": "usr/share/nano/yaml.nanorc",
+          "bytes": 1368
+        },
+        {
+          "path": "usr/share/nano/extra/ada.nanorc",
+          "bytes": 1263
+        },
+        {
+          "path": "usr/share/nano/extra/fortran.nanorc",
+          "bytes": 1996
+        },
+        {
+          "path": "usr/share/nano/extra/haskell.nanorc",
+          "bytes": 1009
+        },
+        {
+          "path": "usr/share/nano/extra/povray.nanorc",
+          "bytes": 675
+        },
+        {
+          "path": "usr/share/nano/extra/spec.nanorc",
+          "bytes": 2194
+        }
+      ],
+      "needed_libs": [
+        "libc.so",
+        "libdl.so",
+        "libncursesw.so.6"
+      ],
+      "elf_checks": [
+        {
+          "file": "usr/bin/nano",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libncursesw.so.6",
+            "libdl.so",
+            "libc.so"
+          ]
+        },
+        {
+          "file": "usr/lib/libncursesw.so.6",
+          "machine": "AArch64",
+          "interpreter": null,
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libc.so",
+            "libdl.so"
+          ]
+        }
+      ],
+      "forbidden_strings_found": [],
+      "log": "logs/nano.log",
+      "failures": [],
+      "notes": "UTF-8 build against ncurses 6.5 wide built from official GNU tarball (sha256 136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6, GPG good sig vs GNU keyring, log logs/ncursesw.log) because given stage ncurses is narrow. libncursesw.so.6 bundled in this stage, license at usr/share/doc/ncursesw/COPYING, terminfo database expected from ncurses package at prefix/share/terminfo (fallbacks compiled in)."
+    },
+    {
+      "name": "grep",
+      "version": "3.11",
+      "source_url": "https://ftp.gnu.org/gnu/grep/grep-3.11.tar.xz",
+      "sha256": "1db2aedde89d0dea42b16d9528f894c8d15dae4e190b59aecc78f5a951276eab",
+      "checksum_verification": "GPG good signature verified against official GNU keyring (ftp.gnu.org/gnu/gnu-keyring.gpg)",
+      "depends": [
+        "bionic (system)",
+        "libiconv"
+      ],
+      "proof_command": "echo hello | /data/data/com.novainc.agt/files/usr/bin/grep -o hell",
+      "proof_expect": "prints 'hell', exit 0",
+      "status": "done",
+      "stage": "stage/grep/usr",
+      "stage_bytes": 442995,
+      "file_list": [
+        {
+          "path": "usr/bin/egrep",
+          "bytes": 140
+        },
+        {
+          "path": "usr/bin/fgrep",
+          "bytes": 140
+        },
+        {
+          "path": "usr/bin/grep",
+          "bytes": 235072
+        },
+        {
+          "path": "usr/share/doc/grep/AUTHORS",
+          "bytes": 2769
+        },
+        {
+          "path": "usr/share/doc/grep/COPYING",
+          "bytes": 35149
+        },
+        {
+          "path": "usr/share/info/grep.info",
+          "bytes": 137224
+        },
+        {
+          "path": "usr/share/man/man1/grep.1",
+          "bytes": 32501
+        }
+      ],
+      "needed_libs": [
+        "libc.so",
+        "libdl.so",
+        "libiconv.so"
+      ],
+      "elf_checks": [
+        {
+          "file": "usr/bin/grep",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libiconv.so",
+            "libdl.so",
+            "libc.so"
+          ]
+        }
+      ],
+      "forbidden_strings_found": [],
+      "log": "logs/grep.log",
+      "failures": [],
+      "notes": "perl regexp disabled (no pcre2 in given deps); GNU included regex used. iconv.m4 added host stage rpath, collapsed in .dynstr to AGT prefix lib only (build.py strip step, logged). egrep/fgrep shebang prefix/bin/bash."
+    },
+    {
+      "name": "sed",
+      "version": "4.9",
+      "source_url": "https://ftp.gnu.org/gnu/sed/sed-4.9.tar.xz",
+      "sha256": "6e226b732e1cd739464ad6862bd1a1aba42d7982922da7a53519631d24975181",
+      "checksum_verification": "GPG good signature verified against official GNU keyring (ftp.gnu.org/gnu/gnu-keyring.gpg)",
+      "depends": [
+        "bionic (system)"
+      ],
+      "proof_command": "echo hello | /data/data/com.novainc.agt/files/usr/bin/sed 's/l/L/g'",
+      "proof_expect": "prints 'heLLo', exit 0",
+      "status": "done",
+      "stage": "stage/sed/usr",
+      "stage_bytes": 426123,
+      "file_list": [
+        {
+          "path": "usr/bin/sed",
+          "bytes": 177368
+        },
+        {
+          "path": "usr/share/doc/sed/AUTHORS",
+          "bytes": 318
+        },
+        {
+          "path": "usr/share/doc/sed/COPYING",
+          "bytes": 35149
+        },
+        {
+          "path": "usr/share/info/sed.info",
+          "bytes": 212886
+        },
+        {
+          "path": "usr/share/man/man1/sed.1",
+          "bytes": 402
+        }
+      ],
+      "needed_libs": [
+        "libc.so",
+        "libdl.so"
+      ],
+      "elf_checks": [
+        {
+          "file": "usr/bin/sed",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libdl.so",
+            "libc.so"
+          ]
+        }
+      ],
+      "forbidden_strings_found": [],
+      "log": "logs/sed.log",
+      "failures": [],
+      "notes": "_FORTIFY_SOURCE=0 predefined: sed 4.9 gnulib config.h defines _FORTIFY_SOURCE 2 which breaks bionic fortify headers (__USE_FORTIFY_LEVEL undeclared)."
+    },
+    {
+      "name": "gawk",
+      "version": "5.3.2",
+      "source_url": "https://ftp.gnu.org/gnu/gawk/gawk-5.3.2.tar.xz",
+      "sha256": "f8c3486509de705192138b00ef2c00bbbdd0e84c30d5c07d23fc73a9dc4cc9cc",
+      "checksum_verification": "GPG good signature verified against official GNU keyring (ftp.gnu.org/gnu/gnu-keyring.gpg)",
+      "depends": [
+        "bionic (system)"
+      ],
+      "proof_command": "/data/data/com.novainc.agt/files/usr/bin/gawk 'BEGIN{print 6*7}'",
+      "proof_expect": "prints '42', exit 0",
+      "status": "done",
+      "stage": "stage/gawk/usr",
+      "stage_bytes": 3948106,
+      "file_list": [
+        {
+          "path": "usr/bin/awk",
+          "symlink_to": "gawk"
+        },
+        {
+          "path": "usr/bin/gawk",
+          "bytes": 708592
+        },
+        {
+          "path": "usr/bin/gawk-5.3.2",
+          "bytes": 708592
+        },
+        {
+          "path": "usr/bin/gawkbug",
+          "bytes": 6628
+        },
+        {
+          "path": "usr/etc/profile.d/gawk.csh",
+          "bytes": 1107
+        },
+        {
+          "path": "usr/etc/profile.d/gawk.sh",
+          "bytes": 757
+        },
+        {
+          "path": "usr/include/gawkapi.h",
+          "bytes": 42488
+        },
+        {
+          "path": "usr/libexec/awk/grcat",
+          "bytes": 4552
+        },
+        {
+          "path": "usr/libexec/awk/pwcat",
+          "bytes": 4384
+        },
+        {
+          "path": "usr/share/awk/assert.awk",
+          "bytes": 383
+        },
+        {
+          "path": "usr/share/awk/bits2str.awk",
+          "bytes": 334
+        },
+        {
+          "path": "usr/share/awk/cliff_rand.awk",
+          "bytes": 307
+        },
+        {
+          "path": "usr/share/awk/ctime.awk",
+          "bytes": 234
+        },
+        {
+          "path": "usr/share/awk/ftrans.awk",
+          "bytes": 315
+        },
+        {
+          "path": "usr/share/awk/getopt.awk",
+          "bytes": 3270
+        },
+        {
+          "path": "usr/share/awk/gettime.awk",
+          "bytes": 2491
+        },
+        {
+          "path": "usr/share/awk/group.awk",
+          "bytes": 1797
+        },
+        {
+          "path": "usr/share/awk/have_mpfr.awk",
+          "bytes": 221
+        },
+        {
+          "path": "usr/share/awk/inplace.awk",
+          "bytes": 2335
+        },
+        {
+          "path": "usr/share/awk/intdiv0.awk",
+          "bytes": 462
+        },
+        {
+          "path": "usr/share/awk/isnumeric.awk",
+          "bytes": 284
+        },
+        {
+          "path": "usr/share/awk/join.awk",
+          "bytes": 378
+        },
+        {
+          "path": "usr/share/awk/libintl.awk",
+          "bytes": 238
+        },
+        {
+          "path": "usr/share/awk/noassign.awk",
+          "bytes": 422
+        },
+        {
+          "path": "usr/share/awk/ns_passwd.awk",
+          "bytes": 1282
+        },
+        {
+          "path": "usr/share/awk/ord.awk",
+          "bytes": 937
+        },
+        {
+          "path": "usr/share/awk/passwd.awk",
+          "bytes": 1231
+        },
+        {
+          "path": "usr/share/awk/processarray.awk",
+          "bytes": 355
+        },
+        {
+          "path": "usr/share/awk/quicksort.awk",
+          "bytes": 1031
+        },
+        {
+          "path": "usr/share/awk/readable.awk",
+          "bytes": 489
+        },
+        {
+          "path": "usr/share/awk/readfile.awk",
+          "bytes": 267
+        },
+        {
+          "path": "usr/share/awk/rewind.awk",
+          "bytes": 404
+        },
+        {
+          "path": "usr/share/awk/round.awk",
+          "bytes": 661
+        },
+        {
+          "path": "usr/share/awk/shellquote.awk",
+          "bytes": 472
+        },
+        {
+          "path": "usr/share/awk/strtonum.awk",
+          "bytes": 1454
+        },
+        {
+          "path": "usr/share/awk/tocsv.awk",
+          "bytes": 854
+        },
+        {
+          "path": "usr/share/awk/walkarray.awk",
+          "bytes": 214
+        },
+        {
+          "path": "usr/share/awk/zerofile.awk",
+          "bytes": 424
+        },
+        {
+          "path": "usr/share/doc/gawk/AUTHORS",
+          "bytes": 495
+        },
+        {
+          "path": "usr/share/doc/gawk/COPYING",
+          "bytes": 35147
+        },
+        {
+          "path": "usr/share/info/gawk.info",
+          "bytes": 1824558
+        },
+        {
+          "path": "usr/share/info/gawk_api-figure1.png",
+          "bytes": 16357
+        },
+        {
+          "path": "usr/share/info/gawk_api-figure2.png",
+          "bytes": 21581
+        },
+        {
+          "path": "usr/share/info/gawk_api-figure3.png",
+          "bytes": 20460
+        },
+        {
+          "path": "usr/share/info/gawk_array-elements.png",
+          "bytes": 6091
+        },
+        {
+          "path": "usr/share/info/gawk_general-program.png",
+          "bytes": 6078
+        },
+        {
+          "path": "usr/share/info/gawk_process-flow.png",
+          "bytes": 7856
+        },
+        {
+          "path": "usr/share/info/gawk_statist.jpg",
+          "bytes": 66874
+        },
+        {
+          "path": "usr/share/info/gawkinet.info",
+          "bytes": 216242
+        },
+        {
+          "path": "usr/share/info/gawkworkflow.info",
+          "bytes": 91755
+        },
+        {
+          "path": "usr/share/info/pm-gawk.info",
+          "bytes": 66510
+        },
+        {
+          "path": "usr/share/man/man1/gawk.1",
+          "bytes": 60347
+        },
+        {
+          "path": "usr/share/man/man1/gawkbug.1",
+          "bytes": 1952
+        },
+        {
+          "path": "usr/share/man/man1/pm-gawk.1",
+          "bytes": 5157
+        }
+      ],
+      "needed_libs": [
+        "libc.so",
+        "libdl.so",
+        "libm.so"
+      ],
+      "elf_checks": [
+        {
+          "file": "usr/bin/gawk",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libm.so",
+            "libdl.so",
+            "libc.so"
+          ]
+        },
+        {
+          "file": "usr/bin/gawk-5.3.2",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libm.so",
+            "libdl.so",
+            "libc.so"
+          ]
+        },
+        {
+          "file": "usr/libexec/awk/grcat",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libm.so",
+            "libdl.so",
+            "libc.so"
+          ]
+        },
+        {
+          "file": "usr/libexec/awk/pwcat",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libm.so",
+            "libdl.so",
+            "libc.so"
+          ]
+        }
+      ],
+      "forbidden_strings_found": [],
+      "log": "logs/gawk.log",
+      "failures": [],
+      "notes": "gawkbug CC/CFLAGS scrubbed to cc/-O2, shebang prefix/bin/sh, triple duplicate RUNPATH collapsed to single prefix/lib. Extensions disabled (--disable-extensions), no readline/mpfr. spawn.h cached off: bionic spawn.h chain breaks in linux/sched.h via gawk headers, posix_spawn use is macOS-only block."
+    },
+    {
+      "name": "diffutils",
+      "version": "3.12",
+      "source_url": "https://ftp.gnu.org/gnu/diffutils/diffutils-3.12.tar.xz",
+      "sha256": "7c8b7f9fc8609141fdea9cece85249d308624391ff61dedaf528fcb337727dfd",
+      "checksum_verification": "GPG good signature verified against official GNU keyring (ftp.gnu.org/gnu/gnu-keyring.gpg)",
+      "depends": [
+        "bionic (system)"
+      ],
+      "proof_command": "/data/data/com.novainc.agt/files/usr/bin/diff --version",
+      "proof_expect": "prints 'diff (GNU diffutils) 3.12' and exits 0",
+      "status": "done",
+      "stage": "stage/diffutils/usr",
+      "stage_bytes": 711614,
+      "file_list": [
+        {
+          "path": "usr/bin/cmp",
+          "bytes": 56032
+        },
+        {
+          "path": "usr/bin/diff",
+          "bytes": 249184
+        },
+        {
+          "path": "usr/bin/diff3",
+          "bytes": 60560
+        },
+        {
+          "path": "usr/bin/sdiff",
+          "bytes": 64568
+        },
+        {
+          "path": "usr/share/doc/diffutils/AUTHORS",
+          "bytes": 1640
+        },
+        {
+          "path": "usr/share/doc/diffutils/COPYING",
+          "bytes": 35147
+        },
+        {
+          "path": "usr/share/info/diffutils.info",
+          "bytes": 229906
+        },
+        {
+          "path": "usr/share/man/man1/cmp.1",
+          "bytes": 2272
+        },
+        {
+          "path": "usr/share/man/man1/diff.1",
+          "bytes": 6544
+        },
+        {
+          "path": "usr/share/man/man1/diff3.1",
+          "bytes": 2869
+        },
+        {
+          "path": "usr/share/man/man1/sdiff.1",
+          "bytes": 2892
+        }
+      ],
+      "needed_libs": [
+        "libc.so",
+        "libdl.so"
+      ],
+      "elf_checks": [
+        {
+          "file": "usr/bin/cmp",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libdl.so",
+            "libc.so"
+          ]
+        },
+        {
+          "file": "usr/bin/diff",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libdl.so",
+            "libc.so"
+          ]
+        },
+        {
+          "file": "usr/bin/diff3",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libdl.so",
+            "libc.so"
+          ]
+        },
+        {
+          "file": "usr/bin/sdiff",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libdl.so",
+            "libc.so"
+          ]
+        }
+      ],
+      "forbidden_strings_found": [],
+      "log": "logs/diffutils.log",
+      "failures": [],
+      "notes": ""
+    },
+    {
+      "name": "findutils",
+      "version": "4.10.0",
+      "source_url": "https://ftp.gnu.org/gnu/findutils/findutils-4.10.0.tar.xz",
+      "sha256": "1387e0b67ff247d2abde998f90dfbf70c1491391a59ddfecb8ae698789f0a4f5",
+      "checksum_verification": "GPG good signature verified against official GNU keyring (ftp.gnu.org/gnu/gnu-keyring.gpg)",
+      "depends": [
+        "bionic (system)"
+      ],
+      "proof_command": "/data/data/com.novainc.agt/files/usr/bin/find /data/data/com.novainc.agt/files/usr/share/doc/findutils -maxdepth 1 -name COPYING",
+      "proof_expect": "prints '/data/data/com.novainc.agt/files/usr/share/doc/findutils/COPYING', exit 0",
+      "status": "done",
+      "stage": "stage/findutils/usr",
+      "stage_bytes": 1205602,
+      "file_list": [
+        {
+          "path": "usr/bin/find",
+          "bytes": 308776
+        },
+        {
+          "path": "usr/bin/locate",
+          "bytes": 196240
+        },
+        {
+          "path": "usr/bin/updatedb",
+          "bytes": 9223
+        },
+        {
+          "path": "usr/bin/xargs",
+          "bytes": 80192
+        },
+        {
+          "path": "usr/libexec/frcode",
+          "bytes": 42424
+        },
+        {
+          "path": "usr/share/doc/findutils/AUTHORS",
+          "bytes": 1375
+        },
+        {
+          "path": "usr/share/doc/findutils/COPYING",
+          "bytes": 35149
+        },
+        {
+          "path": "usr/share/info/find-maint.info",
+          "bytes": 73055
+        },
+        {
+          "path": "usr/share/info/find.info",
+          "bytes": 344382
+        },
+        {
+          "path": "usr/share/man/man1/find.1",
+          "bytes": 77925
+        },
+        {
+          "path": "usr/share/man/man1/locate.1",
+          "bytes": 10128
+        },
+        {
+          "path": "usr/share/man/man1/updatedb.1",
+          "bytes": 4933
+        },
+        {
+          "path": "usr/share/man/man1/xargs.1",
+          "bytes": 15294
+        },
+        {
+          "path": "usr/share/man/man5/locatedb.5",
+          "bytes": 6506
+        }
+      ],
+      "needed_libs": [
+        "libc.so",
+        "libdl.so",
+        "libm.so"
+      ],
+      "elf_checks": [
+        {
+          "file": "usr/bin/find",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libm.so",
+            "libdl.so",
+            "libc.so"
+          ]
+        },
+        {
+          "file": "usr/bin/locate",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libdl.so",
+            "libc.so"
+          ]
+        },
+        {
+          "file": "usr/bin/xargs",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libdl.so",
+            "libc.so"
+          ]
+        },
+        {
+          "file": "usr/libexec/frcode",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libdl.so",
+            "libc.so"
+          ]
+        }
+      ],
+      "forbidden_strings_found": [],
+      "log": "logs/findutils.log",
+      "failures": [],
+      "notes": "gnulib needs tzalloc/localtime_rz/mktime_z/tzfree (bionic API 35, target 26): own compat shim patches/tzcompat.c linked statically, declarations appended to generated gl/lib/time.h post-configure (see log). NULL tz=UTC, tzalloc(NULL)=wall clock, TZ-env switching, not thread safe (same caveat as gnulib time_rz). locate default db prefix/var/locatedb, var dir not in stage, integration must create prefix/var before updatedb."
+    },
+    {
+      "name": "which",
+      "version": "2.23",
+      "source_url": "https://ftp.gnu.org/gnu/which/which-2.23.tar.gz",
+      "sha256": "a2c558226fc4d9e4ce331bd2fd3c3f17f955115d2c00e447618a4ef9978a2a73",
+      "checksum_verification": "GPG good signature verified against official GNU keyring (ftp.gnu.org/gnu/gnu-keyring.gpg)",
+      "depends": [
+        "bionic (system)"
+      ],
+      "proof_command": "PATH=/data/data/com.novainc.agt/files/usr/bin:$PATH /data/data/com.novainc.agt/files/usr/bin/which grep",
+      "proof_expect": "prints '/data/data/com.novainc.agt/files/usr/bin/grep', exit 0",
+      "status": "done",
+      "stage": "stage/which/usr",
+      "stage_bytes": 67236,
+      "file_list": [
+        {
+          "path": "usr/bin/which",
+          "bytes": 20448
+        },
+        {
+          "path": "usr/share/doc/which/AUTHORS",
+          "bytes": 241
+        },
+        {
+          "path": "usr/share/doc/which/COPYING",
+          "bytes": 35147
+        },
+        {
+          "path": "usr/share/info/which.info",
+          "bytes": 7761
+        },
+        {
+          "path": "usr/share/man/man1/which.1",
+          "bytes": 3639
+        }
+      ],
+      "needed_libs": [
+        "libc.so",
+        "libdl.so"
+      ],
+      "elf_checks": [
+        {
+          "file": "usr/bin/which",
+          "machine": "AArch64",
+          "interpreter": "/system/bin/linker64",
+          "runpath": "/data/data/com.novainc.agt/files/usr/lib",
+          "needed": [
+            "libdl.so",
+            "libc.so"
+          ]
+        }
+      ],
+      "forbidden_strings_found": [],
+      "log": "logs/which.log",
+      "failures": [],
+      "notes": ""
+    }
+  ]
+}

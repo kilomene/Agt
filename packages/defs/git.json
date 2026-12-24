@@ -1,0 +1,21 @@
+{
+  "bootstrapPaths": [
+    "bin/git",
+    "bin/git-shell",
+    "bin/scalar",
+    "libexec/git-core",
+    "share/git-core",
+    "share/bash-completion/completions/git"
+  ],
+  "depends": "libcurl, libexpat, libiconv, libz, ca-certificates",
+  "description": "Git version control built for AGT prefix",
+  "links": {
+    "bin/git-receive-pack": "git",
+    "bin/git-upload-archive": "git",
+    "bin/git-upload-pack": "git"
+  },
+  "name": "git",
+  "proof": "git --version",
+  "proofExpect": "git version 2.51.0",
+  "version": "2.51.0"
+}

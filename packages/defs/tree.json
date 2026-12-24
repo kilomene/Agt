@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "tree native AGT package",
+  "name": "tree",
+  "payloadRoot": "../stage/tree/usr",
+  "proof": "tree --version",
+  "proofExpect": "tree",
+  "version": "2.2.1"
+}

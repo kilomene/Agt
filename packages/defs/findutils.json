@@ -1,0 +1,11 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "findutils native AGT package",
+  "name": "findutils",
+  "payloadRoot": "../stage/findutils/usr",
+  "proof": "find --version",
+  "proofExpect": "find",
+  "replaces": "busybox",
+  "version": "4.10.0"
+}

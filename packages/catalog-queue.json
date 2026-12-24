@@ -1,0 +1,1846 @@
+{
+  "catalogCount": 61,
+  "channel": "stable",
+  "prefix": "/data/data/com.novainc.agt/files/usr",
+  "queue": [
+    {
+      "depends": [],
+      "name": "age",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "agt-distro",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "agt-pkg",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "agt-shell",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "aircrack-ng",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "alsa-lib",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "android-tools",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "ansible",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "ant",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "aom",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "apktool",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "apt",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "aria2",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "autoconf",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "automake",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "bash",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "bat",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "bind-tools",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "binutils",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "boost",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "btop",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "bun",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "busybox",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "byobu",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "bzip2",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "ca-certificates",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "cairo",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "capnp",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "cargo",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "catch2",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "chromaprint",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "clang",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "cmake",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "coreutils",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "crystal",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "curl",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "curlpp",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "dash",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "dav1d",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "deno",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "diffutils",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "dnsutils",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "dpkg",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "duf",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "dust",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "eigen",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "elixir",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "emacs",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "erlang",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "expat",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "expect",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "eza",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "fd",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "ffmpeg",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "fftw",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "ffuf",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "file",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "findutils",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "blocker": "not attempted; fish requires PCRE2 and gettext, neither in stage libs. Next fix build pcre2 and gettext first, then fish.",
+      "depends": [],
+      "name": "fish",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "failed"
+    },
+    {
+      "depends": [],
+      "name": "flac",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "flatbuffers",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "fmt",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "fontconfig",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "freetype",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "frida-tools",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "fzf",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "gallery-dl",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "gawk",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "gcc",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "ghc",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "ghostscript",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "git",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "glib",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "gnupg",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "gobuster",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "golang",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "gradle",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "grep",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "groff",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "groovy",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "grpc",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "gsl",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "gtest",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "gtk3",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "gzip",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "harfbuzz",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "hashcat",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "helix",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "helm",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "hiredis",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "htop",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "hydra",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "iconv",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "imagemagick",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "iproute2",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "blocker": "not attempted; iputils builds with meson and host has no meson or ninja. Next fix host build tools or manual compile ping subset for bionic.",
+      "depends": [],
+      "name": "iputils",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "failed"
+    },
+    {
+      "depends": [],
+      "name": "iredisiredis",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "jack2",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "jadx",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "jed",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "joe",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "john",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "jq",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "kakoune",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "kotlin",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "kubectl",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "lame",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "lapack",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "less",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "lf",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "lftp",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libbz2",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libcrypto",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libcurl",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libevent",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libexpat",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libffi",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libiconv",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libid3tag",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libjpeg-turbo",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libjq",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "liblz4",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "liblzma",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libmad",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libmd",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libncurses",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libogg",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libonig",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libopus",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libpng",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libpq",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libsndfile",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libsqlite3",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libssl",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libtiff",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libtool",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libuv",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libvorbis",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libvpx",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libwebp",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libwebsockets",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libxml2",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libxslt",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "libxxhash",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libz",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "libzstd",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "litecli",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "lsd",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "lua",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "make",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "man-db",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "mandoc",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "mariadb",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "mariadb-connector-c",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "maven",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "mc",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "mercurial",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "mesa",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "meson",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "mg",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "micro",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "mksh",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "mosquitto",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "mpg123",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "msgpack-c",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "mtr",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "mycli",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "nano",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "ncdu",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "ncurses",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "neovim",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "netcat-openbsd",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "nikto",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "nim",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "ninja",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "nlohmann-json",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "nmap",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "nnn",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "nodejs",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "ocaml",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "openblas",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "openjdk-17",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "openjdk-21",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "openssl",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "opus-tools",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "p7zip",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "paho-mqtt-c",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "pandoc",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "pango",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "pass",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "pdfgrep",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "blocker": "not attempted in batch 1 timebox. Next fix cross build Perl for bionic aarch64 and verify module paths.",
+      "depends": [],
+      "name": "perl",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "failed"
+    },
+    {
+      "depends": [],
+      "name": "pgcli",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "php",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "pipx",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "pkg-config",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "pnpm",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "poetry",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "poppler",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "portaudio",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "postgresql",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "procps",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "proot",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "protobuf",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "psmisc",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "pugixml",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "pulseaudio",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "python",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "qemu-utils",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "qpdf",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "qt6-base",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "radare2",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "ranger",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "rapidjson",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "rav1e",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "rclone",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "redis",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "ripgrep",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "rsync",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "blocker": "not attempted in batch 1 timebox. Next fix cross build Ruby for bionic aarch64 and verify gem paths.",
+      "depends": [],
+      "name": "ruby",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "failed"
+    },
+    {
+      "depends": [],
+      "name": "rustc",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "scala",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "screen",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "sdl2",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "sed",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "shineenc",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "socat",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "sox",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "spdlog",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "sqlite",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "sqlitebrowser",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "sqlmap",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "subversion",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "svt-av1",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "taglib",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "tar",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "tcpdump",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "tcsh",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "thrift",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "tinyxml2",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "tmux",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "tomlplusplus",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "traceroute",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "tree",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "twolame",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "unixodbc",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "unzip",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "uv",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "vifm",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "vim",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "vorbis-tools",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "vulkan-loader",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "websocketpp",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "wget",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "which",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "x264",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "x265",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "xmlstarlet",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "xz",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "yaml-cpp",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "yarn",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "yq",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "yt-dlp",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "zellij",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "zig",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "zile",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "zip",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
+      "name": "zsh",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    }
+  ],
+  "snapshot": "2026-12-24",
+  "target": "aarch64 bionic API 26",
+  "unavailable": [
+    {
+      "name": "openssh",
+      "reason": "unavailable in this build by standing exclusion"
+    },
+    {
+      "name": "dropbear",
+      "reason": "unavailable in this build by standing exclusion"
+    }
+  ],
+  "version": 1
+}

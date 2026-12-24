@@ -1,0 +1,11 @@
+{
+  "arch": "arm64",
+  "depends": "openssl, libz, libiconv",
+  "description": "wget native AGT package",
+  "name": "wget",
+  "payloadRoot": "../stage/wget/usr",
+  "proof": "wget --version",
+  "proofExpect": "Wget",
+  "replaces": "busybox",
+  "version": "1.25.0"
+}

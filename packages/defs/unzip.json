@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libbz2",
+  "description": "unzip native AGT package",
+  "name": "unzip",
+  "payloadRoot": "../stage/unzip/usr",
+  "proof": "unzip -v",
+  "proofExpect": "UnZip",
+  "version": "6.0"
+}

@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libbz2",
+  "description": "zip native AGT package",
+  "name": "zip",
+  "payloadRoot": "../stage/zip/usr",
+  "proof": "zip -v",
+  "proofExpect": "Zip",
+  "version": "3.0"
+}

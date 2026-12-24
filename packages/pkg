@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 DEFAULT_PREFIX = "/data/data/com.novainc.agt/files/usr"
 DEFAULT_REPO = (
     "https://raw.githubusercontent.com/kilomene/Agt/"
@@ -35,7 +35,8 @@ DEFAULT_REPO = (
 PROTECTED = {
     "agt-pkg", "pkg", "apt", "dpkg", "python", "python3", "curl",
     "ca-certificates", "bash", "busybox", "libncurses", "openssl",
-    "libssl", "libcrypto", "zlib", "libz",
+    "libssl", "libcrypto", "zlib", "libz", "git", "nodejs",
+    "sqlite", "proot", "agt-distro", "agt-shell", "ncurses",
 }
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
 
@@ -282,7 +283,7 @@ def _version_key(version):
     return epoch, chunks(upstream), chunks(revision)
 
 class PackageManager:
-    def __init__(self, prefix=None, repo=None, assume_yes=False, dry_run=False):
+    def __init__(self, prefix=None, repo=None, assume_yes=False, dry_run=False, allow_protected=False):
         self.prefix = os.path.abspath(
             prefix or os.environ.get("AGT_PREFIX") or DEFAULT_PREFIX
         )
@@ -293,6 +294,7 @@ class PackageManager:
         self.repo = (repo or os.environ.get("AGT_PKG_REPO") or "").rstrip("/")
         self.assume_yes = assume_yes
         self.dry_run = dry_run
+        self.allow_protected = allow_protected
         self.state_dir = os.path.join(self.prefix, "var/lib/agt-pkg")
         self.index_dir = os.path.join(self.state_dir, "index")
         self.cache_dir = os.path.join(self.prefix, "var/cache/agt-pkg/archives")
@@ -353,6 +355,36 @@ class PackageManager:
         if readback != value:
             raise PkgError("channel setting did not save")
         return readback
+
+    def maintainer_script_policy(self):
+        value = os.environ.get("AGT_PKG_MAINTAINER_SCRIPTS", "").strip().lower()
+        if value in ("allow", "prompt", "deny"):
+            return value
+        path = os.path.join(self.config_dir, "maintainer-scripts")
+        try:
+            value = open(path, encoding="utf-8").read().strip().lower()
+        except OSError:
+            value = "prompt"
+        return value if value in ("allow", "prompt", "deny") else "prompt"
+
+    def set_maintainer_script_policy(self, value):
+        if value not in ("allow", "prompt", "deny"):
+            raise PkgError("maintainer script policy must be allow, prompt or deny")
+        self.ensure_layout()
+        path = os.path.join(self.config_dir, "maintainer-scripts")
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(value + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        readback = open(path, encoding="utf-8").read().strip()
+        if readback != value:
+            raise PkgError("maintainer script policy did not save")
+        return readback
+
+    def user_apt_sources_path(self):
+        return os.path.join(self.prefix, "etc/apt/sources.list.d/user.list")
 
     def repo_url(self):
         if self.repo:
@@ -545,8 +577,21 @@ class PackageManager:
         with open(release_path, "wb") as handle:
             handle.write(release)
         apt_dir = os.path.join(self.prefix, "etc/apt")
-        os.makedirs(os.path.join(apt_dir, "sources.list.d"), exist_ok=True)
-        os.makedirs(os.path.join(apt_dir, "apt.conf.d"), exist_ok=True)
+        for path in (
+            os.path.join(apt_dir, "sources.list.d"),
+            os.path.join(apt_dir, "apt.conf.d"),
+            os.path.join(apt_dir, "preferences.d"),
+            os.path.join(apt_dir, "trusted.gpg.d"),
+            os.path.join(self.prefix, "var/lib/apt/lists/partial"),
+            os.path.join(self.prefix, "var/cache/apt/archives/partial"),
+            os.path.join(self.prefix, "var/log/apt"),
+            os.path.join(self.prefix, "tmp"),
+        ):
+            os.makedirs(path, exist_ok=True)
+        try:
+            os.chmod(os.path.join(self.prefix, "tmp"), 0o1777)
+        except OSError:
+            pass
         mirror = os.path.join(self.state_dir, "apt-repo")
         with open(os.path.join(apt_dir, "sources.list"), "w", encoding="utf-8") as handle:
             handle.write(
@@ -555,12 +600,23 @@ class PackageManager:
             )
         conf = "\n".join([
             'Dir::State "%s/var/lib/apt";' % self.prefix,
+            'Dir::State::lists "%s/var/lib/apt/lists";' % self.prefix,
             'Dir::State::status "%s/var/lib/dpkg/status";' % self.prefix,
             'Dir::Cache "%s/var/cache/apt";' % self.prefix,
+            'Dir::Cache::archives "%s/var/cache/apt/archives";' % self.prefix,
             'Dir::Etc "%s/etc/apt";' % self.prefix,
+            'Dir::Etc::sourcelist "%s/etc/apt/sources.list";' % self.prefix,
+            'Dir::Etc::sourceparts "%s/etc/apt/sources.list.d";' % self.prefix,
+            'Dir::Etc::main "%s/etc/apt/apt.conf";' % self.prefix,
+            'Dir::Etc::parts "%s/etc/apt/apt.conf.d";' % self.prefix,
+            'Dir::Etc::preferences "%s/etc/apt/preferences";' % self.prefix,
+            'Dir::Etc::preferencesparts "%s/etc/apt/preferences.d";' % self.prefix,
+            'Dir::Etc::trusted "%s/etc/apt/trusted.gpg";' % self.prefix,
+            'Dir::Etc::trustedparts "%s/etc/apt/trusted.gpg.d";' % self.prefix,
+            'Dir::Log "%s/var/log/apt";' % self.prefix,
             'Dir::Bin::dpkg "%s/bin/dpkg";' % self.prefix,
             'Dir::Bin::methods "%s/lib/apt/methods";' % self.prefix,
-            'DPkg::Options:: "--instdir=%s";' % self.prefix,
+            'DPkg::Options:: "--instdir=%s";' % os.path.dirname(self.prefix),
             'DPkg::Options:: "--admindir=%s/var/lib/dpkg";' % self.prefix,
             'DPkg::Options:: "--force-script-chrootless";',
             'APT::Sandbox::User "root";',
@@ -573,11 +629,10 @@ class PackageManager:
         ])
         with open(os.path.join(apt_dir, "apt.conf.d", "99agt"), "w", encoding="utf-8") as handle:
             handle.write(conf)
-        for path in (
-            os.path.join(self.prefix, "var/lib/apt/lists/partial"),
-            os.path.join(self.prefix, "var/cache/apt/archives/partial"),
-        ):
-            os.makedirs(path, exist_ok=True)
+        for name in ("apt.conf", "preferences", "trusted.gpg"):
+            path = os.path.join(apt_dir, name)
+            if not os.path.exists(path):
+                open(path, "a", encoding="utf-8").close()
 
     def index(self, required=True):
         if self._index_cache is not None:
@@ -671,7 +726,7 @@ class PackageManager:
                 )):
                     return current
                 else:
-                    raise PkgError("package not found: " + name)
+                    raise PkgError(_not_found_message(name))
             stanza = None
             for candidate in found:
                 if not op or version_satisfies(
@@ -1224,13 +1279,29 @@ class PackageManager:
 FORBIDDEN_PATHS = (
     "var/lib/agt-pkg/", "var/lib/dpkg/", "var/cache/agt-pkg/",
     "etc/agt-pkg/trusted.pub", "etc/agt-pkg/sources.list",
-    "etc/agt-pkg/channel",
+    "etc/agt-pkg/channel", "etc/agt-pkg/maintainer-scripts",
 )
-SCRIPT_ALLOWLIST = {
-    "agt-pkg", "apt", "dpkg", "python", "python3", "curl", "jq",
-    "ca-certificates", "libjq", "libonig",
-}
 QUEUE_NAME = "queue.json"
+BUSYBOX_APPLETS = {
+    "ash", "awk", "basename", "cat", "chmod", "chown", "clear", "cmp",
+    "comm", "cp", "cut", "date", "df", "diff", "dirname", "du", "echo",
+    "egrep", "env", "false", "fgrep", "find", "free", "grep", "groups",
+    "gunzip", "gzip", "head", "hostname", "id", "ifconfig", "ip", "kill",
+    "less", "ln", "ls", "mkdir", "mktemp", "more", "mv", "nc", "netstat",
+    "ping", "printenv", "ps", "pwd", "readlink", "realpath", "rm", "rmdir",
+    "route", "sed", "sh", "sleep", "sort", "tail", "tar", "tee", "test",
+    "touch", "tr", "true", "uniq", "uptime", "vi", "wc", "wget", "whoami",
+    "xargs",
+}
+
+
+def _not_found_message(name):
+    return (
+        "package not found in signed native catalog: " + name
+        + ". Try pkg search " + name
+        + ", pip install " + name + " for a Python package, "
+        + "or agt-distro login alpine, ubuntu or debian and use apk or apt there."
+    )
 
 
 def _check_names(names):
@@ -1263,10 +1334,11 @@ def _validate_payload(pm, package, stanza):
         name for name in package["control_files"]
         if name.rstrip("/").split("/")[-1] in ("preinst", "postinst", "prerm", "postrm")
     ]
-    if scripts and stanza["Package"] not in SCRIPT_ALLOWLIST:
+    if scripts and pm.maintainer_script_policy() == "deny":
         raise PkgError(
-            "package %s carries maintainer scripts and is not on the "
-            "audited script allowlist" % stanza["Package"]
+            "package %s carries maintainer scripts %s and owner policy is deny; "
+            "change it with pkg config maintainer-scripts prompt or allow"
+            % (stanza["Package"], ", ".join(sorted(scripts)))
         )
     return files
 
@@ -1344,7 +1416,12 @@ def do_install(pm, names, upgrade_all=False, reinstall=False):
             verb = "upgrade" if current else "install"
             if reinstall and current:
                 verb = "reinstall"
-            lines.append("%s %s %s" % (verb, stanza["Package"], stanza["Version"]))
+            line = "%s %s %s" % (verb, stanza["Package"], stanza["Version"])
+            scripts = stanza.get("X-Agt-Maintainer-Scripts", "").strip()
+            if scripts:
+                line += " (maintainer scripts: %s, policy %s)" % (
+                    scripts, pm.maintainer_script_policy())
+            lines.append(line)
         download, installed_size = _stanza_sizes(todo)
         title = "Package plan, engine: " + pm.engine_name()
         if not pm.confirm_plan(title, lines, download, installed_size):
@@ -1438,9 +1515,11 @@ def do_install(pm, names, upgrade_all=False, reinstall=False):
 def do_remove(pm, names):
     _check_names(names)
     for name in names:
-        if name in PROTECTED:
+        if name in PROTECTED and not pm.allow_protected:
             raise PkgError(
-                "protected core package cannot be removed: " + name
+                "protected core package cannot be removed without owner override: "
+                + name + "; rerun with --allow-protected-core only if you "
+                "understand this can break pkg, shell or distro tools"
             )
     pm.acquire_lock()
     try:
@@ -1459,7 +1538,9 @@ def do_remove(pm, names):
                         "%s depends on %s, remove %s first"
                         % (other, ", ".join(options), other)
                     )
-        lines = ["remove %s %s" % (n, installed[n].get("Version", "")) for n in names]
+        lines = ["remove %s %s%s" % (
+            n, installed[n].get("Version", ""),
+            " (protected core override)" if n in PROTECTED else "") for n in names]
         if not pm.confirm_plan("Package plan, engine: " + pm.engine_name(), lines, 0, 0):
             return 0
         journal = pm.begin_transaction("remove", names)
@@ -1479,12 +1560,29 @@ def do_remove(pm, names):
                         package["control_files"][script] = (
                             "file", open(script_path, "rb").read(), 0o755)
                 pm.run_maintainer_script(package, "prerm", ["remove"])
+                removed_paths = []
                 for relative in pm.package_files(name):
                     if relative.endswith("/"):
                         continue
                     target = pm.safe_target(relative)
                     if target and (os.path.islink(target) or os.path.isfile(target)):
                         os.remove(target)
+                        removed_paths.append(relative)
+                # Real tools may replace BusyBox applet links. Removing
+                # the real tool restores the applet link when BusyBox
+                # remains and no remaining package owns that path.
+                busybox_bin = os.path.join(pm.prefix, "bin", "busybox")
+                if name != "busybox" and os.path.isfile(busybox_bin):
+                    owned = set()
+                    for other in installed:
+                        if other not in names:
+                            owned.update(pm.package_files(other))
+                    for relative in removed_paths:
+                        parts = relative.strip("/").split("/")
+                        if len(parts) == 2 and parts[0] == "bin" and parts[1] in BUSYBOX_APPLETS and relative not in owned:
+                            target = pm.safe_target(relative)
+                            if target and not os.path.lexists(target):
+                                os.symlink("busybox", target)
                 pm.run_maintainer_script(package, "postrm", ["remove"])
                 for suffix in (".list", ".control", ".preinst", ".postinst", ".prerm", ".postrm", ".conffiles"):
                     try:
@@ -1612,10 +1710,21 @@ Usage:
   pkg queue retry <id>       Mark one failed action ready again
   pkg channel                Show channel
   pkg channel stable         Set channel with save proof
+  pkg config                 Show owner package policy
+  pkg config maintainer-scripts prompt|allow|deny
+  pkg source-list            List user apt sources
+  pkg source-add NAME URL SUITE [COMPONENT...]
+  pkg source-remove NAME     Remove user apt source
   pkg version                Show versions
   pkg help                   This help
 
-Options: --yes, --dry-run, --json, --prefix PATH, --repo URL
+Options: --yes, --dry-run, --json, --prefix PATH, --repo URL,
+  --allow-protected-core     Owner override for protected removal
+
+External apt sources are owner controlled. Native AGT is bionic,
+so glibc Debian or Ubuntu binaries usually will not run here.
+Use agt-distro login debian or ubuntu for those packages. Pip,
+Alpine apk and distro apt repositories remain open roads.
 """.format(version=VERSION, engine="{engine}", channel="{channel}")
 
 
@@ -1629,6 +1738,7 @@ def main(argv):
     repo = None
     assume_yes = False
     dry_run = False
+    allow_protected = False
     as_json = False
     rest = []
     index = 0
@@ -1638,6 +1748,8 @@ def main(argv):
             assume_yes = True
         elif arg == "--dry-run":
             dry_run = True
+        elif arg == "--allow-protected-core":
+            allow_protected = True
         elif arg == "--json":
             as_json = True
         elif arg == "--prefix" and index + 1 < len(args):
@@ -1649,7 +1761,7 @@ def main(argv):
         else:
             rest.append(arg)
         index += 1
-    pm = PackageManager(prefix=prefix, repo=repo, assume_yes=assume_yes, dry_run=dry_run)
+    pm = PackageManager(prefix=prefix, repo=repo, assume_yes=assume_yes, dry_run=dry_run, allow_protected=allow_protected)
     if not rest:
         print(HELP.format(engine=pm.engine_name(), channel=pm.channel()))
         return 0
@@ -1742,7 +1854,7 @@ def main(argv):
             found = pm.candidates(names[0])
             installed = pm.status().get(names[0])
             if not found and not installed:
-                raise PkgError("package not found: " + names[0])
+                raise PkgError(_not_found_message(names[0]))
             stanza = found[0] if found else installed
             if as_json:
                 detail = dict(stanza)
@@ -1773,6 +1885,61 @@ def main(argv):
             return do_clean(pm)
         if command == "repair":
             return do_repair(pm)
+        if command == "config":
+            if not names:
+                print("maintainer-scripts " + pm.maintainer_script_policy())
+                print("protected-core override " + ("on for this run" if pm.allow_protected else "off"))
+                return 0
+            if len(names) == 2 and names[0] == "maintainer-scripts":
+                print("maintainer-scripts " + pm.set_maintainer_script_policy(names[1]))
+                return 0
+            raise PkgError("usage: pkg config [maintainer-scripts prompt|allow|deny]")
+        if command == "source-list":
+            path = pm.user_apt_sources_path()
+            if os.path.exists(path):
+                print(open(path, encoding="utf-8").read(), end="")
+            else:
+                print("No user apt sources. Signed AGT index remains the native road.")
+            return 0
+        if command == "source-add":
+            if len(names) < 3:
+                raise PkgError("usage: pkg source-add NAME URL SUITE [COMPONENT...]")
+            source_name, url, suite = names[0], names[1], names[2]
+            components = names[3:] or ["main"]
+            if not NAME_RE.match(source_name):
+                raise PkgError("bad source name: " + source_name)
+            if not (url.startswith("https://") or url.startswith("http://") or url.startswith("file://")):
+                raise PkgError("source URL must start https://, http:// or file://")
+            token_re = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._/-]*$")
+            if not token_re.match(suite) or not all(token_re.match(item) for item in components):
+                raise PkgError("bad suite or component token")
+            path = pm.user_apt_sources_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            lines = []
+            if os.path.exists(path):
+                lines = [line for line in open(path, encoding="utf-8").read().splitlines()
+                         if not line.rstrip().endswith("# agt-user-source:" + source_name)]
+            lines.append("deb [arch=arm64] %s %s %s # agt-user-source:%s" % (
+                url, suite, " ".join(components), source_name))
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+            print("User apt source saved: " + source_name)
+            print("Compatibility truth: native AGT is bionic. Glibc Debian or Ubuntu binaries usually will not run here.")
+            print("Use agt-distro login debian or ubuntu for distro apt packages.")
+            return 0
+        if command == "source-remove":
+            if len(names) != 1 or not NAME_RE.match(names[0]):
+                raise PkgError("usage: pkg source-remove NAME")
+            path = pm.user_apt_sources_path()
+            if not os.path.exists(path):
+                print("No user apt sources")
+                return 0
+            lines = [line for line in open(path, encoding="utf-8").read().splitlines()
+                     if not line.rstrip().endswith("# agt-user-source:" + names[0])]
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(("\n".join(lines) + "\n") if lines else "")
+            print("User apt source removed: " + names[0])
+            return 0
         if command == "channel":
             if not names:
                 print(pm.channel())

@@ -80,7 +80,7 @@
   {
    "label": "Catalog snapshot",
    "type": "keyValue",
-   "value": "23 Dec 2026, verify live with pkg update then pkg list"
+   "value": "24 Dec 2026, 61 packages, verify live with pkg update then pkg list"
   },
   {
    "action": {
@@ -107,7 +107,7 @@
    "type": "section"
   },
   {
-   "text": "Pick a package from the signed base catalog snapshot. Each button copies the exact terminal command for that package. Paste it in the terminal to run it.",
+   "text": "Pick a package from the signed native catalog snapshot. Each button copies the exact terminal command for that package. Paste it in the terminal to run it.",
    "type": "text"
   },
   {
@@ -116,15 +116,31 @@
    "kind": "select",
    "label": "Package from index snapshot",
    "options": [
+    "agt-distro",
     "agt-pkg",
+    "agt-shell",
     "apt",
+    "bash",
+    "busybox",
     "ca-certificates",
+    "coreutils",
     "curl",
+    "diffutils",
     "dpkg",
+    "file",
+    "findutils",
+    "gawk",
+    "git",
+    "grep",
+    "gzip",
+    "htop",
+    "iconv",
     "jq",
+    "less",
     "libbz2",
     "libcrypto",
     "libcurl",
+    "libevent",
     "libexpat",
     "libffi",
     "libiconv",
@@ -139,7 +155,28 @@
     "libxxhash",
     "libz",
     "libzstd",
-    "python"
+    "make",
+    "nano",
+    "ncurses",
+    "netcat-openbsd",
+    "nodejs",
+    "openssl",
+    "pkg-config",
+    "procps",
+    "proot",
+    "python",
+    "rsync",
+    "sed",
+    "sqlite",
+    "tar",
+    "tmux",
+    "tree",
+    "unzip",
+    "vim",
+    "wget",
+    "which",
+    "zip",
+    "zsh"
    ],
    "required": true,
    "type": "field"
@@ -356,15 +393,135 @@
    "type": "divider"
   },
   {
+   "title": "Distro layer, tap to copy",
+   "type": "section"
+  },
+  {
+   "text": "Alpine, Ubuntu and Debian run through proot with fake root, isolated rootfs storage and explicit home bind at /home/agt. Extension copies exact commands. Terminal does install, login and package manager work inside each distro.",
+   "type": "text"
+  },
+  {
+   "text": "pkg install proot agt-distro agt-shell",
+   "type": "copyText"
+  },
+  {
+   "text": "agt-shell-setup",
+   "type": "copyText"
+  },
+  {
+   "text": "agt-distro list",
+   "type": "copyText"
+  },
+  {
+   "text": "agt-distro install alpine",
+   "type": "copyText"
+  },
+  {
+   "text": "agt-distro login alpine",
+   "type": "copyText"
+  },
+  {
+   "text": "agt-distro proof alpine",
+   "type": "copyText"
+  },
+  {
+   "text": "agt-distro install ubuntu",
+   "type": "copyText"
+  },
+  {
+   "text": "agt-distro login ubuntu",
+   "type": "copyText"
+  },
+  {
+   "text": "agt-distro proof ubuntu",
+   "type": "copyText"
+  },
+  {
+   "text": "agt-distro install debian",
+   "type": "copyText"
+  },
+  {
+   "text": "agt-distro login debian",
+   "type": "copyText"
+  },
+  {
+   "text": "agt-distro proof debian",
+   "type": "copyText"
+  },
+  {
+   "text": "agt-distro backup alpine",
+   "type": "copyText"
+  },
+  {
+   "text": "agt-distro remove alpine",
+   "type": "copyText"
+  },
+  {
+   "type": "divider"
+  },
+  {
+   "title": "Shell advancement, tap to copy",
+   "type": "section"
+  },
+  {
+   "text": "Advanced bash profile gives native or distro prompt context, persistent history, aliases, color, MANPATH, editor, UTF8, completion for pkg, apt, dpkg, pip, agt-distro and git, plus command not found guidance. Fresh terminal loads it after setup.",
+   "type": "text"
+  },
+  {
+   "text": "agt-shell-setup && exec bash -l",
+   "type": "copyText"
+  },
+  {
+   "text": "hash -r; exec bash -l",
+   "type": "copyText"
+  },
+  {
+   "text": "command -v pkg apt dpkg pip python3 node agt-distro; pkg version; echo $PATH",
+   "type": "copyText"
+  },
+  {
+   "text": "type ll; alias grep; echo $PS1; echo $EDITOR; echo $MANPATH",
+   "type": "copyText"
+  },
+  {
+   "text": "tmux new -s agt",
+   "type": "copyText"
+  },
+  {
+   "text": "pkg config",
+   "type": "copyText"
+  },
+  {
+   "text": "pkg config maintainer-scripts prompt",
+   "type": "copyText"
+  },
+  {
+   "text": "pkg source-list",
+   "type": "copyText"
+  },
+  {
+   "type": "divider"
+  },
+  {
    "children": [
     {
      "text": "Snapshot only, not a live claim. Verify live in the terminal with pkg update, then pkg list and pkg list-installed.",
      "type": "text"
     },
     {
+     "label": "agt-distro",
+     "type": "keyValue",
+     "value": "1.0.0"
+    },
+    {
      "label": "agt-pkg",
      "type": "keyValue",
-     "value": "1.0.3"
+     "value": "1.0.4"
+    },
+    {
+     "label": "agt-shell",
+     "type": "keyValue",
+     "value": "1.0.0"
     },
     {
      "label": "apt",
@@ -372,9 +529,24 @@
      "value": "3.0.4"
     },
     {
+     "label": "bash",
+     "type": "keyValue",
+     "value": "5.2.37"
+    },
+    {
+     "label": "busybox",
+     "type": "keyValue",
+     "value": "1.36.1"
+    },
+    {
      "label": "ca-certificates",
      "type": "keyValue",
      "value": "2025.1"
+    },
+    {
+     "label": "coreutils",
+     "type": "keyValue",
+     "value": "9.7"
     },
     {
      "label": "curl",
@@ -382,14 +554,64 @@
      "value": "8.14.1"
     },
     {
+     "label": "diffutils",
+     "type": "keyValue",
+     "value": "3.12"
+    },
+    {
      "label": "dpkg",
      "type": "keyValue",
      "value": "1.22.22"
     },
     {
+     "label": "file",
+     "type": "keyValue",
+     "value": "5.46"
+    },
+    {
+     "label": "findutils",
+     "type": "keyValue",
+     "value": "4.10.0"
+    },
+    {
+     "label": "gawk",
+     "type": "keyValue",
+     "value": "5.3.2"
+    },
+    {
+     "label": "git",
+     "type": "keyValue",
+     "value": "2.51.0"
+    },
+    {
+     "label": "grep",
+     "type": "keyValue",
+     "value": "3.11"
+    },
+    {
+     "label": "gzip",
+     "type": "keyValue",
+     "value": "1.13"
+    },
+    {
+     "label": "htop",
+     "type": "keyValue",
+     "value": "3.4.1"
+    },
+    {
+     "label": "iconv",
+     "type": "keyValue",
+     "value": "1.17"
+    },
+    {
      "label": "jq",
      "type": "keyValue",
      "value": "1.7.1"
+    },
+    {
+     "label": "less",
+     "type": "keyValue",
+     "value": "668"
     },
     {
      "label": "libbz2",
@@ -405,6 +627,11 @@
      "label": "libcurl",
      "type": "keyValue",
      "value": "8.14.1"
+    },
+    {
+     "label": "libevent",
+     "type": "keyValue",
+     "value": "2.1.12-stable"
     },
     {
      "label": "libexpat",
@@ -477,13 +704,118 @@
      "value": "1.5.6"
     },
     {
+     "label": "make",
+     "type": "keyValue",
+     "value": "4.4.1"
+    },
+    {
+     "label": "nano",
+     "type": "keyValue",
+     "value": "8.4"
+    },
+    {
+     "label": "ncurses",
+     "type": "keyValue",
+     "value": "6.4"
+    },
+    {
+     "label": "netcat-openbsd",
+     "type": "keyValue",
+     "value": "1.226"
+    },
+    {
+     "label": "nodejs",
+     "type": "keyValue",
+     "value": "22.23.5"
+    },
+    {
+     "label": "openssl",
+     "type": "keyValue",
+     "value": "3.0.15"
+    },
+    {
+     "label": "pkg-config",
+     "type": "keyValue",
+     "value": "0.29.2"
+    },
+    {
+     "label": "procps",
+     "type": "keyValue",
+     "value": "4.0.4"
+    },
+    {
+     "label": "proot",
+     "type": "keyValue",
+     "value": "1.0.0+agt1"
+    },
+    {
      "label": "python",
      "type": "keyValue",
      "value": "3.12.10"
+    },
+    {
+     "label": "rsync",
+     "type": "keyValue",
+     "value": "3.3.0"
+    },
+    {
+     "label": "sed",
+     "type": "keyValue",
+     "value": "4.9"
+    },
+    {
+     "label": "sqlite",
+     "type": "keyValue",
+     "value": "3.46.1"
+    },
+    {
+     "label": "tar",
+     "type": "keyValue",
+     "value": "1.35"
+    },
+    {
+     "label": "tmux",
+     "type": "keyValue",
+     "value": "3.5a"
+    },
+    {
+     "label": "tree",
+     "type": "keyValue",
+     "value": "2.2.1"
+    },
+    {
+     "label": "unzip",
+     "type": "keyValue",
+     "value": "6.0"
+    },
+    {
+     "label": "vim",
+     "type": "keyValue",
+     "value": "9.1.1500"
+    },
+    {
+     "label": "wget",
+     "type": "keyValue",
+     "value": "1.25.0"
+    },
+    {
+     "label": "which",
+     "type": "keyValue",
+     "value": "2.23"
+    },
+    {
+     "label": "zip",
+     "type": "keyValue",
+     "value": "3.0"
+    },
+    {
+     "label": "zsh",
+     "type": "keyValue",
+     "value": "5.9"
     }
    ],
    "open": false,
-   "title": "Base catalog, index snapshot 23 Dec 2026",
+   "title": "Native catalog, index snapshot 24 Dec 2026",
    "type": "collapsible"
   },
   {
@@ -497,7 +829,9 @@
     "Package payload paths stay inside the AGT prefix",
     "Package work is locked and runs at low priority",
     "Deployments, NovaBase, dashboard state and deliberate stops are not touched",
-    "Stable channel only here. Testing stays reserved for Developer Options later"
+    "Stable channel only here. Testing stays reserved for Developer Options later",
+    "Distro rootfs stays isolated, home bind is explicit at /home/agt",
+    "OpenSSH is unavailable in this build"
    ],
    "type": "checkList"
   },
@@ -513,5 +847,5 @@
   ]
  },
  "title": "Packages",
- "version": 2
+ "version": 3
 }

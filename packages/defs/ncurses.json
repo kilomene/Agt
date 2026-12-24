@@ -1,0 +1,27 @@
+{
+  "depends": "libncurses",
+  "description": "ncurses terminal tools and terminfo data",
+  "excludePrefixes": [
+    "bin",
+    "include",
+    "lib",
+    "share/doc",
+    "share/info",
+    "share/tabset"
+  ],
+  "filesFrom": {
+    "bin/clear": "/home/hatch/workspace/Agt-tools/native-build/stage/usr/bin/clear",
+    "bin/infocmp": "/home/hatch/workspace/Agt-tools/native-build/stage/usr/bin/infocmp",
+    "bin/ncurses6-config": "/home/hatch/workspace/Agt-tools/native-build/stage/usr/bin/ncurses6-config",
+    "bin/tabs": "/home/hatch/workspace/Agt-tools/native-build/stage/usr/bin/tabs",
+    "bin/tic": "/home/hatch/workspace/Agt-tools/native-build/stage/usr/bin/tic",
+    "bin/toe": "/home/hatch/workspace/Agt-tools/native-build/stage/usr/bin/toe",
+    "bin/tput": "/home/hatch/workspace/Agt-tools/native-build/stage/usr/bin/tput",
+    "bin/tset": "/home/hatch/workspace/Agt-tools/native-build/stage/usr/bin/tset"
+  },
+  "name": "ncurses",
+  "payloadRoot": "/home/hatch/workspace/Agt-tools/native-build/stage/usr",
+  "proof": "tput -V",
+  "proofExpect": "ncurses 6.4",
+  "version": "6.4"
+}

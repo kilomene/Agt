@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "nano native AGT package",
+  "name": "nano",
+  "payloadRoot": "../stage/nano/usr",
+  "proof": "nano --version",
+  "proofExpect": "GNU nano",
+  "version": "8.4"
+}

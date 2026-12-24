@@ -1,0 +1,10 @@
+{
+  "description": "PRoot user space chroot bind mount and fake root, pinned AGT binary sha256 fa10b1a7818c2f5b1dcb5834450570c368c9ecf66d31521509621b95c4538a45",
+  "filesFrom": {
+    "bin/proot": "native-binaries/proot-aarch64"
+  },
+  "name": "proot",
+  "proof": "proot --version",
+  "proofExpect": "Copyright",
+  "version": "1.0.0+agt1"
+}

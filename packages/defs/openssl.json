@@ -1,0 +1,12 @@
+{
+  "depends": "libssl, libcrypto, ca-certificates",
+  "description": "OpenSSL command line tool for AGT prefix",
+  "filesFrom": {
+    "bin/c_rehash": "/home/hatch/workspace/Agt-tools/native-build/stage/usr/bin/c_rehash",
+    "bin/openssl": "/home/hatch/workspace/Agt-tools/native-build/stage/usr/bin/openssl"
+  },
+  "name": "openssl",
+  "proof": "openssl version",
+  "proofExpect": "OpenSSL 3.0.15",
+  "version": "3.0.15"
+}

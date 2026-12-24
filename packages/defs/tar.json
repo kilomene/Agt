@@ -1,0 +1,11 @@
+{
+  "arch": "arm64",
+  "depends": "libiconv",
+  "description": "tar native AGT package",
+  "name": "tar",
+  "payloadRoot": "../stage/tar/usr",
+  "proof": "tar --version",
+  "proofExpect": "tar",
+  "replaces": "busybox",
+  "version": "1.35"
+}

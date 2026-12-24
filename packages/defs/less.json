@@ -1,0 +1,11 @@
+{
+  "arch": "arm64",
+  "depends": "libncurses",
+  "description": "less native AGT package",
+  "name": "less",
+  "payloadRoot": "../stage/less/usr",
+  "proof": "less --version",
+  "proofExpect": "less",
+  "replaces": "busybox",
+  "version": "668"
+}

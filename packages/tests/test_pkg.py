@@ -77,12 +77,12 @@ def main():
         write_def(defs, "needmissing", "1.0", {"bin/nm": "#!/bin/sh\necho x\n"},
                   depends="doesnotexist")
         seed = os.urandom(32)
-        built, pub = build_repo.build_repo(defs, repo, seed, "stable")
+        built, pub = build_repo.build_repo(defs, repo, seed, "stable", strict_dependencies=False)
         check("repo builds six stanzas", len(built) == 6, built)
 
         # Reproducibility: rebuild into a second repo, same hashes.
         repo2 = os.path.join(tmp, "repo2")
-        build_repo.build_repo(defs, repo2, seed, "stable")
+        build_repo.build_repo(defs, repo2, seed, "stable", strict_dependencies=False)
         same = True
         for base, _dirs, names in os.walk(repo):
             for name in names:
@@ -164,7 +164,7 @@ def main():
         check("protected core removal refused", result.returncode == 1
               and "protected core" in result.stderr, result.stderr)
 
-        # Rollback: allowlisted name with failing postinst.
+        # Rollback: signed package with failing postinst, no name allowlist.
         result = pkg("install", "jq")
         check("failing postinst rolls back", result.returncode == 1
               and "Rolled back" in result.stdout
@@ -265,8 +265,22 @@ def main():
               not [n for n in os.listdir(cache) if n.endswith(".deb")])
 
         result = pkg("version")
-        check("version reports engine honestly", "agt-pkg 1.0.3" in result.stdout
+        check("version reports engine honestly", "agt-pkg 1.0.4" in result.stdout
               and "internal .deb engine" in result.stdout, result.stdout)
+        result = pkg("config")
+        check("maintainer script policy defaults prompt", "maintainer-scripts prompt" in result.stdout, result.stdout)
+        result = pkg("config", "maintainer-scripts", "deny")
+        check("maintainer script policy saves", "maintainer-scripts deny" in result.stdout, result.stdout)
+        result = pkg("install", "jq")
+        check("maintainer script deny policy clear", result.returncode == 1 and "owner policy is deny" in result.stderr, result.stderr)
+        result = pkg("config", "maintainer-scripts", "prompt")
+        check("maintainer script policy prompt restores", "maintainer-scripts prompt" in result.stdout, result.stdout)
+        result = pkg("source-add", "example", "https://example.invalid/debian", "trixie", "main")
+        check("user apt source saves with compatibility truth", result.returncode == 0 and "bionic" in result.stdout and "agt-distro login debian" in result.stdout, result.stdout + result.stderr)
+        result = pkg("source-list")
+        check("user apt source lists", "agt-user-source:example" in result.stdout, result.stdout)
+        result = pkg("source-remove", "example")
+        check("user apt source removes", result.returncode == 0 and "removed" in result.stdout, result.stdout)
         result = pkg("help")
         check("help lists commands", "pkg install" in result.stdout
               and "pkg repair" in result.stdout, result.stdout[:200])

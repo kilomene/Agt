@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "openssl",
+  "description": "Event notification library for tmux and network tools",
+  "name": "libevent",
+  "payloadRoot": "../stage/libevent/usr",
+  "proof": "ls /data/data/com.novainc.agt/files/usr/lib/libevent_core.so",
+  "proofExpect": "libevent_core.so",
+  "version": "2.1.12-stable"
+}

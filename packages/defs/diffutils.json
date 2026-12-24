@@ -1,0 +1,11 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "diffutils native AGT package",
+  "name": "diffutils",
+  "payloadRoot": "../stage/diffutils/usr",
+  "proof": "diff --version",
+  "proofExpect": "diff",
+  "replaces": "busybox",
+  "version": "3.12"
+}

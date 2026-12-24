@@ -1,0 +1,13 @@
+{
+  "depends": "libsqlite3",
+  "description": "SQLite command line shell for AGT prefix",
+  "filesFrom": {
+    "bin/sqlite3": "/home/hatch/workspace/Agt-tools/native-build/stage/usr/bin/sqlite3",
+    "include/sqlite3.h": "/home/hatch/workspace/Agt-tools/native-build/stage/usr/include/sqlite3.h",
+    "include/sqlite3ext.h": "/home/hatch/workspace/Agt-tools/native-build/stage/usr/include/sqlite3ext.h"
+  },
+  "name": "sqlite",
+  "proof": "sqlite3 --version",
+  "proofExpect": "3.46.1",
+  "version": "3.46.1"
+}

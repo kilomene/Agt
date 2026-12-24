@@ -81,14 +81,14 @@ def main():
         {"type": "keyValue", "label": "Prefix",
          "value": "/data/data/com.novainc.agt/files/usr"},
         {"type": "keyValue", "label": "Catalog snapshot",
-         "value": "23 Dec 2026, verify live with pkg update then pkg list"},
+         "value": "24 Dec 2026, %d packages, verify live with pkg update then pkg list" % len(catalog)},
         button("Open terminal", "Console", {"type": "nav.console"}),
         button("Open dashboard terminal", "Globe",
                {"type": "url.open", "url": "https://agt.novamail.store/terminal"}),
         {"type": "divider"},
         {"type": "section", "title": "Package command builder"},
         {"type": "text", "text": (
-            "Pick a package from the signed base catalog snapshot. Each "
+            "Pick a package from the signed native catalog snapshot. Each "
             "button copies the exact terminal command for that package. "
             "Paste it in the terminal to run it.")},
         {"type": "field", "id": "package",
@@ -110,8 +110,44 @@ def main():
          "text": "~/myvenv/bin/python -m pip install requests"},
         {"type": "copyText", "text": "~/myvenv/bin/python your_script.py"},
         {"type": "divider"},
+        {"type": "section", "title": "Distro layer, tap to copy"},
+        {"type": "text", "text": (
+            "Alpine, Ubuntu and Debian run through proot with fake root, "
+            "isolated rootfs storage and explicit home bind at /home/agt. "
+            "Extension copies exact commands. Terminal does install, "
+            "login and package manager work inside each distro.")},
+        {"type": "copyText", "text": "pkg install proot agt-distro agt-shell"},
+        {"type": "copyText", "text": "agt-shell-setup"},
+        {"type": "copyText", "text": "agt-distro list"},
+        {"type": "copyText", "text": "agt-distro install alpine"},
+        {"type": "copyText", "text": "agt-distro login alpine"},
+        {"type": "copyText", "text": "agt-distro proof alpine"},
+        {"type": "copyText", "text": "agt-distro install ubuntu"},
+        {"type": "copyText", "text": "agt-distro login ubuntu"},
+        {"type": "copyText", "text": "agt-distro proof ubuntu"},
+        {"type": "copyText", "text": "agt-distro install debian"},
+        {"type": "copyText", "text": "agt-distro login debian"},
+        {"type": "copyText", "text": "agt-distro proof debian"},
+        {"type": "copyText", "text": "agt-distro backup alpine"},
+        {"type": "copyText", "text": "agt-distro remove alpine"},
+        {"type": "divider"},
+        {"type": "section", "title": "Shell advancement, tap to copy"},
+        {"type": "text", "text": (
+            "Advanced bash profile gives native or distro prompt context, "
+            "persistent history, aliases, color, MANPATH, editor, UTF8, "
+            "completion for pkg, apt, dpkg, pip, agt-distro and git, plus "
+            "command not found guidance. Fresh terminal loads it after setup.")},
+        {"type": "copyText", "text": "agt-shell-setup && exec bash -l"},
+        {"type": "copyText", "text": "hash -r; exec bash -l"},
+        {"type": "copyText", "text": "command -v pkg apt dpkg pip python3 node agt-distro; pkg version; echo $PATH"},
+        {"type": "copyText", "text": "type ll; alias grep; echo $PS1; echo $EDITOR; echo $MANPATH"},
+        {"type": "copyText", "text": "tmux new -s agt"},
+        {"type": "copyText", "text": "pkg config"},
+        {"type": "copyText", "text": "pkg config maintainer-scripts prompt"},
+        {"type": "copyText", "text": "pkg source-list"},
+        {"type": "divider"},
         {"type": "collapsible",
-         "title": "Base catalog, index snapshot 23 Dec 2026",
+         "title": "Native catalog, index snapshot 24 Dec 2026",
          "open": False,
          "children": [
              {"type": "text", "text": (
@@ -127,7 +163,9 @@ def main():
             "Package payload paths stay inside the AGT prefix",
             "Package work is locked and runs at low priority",
             "Deployments, NovaBase, dashboard state and deliberate stops are not touched",
-            "Stable channel only here. Testing stays reserved for Developer Options later"]},
+            "Stable channel only here. Testing stays reserved for Developer Options later",
+            "Distro rootfs stays isolated, home bind is explicit at /home/agt",
+            "OpenSSH is unavailable in this build"]},
         {"type": "banner", "kind": "info", "text": (
             "Honest limit: this spec grammar has no shell action, no "
             "package action and no prefix file reader, so Extension "
@@ -137,14 +175,14 @@ def main():
     ]
     feature = {
         "id": "packages", "title": "Packages", "icon": "Squares",
-        "version": 2, "requires": {"addons": ["packages"]},
+        "version": 3, "requires": {"addons": ["packages"]},
         "nodes": nodes,
     }
     out = os.path.join(ROOT, "packages", "spec", "packages-feature.json")
     with open(out, "w", encoding="utf-8") as handle:
         json.dump(feature, handle, indent=1, sort_keys=True)
         handle.write("\n")
-    print("packages feature v2 catalog %d nodes %d bytes %d" % (
+    print("packages feature v3 catalog %d nodes %d bytes %d" % (
         len(catalog), len(nodes), os.path.getsize(out)))
     return 0
 

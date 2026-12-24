@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "which native AGT package",
+  "name": "which",
+  "payloadRoot": "../stage/which/usr",
+  "proof": "which --version",
+  "proofExpect": "which",
+  "version": "2.23"
+}

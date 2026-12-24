@@ -14,6 +14,24 @@ mobile redesign, no new mobile navigation.
 * Engine: `packages/pkg`, installed by the add on into the shared
   addons bin directory that already stands first in terminal PATH,
   and also published as the `agt-pkg` package into the prefix.
+  The add on also carries `agt-distro` and `agt-shell-setup`.
+* Distro layer: `packages/agt-distro` installs Alpine, Ubuntu and
+  Debian arm64 rootfs archives from pinned official or image
+  sources with sha256 refusal, isolated storage under AGT home,
+  proot fake root, explicit `/home/agt` bind, DNS, backup,
+  restore, remove and proof commands. Native AGT remains the
+  Termux style layer. Distro package managers run inside proot.
+* Shell layer: `packages/shell/agt-profile.sh` plus
+  `agt-shell-setup` wire persistent history, native or distro
+  prompt context, aliases, color, PATH, MANPATH, editor, UTF8,
+  completion for pkg, apt, dpkg, pip, agt-distro and git, job
+  control through bash, resize handling and command not found
+  guidance into home profile files idempotently.
+* Catalog scale: `packages/catalog-queue.json` is the recipe
+  queue ledger. Queue names are not catalog claims. A name is
+  catalog only when a package definition exists and the signed
+  index carries it. Failed recipes keep exact blocker text.
+  OpenSSH is unavailable in this build.
 * Index: `packages/repo`, signed Release plus Packages index,
   stable channel, served from the GitHub branch raw road at zero
   dollar cost. The trusted public key ships in the add on and in
@@ -49,12 +67,42 @@ mobile redesign, no new mobile navigation.
   any failure including maintainer script failure and command
   proof failure. Interrupted work recovers on the next run or
   through `pkg repair`.
-* Protected core packages cannot be removed. Package payloads
-  cannot write the package state, the dpkg database or the
-  trusted key, and every payload path is confined to the prefix,
-  so deployment folders, NovaBase data and dashboard state are
-  out of reach. Maintainer scripts run only for the audited
-  allowlist of base packages.
+* Protected core removal is refused by default because it can
+  break pkg, shell or distro tools. Owner override is explicit:
+  `pkg --allow-protected-core remove NAME`, shown in the plan.
+  Package payloads cannot write package state, the dpkg database,
+  trusted key or owner policy, and every payload path is confined
+  to the prefix, so deployment folders, NovaBase data and
+  dashboard state are out of reach of payload files. Maintainer
+  scripts are not name blocked. Signed index, checksum, plan
+  prompt, receipt and rollback govern them. Owner policy is
+  `pkg config maintainer-scripts prompt`, `allow` or `deny`.
+  Plan lines name maintainer scripts before confirmation.
+* User apt sources are owner controlled with `pkg source-add`,
+  `pkg source-list` and `pkg source-remove`. Native AGT is
+  bionic, so glibc Debian or Ubuntu binaries usually will not
+  run in the native layer. That is compatibility truth, not a
+  block. Use `agt-distro login debian` or `ubuntu` for distro
+  apt packages. Pip indexes, Alpine apk repositories and distro
+  apt repositories remain open roads.
+* App console and dashboard terminal spawn the same native login
+  bash, same home, same environment builder and same PTY road.
+  Root cause found: bootstrap `etc/profile` replaced spawn PATH
+  with prefix bin plus system paths, dropping addons bin, runtime
+  bins and home local bin. Web terminal worked after home profile
+  manually prepended addons bin. App console keeper sessions also
+  stay alive across profile or package changes, while dashboard
+  sessions close on disconnect or idle, so a stale app session can
+  keep old PATH and command hash after web terminal is fresh.
+  Fix: `agt-shell` package installs a new prefix `etc/profile`
+  that preserves spawn entries and normalizes PATH as addons bin,
+  prefix bin, home local bin, home bin, then existing runtime and
+  system entries. Home shell profile does the same normalization
+  and clears command hash. Parity reset inside an already open
+  app console is `hash -r; exec bash -l`.
+  PTY size is fixed at spawn in current APK code and resize is
+  not wired from app UI or dashboard page, so true resize proof
+  needs a minimal APK terminal change with owner approval.
 * One lock serializes package work and the engine lowers its own
   priority, so installs cannot starve the supervisor, tunnel,
   dashboard or NovaBase.
@@ -62,17 +110,42 @@ mobile redesign, no new mobile navigation.
   in `var/lib/agt-pkg/receipts`, the log in `var/log/agt-pkg.log`,
   and the shared queue file backs `pkg queue` cancel and retry.
 
-## Base set
+## Catalog snapshot 24 Dec 2026
 
-agt-pkg, ca-certificates, python 3.12.10 with pip 25.0.1 wheel, the exact version ensurepip in Python 3.12.10 names
-restored into ensurepip so pip and venv work at source, curl
-8.14.1, jq 1.7.1 native bionic, dpkg 1.22.22, apt 3.0.4, and the library
-packages they need. Python and curl payloads come from the
-proven bootstrap tree. jq and dpkg are cross compiled for the
-AGT prefix. When real apt and dpkg stand in the prefix, pkg
-delegates download to apt against the verified local mirror and
-says which engine ran. Before they land, the internal `.deb`
-engine runs and says so plainly.
+61 signed native packages. Batch 1 added tree, less, nano, grep,
+sed, gawk, diffutils, findutils, which, tar, gzip, make, wget,
+libevent, tmux, htop, rsync, zsh, zip, unzip, file, pkg-config,
+procps, netcat-openbsd, coreutils and vim to the earlier base:
+agt-pkg, agt-distro, agt-shell, proot, bash, busybox, git,
+nodejs, openssl, sqlite, ncurses, iconv, ca-certificates,
+python 3.12.10 with pip and venv, curl 8.14.1, jq 1.7.1,
+dpkg 1.22.22, apt 3.0.4 and library packages.
+
+Recipes and manifests live in `packages/recipes`. Stage trees are
+build output and stay out of git through `packages/.gitignore`.
+Python, curl, bash, busybox, git and nodejs payloads come from
+the proven bootstrap tree built for this prefix. Other tools are
+cross compiled with the Android NDK against bionic from official
+upstream sources. No Termux deb is lifted and no payload may
+carry the Termux prefix or host build paths. BusyBox package owns
+only sh and ash links, real packages replace applet paths, and
+removing a real tool restores the BusyBox applet link when
+BusyBox remains.
+
+Queue ledger holds 268 names: 61 catalog, 203 queued, 4 failed
+in batch 1. Failed exact blockers: perl and ruby not attempted
+in the timebox, fish needs pcre2 and gettext first, iputils
+needs meson and ninja host tools or a manual ping subset build.
+That is a scale road, not full Termux parity. Hundreds of recipes
+still need automated build cache, dependency closure and phone
+proof per package before parity can be claimed.
+
+When real apt and dpkg stand in the prefix, pkg delegates
+download to apt against the verified local mirror and says which
+engine ran. Before they land, the internal `.deb` engine runs
+and says so plainly. Apt mirror setup creates preferences,
+sources, trusted, lists, cache, log and prefix tmp directories
+with explicit Dir config, and signed direct fallback remains.
 
 ## Known limits of the spec road
 
@@ -98,6 +171,8 @@ APK change.
     python3 tools/packages/build_spec.py --base BASE.json \
       --out NEXT.json --device agt-xxxxxxxx
     python3 packages/tests/test_pkg.py
+    python3 packages/tests/test_distro_shell.py
+    python3 tools/packages/catalog_queue.py
 
 Run the repo build twice on first setup so the `agt-pkg`
 package carries the generated trusted public key. Later builds

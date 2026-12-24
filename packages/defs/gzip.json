@@ -1,0 +1,11 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "gzip native AGT package",
+  "name": "gzip",
+  "payloadRoot": "../stage/gzip/usr",
+  "proof": "gzip --version",
+  "proofExpect": "gzip",
+  "replaces": "busybox",
+  "version": "1.13"
+}
