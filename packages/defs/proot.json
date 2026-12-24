@@ -1,10 +1,13 @@
 {
-  "description": "PRoot user space chroot bind mount and fake root, pinned AGT binary sha256 fa10b1a7818c2f5b1dcb5834450570c368c9ecf66d31521509621b95c4538a45",
+  "description": "PRoot Termux fork 5.1.107.95 with Homedroid Android patches, user space chroot bind mount fake root, sha256 1e0074b4c718bc9f2e0e2c6f6e3d44f6b764db9144a696fb2c85c43f4b8e56cb",
   "filesFrom": {
-    "bin/proot": "native-binaries/proot-aarch64"
+    "bin/proot": "packages/proot/proot-aarch64",
+    "lib/proot-loader": "packages/proot/proot-loader",
+    "lib/proot-loader32": "packages/proot/proot-loader32",
+    "share/doc/proot/COPYING": "packages/proot/COPYING"
   },
   "name": "proot",
   "proof": "proot --version",
-  "proofExpect": "Copyright",
-  "version": "5.3.0+agt1"
+  "proofExpect": "5.1.107.95",
+  "version": "5.1.107.95+agt1"
 }

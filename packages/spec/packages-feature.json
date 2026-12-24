@@ -511,7 +511,7 @@
     {
      "label": "agt-distro",
      "type": "keyValue",
-     "value": "1.0.1"
+     "value": "1.0.2"
     },
     {
      "label": "agt-pkg",
@@ -746,7 +746,7 @@
     {
      "label": "proot",
      "type": "keyValue",
-     "value": "5.3.0+agt1"
+     "value": "5.1.107.95+agt1"
     },
     {
      "label": "python",

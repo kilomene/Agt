@@ -22,7 +22,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 PREFIX = "/data/data/com.novainc.agt/files/usr"
 DISTROS = {
     "alpine": {
@@ -560,6 +560,11 @@ def proot_command(name, command=None):
         "PROOT_TMP_DIR": tmp,
         "TMPDIR": "/tmp",
     }
+    for key, filename in (("PROOT_LOADER", "proot-loader"),
+                          ("PROOT_LOADER_32", "proot-loader32")):
+        loader = os.path.join(PREFIX, "lib", filename)
+        if os.path.isfile(loader) and os.access(loader, os.X_OK):
+            env[key] = loader
     return argv, env
 
 
