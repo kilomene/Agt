@@ -5,6 +5,6 @@
   "name": "eza",
   "payloadRoot": "../stage/eza/usr",
   "proof": "eza --version",
-  "proofExpect": "eza v0.23.5",
+  "proofExpect": "v0.23.5 [-git]",
   "version": "0.23.5"
 }

@@ -74,7 +74,7 @@ PKGS = {
  "eza": dict(ver="0.23.5", file="eza-v0.23.5.tar.gz",
    url="https://github.com/eza-community/eza/archive/refs/tags/v0.23.5.tar.gz",
    sha256="bbf179f2611c904014431740b559e8055276c12fcf978a7e31c271663548337f",
-   depends="", proof="eza --version", expect="eza v0.23.5",
+   depends="", proof="eza --version", expect="v0.23.5 [-git]",
    desc="eza modern ls replacement native AGT package"),
  "bind-tools": dict(ver="9.20.32", file="bind-9.20.32.tar.xz",
    url="https://downloads.isc.org/isc/bind9/9.20.32/bind-9.20.32.tar.xz",

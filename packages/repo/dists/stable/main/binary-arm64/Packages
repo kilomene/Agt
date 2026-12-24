@@ -193,10 +193,10 @@ Architecture: arm64
 Maintainer: Nova Inc
 Installed-Size: 1562
 Filename: pool/main/eza_0.23.5_arm64.deb
-Size: 761320
-SHA256: 04f21e4ca31c0bf54d3b7de9b6bd81a924d028850e89d1398cfb0d8fa71a49c6
+Size: 761326
+SHA256: 26ae0722c076edb46dd0d67ccc4e7eec425218fe186050c5ea984b37ca717340
 X-Agt-Proof: eza --version
-X-Agt-Proof-Expect: eza v0.23.5
+X-Agt-Proof-Expect: v0.23.5 [-git]
 Description: eza modern ls replacement native AGT package
 
 Package: fd
