@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 DEFAULT_PREFIX = "/data/data/com.novainc.agt/files/usr"
 DEFAULT_REPO = (
     "https://raw.githubusercontent.com/kilomene/Agt/"
@@ -1048,7 +1048,15 @@ class PackageManager:
 
     def dpkg_binary(self):
         path = os.path.join(self.prefix, "bin/dpkg")
-        return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+        if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+            return None
+        # The bootstrap ships a BusyBox dpkg applet symlink. That
+        # is not Debian dpkg and must never be delegated to.
+        if os.path.islink(path) and "busybox" in os.readlink(path):
+            return None
+        if os.path.getsize(path) < 100000:
+            return None
+        return path
 
     def engine_name(self):
         if self.apt_binary() and self.dpkg_binary():
@@ -1068,7 +1076,7 @@ class PackageManager:
             "DEBIAN_FRONTEND": "noninteractive",
         })
         result = subprocess.run(
-            argv, cwd=self.home if os.path.isdir(self.home) else self.prefix,
+            argv, cwd=os.path.join(self.prefix, "tmp"),
             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, timeout=timeout,
         )

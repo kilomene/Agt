@@ -54,7 +54,7 @@ second, no mobile redesign, no new mobile navigation.
 
 ## Base set
 
-agt-pkg, ca-certificates, python 3.12.10 with pip 26.3.1 wheel
+agt-pkg, ca-certificates, python 3.12.10 with pip 25.0.1 wheel, the exact version ensurepip in Python 3.12.10 names
 restored into ensurepip so pip and venv work at source, curl
 8.14.1, jq 1.7.1 native bionic, dpkg 1.22.22, apt 3.0.4, and the library
 packages they need. Python and curl payloads come from the

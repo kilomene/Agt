@@ -9,7 +9,7 @@
   "depends": "libffi, libsqlite3, libssl, libncurses, libexpat, libz, ca-certificates",
   "description": "Python 3.12 with pip and venv fixed at source",
   "filesFrom": {
-    "lib/python3.12/ensurepip/_bundled/pip-26.3.1-py3-none-any.whl": "packages/defs/payload/python/pip-26.3.1-py3-none-any.whl"
+    "lib/python3.12/ensurepip/_bundled/pip-25.0.1-py3-none-any.whl": "packages/defs/payload/python/pip-25.0.1-py3-none-any.whl"
   },
   "links": {
     "bin/python": "python3.12",
@@ -18,7 +18,7 @@
   },
   "name": "python",
   "proof": "python3 -m pip --version",
-  "proofExpect": "pip 26.3.1",
+  "proofExpect": "pip 25.0.1",
   "scripts": {
     "postinst": "#!/bin/sh\nset -e\n\"$PREFIX/bin/python3\" -m ensurepip --upgrade --default-pip\n"
   },
