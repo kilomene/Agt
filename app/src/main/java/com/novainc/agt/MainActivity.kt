@@ -93,11 +93,13 @@ import com.novainc.agt.features.shellOwnerFeature
 import com.novainc.agt.core.AgtService
 import com.novainc.agt.core.ConnectionState
 import com.novainc.agt.core.HeartbeatLog
+import com.novainc.agt.core.MemoryFormat
 import com.novainc.agt.core.NetworkMonitor
 import com.novainc.agt.core.Telemetry
 import com.novainc.agt.core.TelemetrySnapshot
 import com.novainc.agt.legs.DeskSupervisor
 import com.novainc.agt.legs.FirebaseLeg
+import com.novainc.agt.legs.LegLabels
 import com.novainc.agt.legs.TunnelLeg
 import com.novainc.agt.ui.AgentScreen
 import com.novainc.agt.ui.AgtCard
@@ -993,6 +995,7 @@ internal fun HomeScreen(
     val firebaseDetail by runtime.firebase.detail.collectAsState()
     val firebaseLatency by runtime.firebase.latencyMs.collectAsState()
     val deskState by runtime.deskSupervisor.state.collectAsState()
+    val deskDetail by runtime.deskSupervisor.detail.collectAsState()
     val linuxReady by runtime.linuxReady.collectAsState()
     val installing by runtime.installing.collectAsState()
     val installProgress by runtime.installProgress.collectAsState()
@@ -1225,31 +1228,37 @@ internal fun HomeScreen(
                 )
             }
             Spacer(Modifier.height(6.dp))
+            // Leg words come from LegLabels: waiting for
+            // activation or for a CPU pack is Waiting or Not
+            // shipped yet in amber, never Error. Error is
+            // only a leg that had what it needed and failed.
             LegRow(
                 IconKind.Cloud, "Cloudflare Tunnel", "Inbound reach, no open ports",
-                legStateLabel(tunnelLive, tunnelState == TunnelLeg.State.STARTING, tunnelState == TunnelLeg.State.ERROR),
+                legLabel(LegLabels.tunnel(tunnelState)),
                 formatLatency(tunnelLatency),
                 if (!tunnelLive && tunnelDetail.isNotEmpty()) tunnelDetail else null
             )
             LegDivider()
             LegRow(
                 IconKind.Flame, "Firebase", "Realtime doorbell for agent jobs",
-                legStateLabel(firebaseLive, false, firebaseState == FirebaseLeg.State.ERROR),
+                legLabel(LegLabels.firebase(firebaseState)),
                 formatLatency(firebaseLatency),
                 if (!firebaseLive && firebaseDetail.isNotEmpty()) firebaseDetail else null
             )
             LegDivider()
             LegRow(
                 IconKind.Database, "NovaBase", "The desk inside this app: mailbox, reports and specs",
-                legStateLabel(
-                    deskLive,
-                    deskState == DeskSupervisor.State.STARTING,
-                    deskState == DeskSupervisor.State.FAILED
-                ),
+                legLabel(LegLabels.desk(deskState)),
                 "",
-                if (deskState == DeskSupervisor.State.FAILED)
-                    "The desk failed to start. The app keeps retrying on its own."
-                else null
+                // The exact supervisor reason, never a generic
+                // retry line: FAILED shows why it failed,
+                // UNSUPPORTED shows the waiting pack words,
+                // STARTING shows the first start gate.
+                if (!deskLive) {
+                    deskDetail?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
             )
         }
 
@@ -1276,9 +1285,16 @@ internal fun HomeScreen(
                 )
                 TelemetryTile(
                     Modifier.weight(1f), IconKind.Memory,
-                    if (t != null) "${formatGb(t.memoryUsedGb)} / ${t.memoryTotalGb.toInt()} GB" else "...",
+                    // One decimal total, used coerced to at
+                    // most total: 1.4 / 1.9 GB, never the old
+                    // truncated 1.4 / 1 GB impossibility.
+                    if (t != null) MemoryFormat.tile(
+                        t.memoryUsedGb, t.memoryTotalGb
+                    ) else "...",
                     "MEMORY", AgtColors.Gold,
-                    if (t != null && t.memoryTotalGb > 0) (t.memoryUsedGb / t.memoryTotalGb).toFloat() else 0f
+                    if (t != null) MemoryFormat.fraction(
+                        t.memoryUsedGb, t.memoryTotalGb
+                    ) else 0f
                 )
                 TelemetryTile(
                     Modifier.weight(1f), IconKind.Storage,
@@ -1573,13 +1589,15 @@ internal fun HomeScreen(
     }
 }
 
-/** The legs card state word: Live, Starting, Waiting, Error, or Off. */
-private fun legStateLabel(live: Boolean, starting: Boolean, error: Boolean): Pair<String, Color> = when {
-    live -> "Live" to AgtColors.Emerald
-    error -> "Error" to AgtColors.Danger
-    starting -> "Starting" to AgtColors.Amber
-    else -> "Waiting" to AgtColors.Amber
-}
+/** Leg label word and color from the pure LegLabels tone:
+ * Live emerald, Waiting and Not shipped yet amber, Error
+ * danger. The mapping itself is unit tested in LegLabels. */
+private fun legLabel(label: LegLabels.Label): Pair<String, Color> =
+    label.text to when (label.tone) {
+        LegLabels.Tone.LIVE -> AgtColors.Emerald
+        LegLabels.Tone.WAITING -> AgtColors.Amber
+        LegLabels.Tone.ERROR -> AgtColors.Danger
+    }
 
 @Composable
 private fun LegDivider() {

@@ -235,6 +235,12 @@ object DeviceProfile {
         } else {
             RamTier.forTotalRamBytes(totalRamBytes)
         }
+        // The signed download road is per CPU: the manifest
+        // being published says nothing for a CPU with no pack
+        // on it, so x86_64 never reads download ready just
+        // because the armv7 pack exists.
+        val downloadForArch = downloadPublished &&
+            arch?.bootstrapViaManifest == true
         val storageOk = freeStorageBytes >=
             requiredFreeBytes(bootstrapPackBytes)
         val gate: BootstrapGate
@@ -247,7 +253,7 @@ object DeviceProfile {
                     DeviceArch.INSTALLABLE_ABIS.joinToString(", ") +
                     ")."
             }
-            !arch.bootstrapShipped && !downloadPublished -> {
+            !arch.bootstrapShipped && !downloadForArch -> {
                 gate = BootstrapGate.NOT_PUBLISHED
                 message = arch.notShippedMessage("Linux bootstrap")
                     ?: "Linux bootstrap is not published for " +

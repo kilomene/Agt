@@ -20,7 +20,10 @@ import java.util.Base64
  * Trust shape, same as the runtime and add-on roads: the
  * manifest carries a sha256 pin per pack and an Ed25519
  * signature over its canonical text, verified against the
- * Phoenix public key baked into the build. The URL is
+ * pkg signing key baked into the build
+ * (AgtConfig.BOOTSTRAP_MANIFEST_PUBLIC_KEY, the trusted.pub
+ * key). That is not the Phoenix job key, which verifies
+ * signed jobs and nothing here. The URL is
  * transport only. A manifest that does not verify, an entry
  * for another CPU, a version the build does not expect, a
  * non https URL or a checksum mismatch are all plain
@@ -71,7 +74,8 @@ object BootstrapManifest {
     /**
      * Verify the manifest signature, then choose the entry
      * for [arch]. [verify] is the Ed25519 check against the
-     * baked Phoenix key in production and a fake in tests.
+     * baked pkg manifest key in production and a fake in
+     * tests.
      * [expectedVersion] is the bootstrap version this build
      * installs; a pack for another version is refused so a
      * stale or future pack can never half install.
@@ -103,7 +107,7 @@ object BootstrapManifest {
         if (!verified) {
             return Choice.Refused(
                 "Bootstrap manifest signature did not verify " +
-                    "against the AGT key in this build. " +
+                    "against the pkg key in this build. " +
                     "Nothing was downloaded."
             )
         }

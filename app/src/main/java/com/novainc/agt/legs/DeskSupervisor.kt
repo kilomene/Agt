@@ -4,6 +4,7 @@ import android.content.Context
 import android.system.Os
 import com.novainc.agt.core.AgtConfig
 import com.novainc.agt.core.DeviceArch
+import com.novainc.agt.core.RamTier
 import com.novainc.agt.core.ResidualCounters
 import com.novainc.agt.linux.NativeLinux
 import kotlinx.coroutines.CoroutineScope
@@ -40,9 +41,13 @@ import java.util.zip.ZipInputStream
  *
  * Failure law: the desk is one component under the service, never
  * the service itself. Every failure in here is caught, recorded
- * as the FAILED state, and retried with the same backoff care the
- * deployment supervisor uses (1 second, doubling, capped at 30).
- * Nothing in this class throws into the service's start path.
+ * as the FAILED state with its exact reason in [detail], and
+ * retried on a backoff shaped by the phone RAM tier (full
+ * profile 1 second doubling to 30, lite gentler and capped at
+ * 120 seconds so a small phone is not spun). A desk whose CPU
+ * pack is not in the build is UNSUPPORTED, a waiting state
+ * with no retry loop, never FAILED. Nothing in this class
+ * throws into the service's start path.
  */
 class DeskSupervisor(
     val deskRoot: File,
@@ -77,16 +82,31 @@ class DeskSupervisor(
      * install finishes, and without this gate that race read as
      * a cryptic desk failure instead of a named wait. */
     private val firstStartPrerequisite: () -> String? = { null },
-    /** Why the desk cannot run on this phone at all, or
-     * null when it can. The desk binary ships for arm64
-     * only today, so on armeabi-v7a and x86_64 phones the
-     * supervisor reports this plain state once and starts
-     * no retry loop. Waiting cannot produce a desk binary
+    /** Why the desk cannot run on this phone in this
+     * build, or null when it can. Arm64 and armv7 desk
+     * bundles ship per CPU; x86_64 has no desk build, and
+     * an armv7 build whose desk-armv7.bundle asset CI did
+     * not stage waits for that pack. Either way the
+     * supervisor reports UNSUPPORTED once and starts no
+     * retry loop. Waiting cannot produce a desk binary
      * that is not in the APK, and the core shell, dashboard
      * and fleet pairing must not pay battery for it. */
     private val unsupportedReason: () -> String? = { null }
 ) {
-    enum class State { STOPPED, STARTING, RUNNING, FAILED }
+    enum class State {
+        STOPPED, STARTING, RUNNING, FAILED,
+        /** No desk pack for this CPU in this build. A plain
+         * waiting state, never an error. */
+        UNSUPPORTED
+    }
+
+    /** Retry and monitor pacing for one RAM tier. */
+    data class RetryProfile(
+        val initialBackoffMs: Long,
+        val maxBackoffMs: Long,
+        val monitorDelayLitMs: Long,
+        val monitorDelayDarkMs: Long
+    )
 
     fun interface BundleInstaller {
         /** Ensure the pinned bundle is extracted; return its dir. */
@@ -140,6 +160,13 @@ class DeskSupervisor(
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError
 
+    /** The exact supervisor detail for the legs card: the
+     * failure reason while FAILED, the waiting reason while
+     * UNSUPPORTED or gated on first start, null while the
+     * desk is up. Same flow as [lastError], named for the
+     * detail slot every leg exposes. */
+    val detail: StateFlow<String?> = _lastError
+
     @Volatile
     private var desired: Boolean = false
 
@@ -169,7 +196,7 @@ class DeskSupervisor(
             }
             if (unsupported != null) {
                 desired = false
-                _state.value = State.FAILED
+                _state.value = State.UNSUPPORTED
                 _lastError.value = unsupported
                 return
             }
@@ -431,6 +458,36 @@ class DeskSupervisor(
 
     companion object {
         /**
+         * Retry pacing by RAM tier. Full keeps the long
+         * standing shape exactly. Lite starts gentler,
+         * caps the failure backoff at 120 seconds, and
+         * monitors less often, because every desk restart
+         * attempt and health wake costs a small phone real
+         * battery and memory churn. Small sits between.
+         */
+        fun retryProfileForTier(tier: RamTier): RetryProfile =
+            when (tier) {
+                RamTier.LITE -> RetryProfile(
+                    initialBackoffMs = 5_000L,
+                    maxBackoffMs = 120_000L,
+                    monitorDelayLitMs = 15_000L,
+                    monitorDelayDarkMs = 300_000L
+                )
+                RamTier.SMALL -> RetryProfile(
+                    initialBackoffMs = 2_000L,
+                    maxBackoffMs = 60_000L,
+                    monitorDelayLitMs = 10_000L,
+                    monitorDelayDarkMs = 240_000L
+                )
+                RamTier.FULL -> RetryProfile(
+                    initialBackoffMs = 1_000L,
+                    maxBackoffMs = 30_000L,
+                    monitorDelayLitMs = 5_000L,
+                    monitorDelayDarkMs = 180_000L
+                )
+            }
+
+        /**
          * The desk process environment, one source for every
          * road that runs the desk binary: Android mode on, the
          * NovaBase v0.1.10 quiet profile on, and one Go
@@ -497,21 +554,53 @@ class DeskSupervisor(
             Os.symlink(dataDir.absolutePath, link.absolutePath)
         }
 
-        /** Production wiring: the bundle from the app assets, the
-         * setup and the server process through the app's native
-         * Linux machinery, health and collection checks through a
-         * raw desk client that answers to the stored secret. */
+        /** Production wiring: the desk bundle asset for
+         * this phone CPU from the app assets, the setup and
+         * the server process through the app native Linux
+         * machinery, health and collection checks through a
+         * raw desk client that answers to the stored secret.
+         * Retry pacing comes from the detected RAM tier, so
+         * a lite phone retries gentler than the owner phone.
+         * Armv7 is supported when its desk-armv7.bundle
+         * asset is present in the APK; when CI did not stage
+         * it, or on x86_64 where no desk build ships, the
+         * supervisor waits UNSUPPORTED in plain words. */
         fun create(context: Context, linux: NativeLinux): DeskSupervisor {
-            val root = File(context.applicationContext.filesDir, "desk")
+            val app = context.applicationContext
+            val root = File(app.filesDir, "desk")
             val credentialsStore = DeskCredentialsStore(root)
+            val arch = DeviceArch.select(
+                android.os.Build.SUPPORTED_ABIS?.toList()
+                    ?: emptyList()
+            )
+            // Bundle selection by CPU, never a guess: arm64
+            // desk.bundle with its pin unchanged, armv7
+            // desk-armv7.bundle with its own pin slot. An
+            // unsupported CPU never reaches the installer
+            // (unsupportedReason below gates start), so the
+            // arm64 fallback names only keep construction
+            // total.
+            val bundleAsset = arch?.deskBundleAsset
+                ?: AgtConfig.DESK_BUNDLE_ASSET
             val installer = AssetDeskBundleInstaller(
-                openBundle = {
-                    context.applicationContext.assets.open(AgtConfig.DESK_BUNDLE_ASSET)
-                },
+                openBundle = { app.assets.open(bundleAsset) },
                 deskRoot = root,
                 version = AgtConfig.DESK_BUNDLE_VERSION,
-                sha256 = AgtConfig.DESK_BUNDLE_SHA256
+                sha256 = arch?.deskBundleSha256
+                    ?: AgtConfig.DESK_BUNDLE_SHA256,
+                expectedElfMachine = arch?.elfMachine
+                    ?: NativeProvisioning.ELF_MACHINE_AARCH64,
+                expectedElfName = when (arch) {
+                    DeviceArch.ARMV7 -> "armeabi-v7a"
+                    else -> "AArch64"
+                }
             )
+            val tier = try {
+                linux.detectedDevice().tier
+            } catch (e: Exception) {
+                RamTier.FULL
+            }
+            val retry = retryProfileForTier(tier)
             val rawClient = NovaBaseLeg(
                 baseUrl = AgtConfig.DESK_BASE_URL,
                 credentialProvider = { credentialsStore.load() },
@@ -528,26 +617,27 @@ class DeskSupervisor(
                     linkDataDirWithOs(bundleDir, dataDir)
                 },
                 credentialsStore = credentialsStore,
+                monitorDelayMs = retry.monitorDelayLitMs,
+                initialBackoffMs = retry.initialBackoffMs,
+                maxBackoffMs = retry.maxBackoffMs,
                 monitorDelayProvider = {
-                    val pm = context.applicationContext
+                    val pm = app
                         .getSystemService(Context.POWER_SERVICE)
                         as? android.os.PowerManager
                     val lit = pm?.isInteractive ?: true
-                    val monitorMs = com.novainc.agt.core
-                        .CadencePolicy.deskMonitorMs(lit)
                     if (lit) {
-                        monitorMs
+                        retry.monitorDelayLitMs
                     } else {
                         com.novainc.agt.core.CadencePolicy
                             .alignedDelayMs(
                                 System.currentTimeMillis(),
-                                monitorMs,
+                                retry.monitorDelayDarkMs,
                                 5_500L
                             )
                     }
                 },
                 healthEveryCyclesProvider = {
-                    val pm = context.applicationContext
+                    val pm = app
                         .getSystemService(Context.POWER_SERVICE)
                         as? android.os.PowerManager
                     if (pm?.isInteractive ?: true) 6 else 2
@@ -556,15 +646,12 @@ class DeskSupervisor(
                     if (linux.isInstalled()) {
                         null
                     } else {
-                        "waiting for the built in Linux bootstrap " +
+                        "waiting for the Linux bootstrap " +
                             "to install before first desk setup"
                     }
                 },
                 unsupportedReason = {
-                    val arch = DeviceArch.select(
-                        android.os.Build.SUPPORTED_ABIS?.toList()
-                            ?: emptyList()
-                    )
+                    val asset = arch?.deskBundleAsset
                     when {
                         arch == null ->
                             "NovaBase desk cannot run on this " +
@@ -572,10 +659,37 @@ class DeskSupervisor(
                                 "on " +
                                 DeviceArch.INSTALLABLE_ABIS
                                     .joinToString(", ") + "."
-                        else -> arch.notShippedMessage("NovaBase desk")
+                        asset == null ->
+                            arch.notShippedMessage("NovaBase desk")
+                                ?: "NovaBase desk for " + arch.abi +
+                                " is not shipped in this build yet."
+                        !assetPresent(app, asset) ->
+                            if (arch == DeviceArch.ARMV7) {
+                                "Waiting for the armv7 NovaBase " +
+                                    "desk pack in this build. " +
+                                    "The core shell, dashboard " +
+                                    "and fleet pairing work " +
+                                    "meanwhile."
+                            } else {
+                                "NovaBase desk bundle is " +
+                                    "missing from this build."
+                            }
+                        else -> null
                     }
                 }
             )
+        }
+
+        /** True when [asset] sits at the APK assets root.
+         * Listing names only, the bundle bytes are never
+         * opened just to answer presence. */
+        private fun assetPresent(
+            context: Context,
+            asset: String
+        ): Boolean = try {
+            context.assets.list("")?.contains(asset) == true
+        } catch (e: Exception) {
+            false
         }
     }
 }
@@ -649,16 +763,26 @@ class DeskCredentialsStore(private val root: File) {
 /**
  * Extract the desk bundle asset into bundles/<version> under the
  * desk root, staged first and swapped into place, exactly the
- * Linux bootstrap's install shape. The asset bytes are verified
- * against the sha256 pin before a single file lands; an existing
- * extraction whose marker carries the same version and pin is
- * trusted as installed and left alone.
+ * Linux bootstrap's install shape. When [sha256] is a real
+ * 64 hex pin, the asset bytes are verified against it before
+ * a single file lands. While the armv7 pin still reads the
+ * pending placeholder, no pin is claimed: the zip structure
+ * must parse, carry a novabase entry, and that binary must be
+ * an ELF for [expectedElfMachine] (the phone CPU), proved
+ * before the swap. The bundle rides inside the signed APK
+ * either way. An existing extraction whose marker carries
+ * the same version and pin value is trusted as installed
+ * after the same ELF proof, so filling the real pin later
+ * forces one clean re-extract.
  */
 class AssetDeskBundleInstaller(
     private val openBundle: () -> InputStream,
     private val deskRoot: File,
     private val version: String,
-    private val sha256: String
+    private val sha256: String,
+    private val expectedElfMachine: Int =
+        NativeProvisioning.ELF_MACHINE_AARCH64,
+    private val expectedElfName: String = "AArch64"
 ) : DeskSupervisor.BundleInstaller {
 
     override fun ensureBundle(): File {
@@ -679,21 +803,28 @@ class AssetDeskBundleInstaller(
             }
         }
         val assetBytes = openBundle().use { it.readBytes() }
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(assetBytes).joinToString("") { "%02x".format(it) }
-        if (digest != sha256) {
-            throw IllegalStateException(
-                "desk bundle checksum mismatch: the packaged desk " +
-                    "does not match its pin"
-            )
+        if (isSha256Pin(sha256)) {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(assetBytes)
+                .joinToString("") { "%02x".format(it) }
+            if (digest != sha256.lowercase()) {
+                throw IllegalStateException(
+                    "desk bundle checksum mismatch: the packaged " +
+                        "desk does not match its pin"
+                )
+            }
         }
         val staging = File(bundlesRoot, ".staging-" + UUID.randomUUID().toString())
         staging.mkdirs()
         try {
+            var entryCount = 0
+            var sawNovabase = false
             ZipInputStream(assetBytes.inputStream()).use { zip ->
                 val buffer = ByteArray(8192)
                 while (true) {
                     val entry = zip.nextEntry ?: break
+                    entryCount++
+                    if (entry.name == "novabase") sawNovabase = true
                     val out = File(staging, entry.name)
                     check(
                         out.canonicalPath == staging.canonicalPath ||
@@ -719,9 +850,24 @@ class AssetDeskBundleInstaller(
                     zip.closeEntry()
                 }
             }
-            // The bundle pin proves the bytes; this proves the
-            // extracted desk can actually run on this phone
-            // before it is swapped into place as installed.
+            // Zip structure proof, the half that stands even
+            // while the armv7 pin is pending: a readable zip
+            // carrying the desk binary, never an empty or
+            // foreign asset swapped in as installed.
+            if (entryCount == 0) {
+                throw IllegalStateException(
+                    "desk bundle is not a readable zip bundle"
+                )
+            }
+            if (!sawNovabase) {
+                throw IllegalStateException(
+                    "novabase binary missing from the desk bundle"
+                )
+            }
+            // The bundle pin proves the bytes when one is
+            // held; this proves the extracted desk can
+            // actually run on this phone CPU before it is
+            // swapped into place as installed.
             proveDeskBinary(File(staging, "novabase"))
             File(staging, MARKER).writeText("$version\n$sha256\n")
             target.deleteRecursively()
@@ -737,10 +883,11 @@ class AssetDeskBundleInstaller(
     }
 
     /** Prove the extracted desk binary: present, non empty,
-     * really AArch64, and executable, repairing the exec bit
-     * when the file is otherwise sound. Anything else throws
-     * in exact words so the supervisor reports the true fault
-     * instead of a bare failed start. */
+     * really an ELF for this phone CPU, and executable,
+     * repairing the exec bit when the file is otherwise
+     * sound. Anything else throws in exact words so the
+     * supervisor reports the true fault instead of a bare
+     * failed start. */
     private fun proveDeskBinary(binary: File) {
         if (!binary.isFile || binary.length() == 0L) {
             throw IllegalStateException(
@@ -748,11 +895,14 @@ class AssetDeskBundleInstaller(
             )
         }
         val machine = NativeProvisioning.elfMachine(binary)
-        if (machine != NativeProvisioning.ELF_MACHINE_AARCH64) {
+        if (machine != expectedElfMachine) {
             throw IllegalStateException(
                 "novabase binary in the desk bundle is not an " +
-                    "AArch64 ELF" +
-                    (machine?.let { " (ELF machine $it)" } ?: "")
+                    expectedElfName + " ELF" +
+                    (machine?.let {
+                        " (ELF machine $it, wanted " +
+                            expectedElfMachine + ")"
+                    } ?: "")
             )
         }
         if (!binary.canExecute()) {
@@ -767,6 +917,14 @@ class AssetDeskBundleInstaller(
 
     companion object {
         const val MARKER = ".agt-desk-bundle"
+
+        /** True only for a real sha256 pin: 64 hex chars.
+         * The pending placeholder and any other value mean
+         * no pin is held and none is claimed. */
+        fun isSha256Pin(value: String): Boolean =
+            value.length == 64 &&
+                value.all { it in '0'..'9' || it in 'a'..'f' ||
+                    it in 'A'..'F' }
     }
 }
 
@@ -820,8 +978,9 @@ class NativeDeskFirstStartSetup(
  * (NativeProvisioning.deskServeCommand), logging to the desk log
  * beside its data through the same bounded rotating sink every
  * native process uses. It deliberately does not ride the Linux
- * bootstrap shell: the desk binary is a static AArch64
- * executable, and on a fresh phone the bootstrap install is the
+ * bootstrap shell: the desk binary is a static executable
+ * for this phone CPU, and on a fresh phone the bootstrap
+ * install is the
  * one thing still in flight when the desk first starts, so a
  * bash dependency here turned that ordinary race into a failed
  * desk. Only the first start setup still uses the shell, to

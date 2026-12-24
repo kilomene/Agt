@@ -1,8 +1,9 @@
 package com.novainc.agt.legs
 
 import android.content.Context
-import com.novainc.agt.core.AgtConfig
 import com.novainc.agt.core.CadencePolicy
+import com.novainc.agt.core.DetailText
+import com.novainc.agt.core.TunnelIdentity
 import com.novainc.agt.core.ResidualCounters
 import com.novainc.agt.linux.BoundedPump
 import com.novainc.agt.linux.ProcessGuard
@@ -26,8 +27,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Termux stack used, so the public address keeps working. The
  * cloudflared binary ships as a native library and runs under
  * PRoot with prepared resolver files, the bench proven road
- * described in TunnelPlan. The token is baked into the build
- * and passed through the environment, never printed.
+ * described in TunnelPlan. The token arrives from
+ * AgtRuntime.tunnelToken, which gates identity through
+ * TunnelIdentity: this node own activated token, or the
+ * baked shared owner token in the redmi10c flavor only.
+ * A fresh Universal node hands this leg an empty token
+ * and the leg waits for pairing. It never spawns
+ * cloudflared on another phone tunnel identity. The
+ * token passes through the environment, never printed.
  *
  * Identity and truth rules for this leg:
  * Every start takes a new generation number. The reader, the
@@ -56,13 +63,21 @@ class TunnelLeg(
     },
     private val onDrop: ((TunnelPlan.Protocol) -> Unit)? = null,
     private val onReconnect: ((TunnelPlan.Protocol, Long) -> Unit)? = null,
-    // The hostname this node's tunnel answers as. A node that
-    // activated itself carries its own family dashboard
-    // hostname. Until then the shared legacy hostname stands,
-    // so the live phone keeps its current address untouched.
-    private val hostnameProvider: () -> String = { AgtConfig.TUNNEL_HOSTNAME }
+    // The hostname this node's tunnel answers as, supplied
+    // gated by the caller through TunnelIdentity: the node
+    // own activated hostname, the shared legacy hostname in
+    // the redmi10c owner flavor only, else empty. The safe
+    // default is empty, never the shared owner hostname, so
+    // a construction site that forgets the provider cannot
+    // claim another phone address.
+    private val hostnameProvider: () -> String = { "" }
 ) {
-    enum class State { OFF, STARTING, CONNECTED, ERROR, NOT_CONFIGURED }
+    enum class State {
+        OFF, STARTING, CONNECTED, ERROR, NOT_CONFIGURED,
+        /** This CPU tunnel build is not in the APK. A plain
+         * waiting state, never an error and never retried. */
+        NOT_SHIPPED
+    }
 
     private val _state = MutableStateFlow(State.OFF)
     val state: StateFlow<State> = _state
@@ -286,16 +301,23 @@ class TunnelLeg(
         if (old != null) destroyProven(old)
         if (!generation.isCurrent(gen)) return
         if (token.isBlank()) {
+            // No tunnel of this node own yet. No cloudflared
+            // spawn and no retry loop: pairing and activation
+            // restart this leg with the node own token the
+            // moment one is issued. The baked shared token
+            // is never substituted here, TunnelIdentity
+            // already refused it for this flavor.
             _state.value = State.NOT_CONFIGURED
-            _detail.value =
-                "This build carries no tunnel token. CI bakes it from the repo secret."
+            _detail.value = TunnelIdentity.WAITING_DETAIL
+            _connectionCount.value = 0
             return
         }
         val bin = binary()
         val prootBin = prootBinary()
         // Fresh install proof, not a bare exists() check: the
         // binaries must be present, executable and really
-        // AArch64, and the phone architecture must be one the
+        // this phone CPU ELF, and the architecture must be
+        // one the
         // build carries. A failure here used to be terminal
         // (state ERROR, nothing ever re-asked), so a fresh
         // install whose native extraction had not landed, or an
@@ -309,7 +331,6 @@ class TunnelLeg(
             NativeProvisioning.TUNNEL_BINARIES
         )
         if (!NativeProvisioning.allOk(proof)) {
-            _state.value = State.ERROR
             if (proof.any {
                     it.problem ==
                         NativeProvisioning.Problem.NOT_SHIPPED_FOR_ARCH ||
@@ -320,14 +341,20 @@ class TunnelLeg(
                 // This phone CPU tunnel build is not in the
                 // APK yet. Retrying cannot change that, so
                 // the leg waits in plain words and burns no
-                // battery. Core shell and fleet pairing are
-                // unaffected. An update carrying this CPU
+                // battery. Not shipped is a waiting state,
+                // never Error. Core shell and fleet pairing
+                // are unaffected. An update carrying this CPU
                 // native build starts the tunnel on its own.
+                _state.value = State.NOT_SHIPPED
                 _detail.value = NativeProvisioning.summary(proof)
                 appendTunnelLog(_detail.value)
                 return
             }
-            _detail.value = NativeProvisioning.summary(proof) + "; retrying"
+            _state.value = State.ERROR
+            _detail.value = DetailText.cap(
+                NativeProvisioning.summary(proof)
+                    .removeSuffix(".") + "; retrying."
+            )
             appendTunnelLog(_detail.value)
             val waitMs = restartBackoffMs
             restartBackoffMs = TunnelPlan.nextBackoffMs(restartBackoffMs)
@@ -346,7 +373,7 @@ class TunnelLeg(
         _connectionCount.value = 0
         probeFailures = 0
         _state.value = State.STARTING
-        _detail.value = "Starting tunnel to ${hostnameProvider()}"
+        _detail.value = startingDetail()
         scope.launch(Dispatchers.IO) {
             launchGeneration(scope, token, gen, protocol, bin, prootBin)
         }
@@ -408,8 +435,7 @@ class TunnelLeg(
                             restartBackoffMs = TunnelPlan.RESTART_FIRST_MS
                             probeFailures = 0
                             _state.value = State.CONNECTED
-                            _detail.value =
-                                "Connected as ${hostnameProvider()}"
+                            _detail.value = connectedDetail()
                             if (verdict.reconnectMs > 0L) {
                                 try {
                                     onReconnect?.invoke(protocol, verdict.reconnectMs)
@@ -516,8 +542,7 @@ class TunnelLeg(
                         _state.value == State.STARTING
                     ) {
                         _state.value = State.CONNECTED
-                        _detail.value =
-                            "Connected as ${hostnameProvider()}"
+                        _detail.value = connectedDetail()
                         probeFailures = 0
                     }
                     val probe = ResidualCounters.timed("tunnel.probe") {
@@ -688,6 +713,24 @@ class TunnelLeg(
         }
     }
 
+    private fun startingDetail(): String {
+        val hostname = hostnameProvider()
+        return if (hostname.isBlank()) {
+            "Starting tunnel"
+        } else {
+            "Starting tunnel to $hostname"
+        }
+    }
+
+    private fun connectedDetail(): String {
+        val hostname = hostnameProvider()
+        return if (hostname.isBlank()) {
+            "Connected"
+        } else {
+            "Connected as $hostname"
+        }
+    }
+
     fun stop() {
         stopped = true
         generation.invalidate()
@@ -697,7 +740,9 @@ class TunnelLeg(
         process = null
         if (old != null) destroyProven(old)
         _connectionCount.value = 0
-        if (_state.value != State.NOT_CONFIGURED) {
+        if (_state.value != State.NOT_CONFIGURED &&
+            _state.value != State.NOT_SHIPPED
+        ) {
             _state.value = State.OFF
             _detail.value = ""
         }

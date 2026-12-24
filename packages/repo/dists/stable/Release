@@ -2,8 +2,9 @@ Origin: Nova Inc
 Label: AGT Packages
 Suite: stable
 Codename: stable
-Architectures: arm64
+Architectures: arm64 armhf
 Components: main
 Description: Signed AGT package index for the native prefix
 SHA256:
  ddaa0b11a621a1905fc3ecc6214bc5b8257fe3e08fad352536137c8a19354060 26569 main/binary-arm64/Packages
+ 564ad5fe5730e32e641e85dfe4fcca682e935f6132940e0fe0bfde648e929a2d 8376 main/binary-armhf/Packages

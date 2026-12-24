@@ -2,16 +2,19 @@
 """AGT distro manager: Alpine, Ubuntu and Debian through proot.
 
 Native AGT stays the Termux style layer. This manager adds the
-proot-distro style layer: official arm64 rootfs archives, pinned
-checksums, isolated storage under AGT home, fake root through
-proot, explicit home bind, DNS, clean exit back to AGT bash.
-No Android root required. No SSH package road is provided.
+proot-distro style layer: official rootfs archives for this
+phone CPU, arm64 on 64 bit ARM and armhf on 32 bit ARMv7,
+pinned checksums, isolated storage under AGT home, fake root
+through proot, explicit home bind, DNS, clean exit back to
+AGT bash. No Android root required. No SSH package road is
+provided.
 """
 import argparse
 import contextlib
 import hashlib
 import json
 import os
+import platform
 import resource
 import shlex
 import shutil
@@ -23,7 +26,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 PREFIX = "/data/data/com.novainc.agt/files/usr"
 DISTROS = {
     "alpine": {
@@ -92,8 +95,93 @@ DISTROS = {
 }
 
 
+# 32 bit ARMv7 rootfs road. Same distros, same proof road,
+# armhf archives. Pins read from the official checksum files
+# on 2026-12-24: Alpine alpine-minirootfs-3.25.1-armhf.tar.gz
+# .sha256 beside the archive, Ubuntu SHA256SUMS in the 24.04
+# release directory, Debian SHA256SUMS in the linuxcontainers
+# build directory. Sizes are the official Content-Length.
+DISTROS_ARMV7 = {
+    "alpine": dict(
+        DISTROS["alpine"],
+        label="Alpine Linux 3.25.1 armhf",
+        url="https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/armhf/alpine-minirootfs-3.25.1-armhf.tar.gz",
+        sha256="f121bcc576fe79dbf215102fbf329b199cc3e82d05e21de1e09618adff80ae30",
+        download_bytes=3455281,
+    ),
+    "ubuntu": dict(
+        DISTROS["ubuntu"],
+        label="Ubuntu Base 24.04.5 LTS armhf",
+        url="https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-armhf.tar.gz",
+        sha256="4fcee4d278f1c5232e085a021a85e4c6cef3853557a88d98ff380b5e5d5841bb",
+        download_bytes=27120839,
+    ),
+    "debian": dict(
+        DISTROS["debian"],
+        label="Debian 13 trixie armhf",
+        version="13 trixie 20261224_05:55",
+        url="https://images.linuxcontainers.org/images/debian/trixie/armhf/default/20261224_05%3A55/rootfs.tar.xz",
+        sha256="4ba250a60045231267737c0c7183522176ff3a497b196b6e0a8b89e65a366122",
+        download_bytes=83672420,
+    ),
+}
+
+DISTROS_BY_ARCH = {"arm64": DISTROS, "armhf": DISTROS_ARMV7}
+MACHINE_TO_ARCH = {
+    "aarch64": "arm64", "arm64": "arm64",
+    "armv7l": "armhf", "armv8l": "armhf", "armhf": "armhf",
+}
+
+
 class DistroError(Exception):
     pass
+
+
+def detect_arch(machine=None, environ=None):
+    """This phone rootfs architecture, arm64 or armhf.
+
+    AGT_DISTRO_ARCH wins when set, which is how tests pick a
+    road on a build host. An unknown CPU is a plain refusal,
+    never a silent arm64 rootfs that cannot run.
+    """
+    environ = os.environ if environ is None else environ
+    override = (environ.get("AGT_DISTRO_ARCH") or "").strip().lower()
+    if override:
+        if override in DISTROS_BY_ARCH:
+            return override
+        raise DistroError(
+            "AGT_DISTRO_ARCH names an unknown architecture: " + override
+            + " (known: arm64, armhf)")
+    name = (machine or platform.machine() or "").strip().lower()
+    arch = MACHINE_TO_ARCH.get(name)
+    if arch is None:
+        raise DistroError(
+            "no distro rootfs road for this CPU (" + (name or "unknown")
+            + ") yet. Alpine, Ubuntu and Debian rootfs archives "
+            "ship for arm64 and armhf phones.")
+    return arch
+
+
+def distro_info(name, arch=None):
+    """Rootfs record for one distro on this phone CPU."""
+    name = normalize_distro_name(name)
+    table = DISTROS_BY_ARCH[arch or detect_arch()]
+    if name not in table:
+        raise DistroError(
+            "unknown distro: " + name
+            + " (choose alpine, ubuntu or debian)")
+    return table[name]
+
+
+def _shell_for(name):
+    # Shell path is the same on both arch roads. Configure
+    # also runs on build hosts in tests, where CPU detection
+    # rightly refuses, so fall back to the arm64 record for
+    # the shell name only, never for a rootfs download.
+    try:
+        return distro_info(name)["shell"]
+    except DistroError:
+        return DISTROS[normalize_distro_name(name)]["shell"]
 
 
 DISTRO_ALIASES = {
@@ -415,7 +503,7 @@ def configure(name, root):
         "export AGT_DISTRO=%s\n"
         "alias ll='ls -alF' la='ls -A' grep='grep --color=auto'\n"
         "PS1='[agt:%s] \\w \\$ '\n"
-    ) % (DISTROS[name]["shell"], name, name)
+    ) % (_shell_for(name), name, name)
     write_text(os.path.join(root, "etc/profile.d/agt-distro.sh"), profile)
     write_text(os.path.join(root, "root/.bashrc"), profile)
     write_text(os.path.join(root, "root/.profile"), profile)
@@ -465,12 +553,14 @@ def configure(name, root):
 
 def save_meta(name, extra=None):
     name = normalize_distro_name(name)
+    info = distro_info(name)
     meta = {
         "name": name,
-        "label": DISTROS[name]["label"],
-        "version": DISTROS[name]["version"],
-        "url": DISTROS[name]["url"],
-        "sha256": DISTROS[name]["sha256"],
+        "arch": detect_arch(),
+        "label": info["label"],
+        "version": info["version"],
+        "url": info["url"],
+        "sha256": info["sha256"],
         "installedAt": int(time.time()),
         "rootfs": rootfs_dir(name),
     }
@@ -487,7 +577,7 @@ def installed(name):
 
 def install(name, force=False, archive_override=None, sha_override=None):
     name = normalize_distro_name(name)
-    info = DISTROS[name]
+    info = distro_info(name)
     if installed(name) and not force:
         print("%s already installed at %s (%s)" % (name, rootfs_dir(name), human(tree_size(rootfs_dir(name)))))
         return 0
@@ -561,9 +651,12 @@ def install(name, force=False, archive_override=None, sha_override=None):
 
 
 def find_proot():
+    native_lib = os.environ.get("AGT_NATIVE_LIB_DIR") or ""
     candidates = [
         os.environ.get("AGT_PROOT"),
         os.path.join(PREFIX, "bin/proot"),
+        os.path.join(native_lib, "libproot.so") if native_lib else None,
+        "/data/data/com.novainc.agt/lib/libproot.so",
         "/data/user/0/com.novainc.agt/files/addons/bin/proot",
         shutil.which("proot"),
     ]
@@ -591,7 +684,7 @@ def proot_command(name, command=None):
         "-b", home_dir() + ":/home/agt",
         "-w", "/root",
     ]
-    shell = DISTROS[name]["shell"]
+    shell = distro_info(name)["shell"]
     if command:
         argv += [shell, "-lc", command]
     else:
@@ -609,12 +702,47 @@ def proot_command(name, command=None):
         "PROOT_TMP_DIR": tmp,
         "TMPDIR": "/tmp",
     }
+    env.update(loader_env())
+    return argv, env
+
+
+def loader_env(arch=None, prefix=None):
+    """PROOT_LOADER road per host CPU.
+
+    Arm64 host: proot-loader serves 64 bit guests and
+    proot-loader32 serves 32 bit guests, both in prefix lib.
+    Armv7 host: the only loader is the 32 bit one built with
+    the armeabi-v7a proot. It stands in prefix lib as
+    proot-loader32 from the bootstrap pack, or in the app
+    native library dir as libprootloader32.so from the APK.
+    Both loader variables point at that one file, because a
+    32 bit proot has no 64 bit guest road to serve.
+    """
+    arch = arch or detect_arch()
+    prefix = prefix or PREFIX
+    env = {}
+    if arch == "armhf":
+        native_lib = os.environ.get("AGT_NATIVE_LIB_DIR") or ""
+        candidates = [
+            os.path.join(prefix, "lib", "proot-loader32"),
+            os.path.join(prefix, "lib", "proot-loader"),
+            os.path.join(native_lib, "libprootloader32.so")
+            if native_lib else None,
+            "/data/data/com.novainc.agt/lib/libprootloader32.so",
+        ]
+        for loader in candidates:
+            if loader and os.path.isfile(loader) \
+                    and os.access(loader, os.X_OK):
+                env["PROOT_LOADER"] = loader
+                env["PROOT_LOADER_32"] = loader
+                break
+        return env
     for key, filename in (("PROOT_LOADER", "proot-loader"),
                           ("PROOT_LOADER_32", "proot-loader32")):
-        loader = os.path.join(PREFIX, "lib", filename)
+        loader = os.path.join(prefix, "lib", filename)
         if os.path.isfile(loader) and os.access(loader, os.X_OK):
             env[key] = loader
-    return argv, env
+    return env
 
 
 def run_distro(name, command=None):
@@ -631,7 +759,7 @@ def run_distro(name, command=None):
             resource.setrlimit(resource.RLIMIT_CPU, (limit, limit + 5))
         except (ValueError, OSError):
             pass
-    print("Entering %s through proot. Exit returns to AGT bash." % DISTROS[name]["label"], flush=True)
+    print("Entering %s through proot. Exit returns to AGT bash." % distro_info(name)["label"], flush=True)
     if command:
         result = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL)
     else:
@@ -670,7 +798,7 @@ def exec_distro(name, argv):
 
 def list_distros():
     for name in ("alpine", "ubuntu", "debian"):
-        info = DISTROS[name]
+        info = distro_info(name)
         if installed(name):
             print("%s\t%s\tinstalled\t%s\t%s" % (
                 name, info["version"], human(tree_size(rootfs_dir(name))), rootfs_dir(name)))
@@ -722,7 +850,7 @@ def restore(name, archive):
         expected = open(sidecar, encoding="utf-8").read().split()[0]
         verify_checksum(archive, expected)
         print("Backup checksum verified")
-    disk_guard(DISTROS[name]["expanded_estimate"])
+    disk_guard(distro_info(name)["expanded_estimate"])
     staging_base = os.path.join(data_root(), name + ".restore-staging")
     if os.path.exists(staging_base):
         shutil.rmtree(staging_base)
@@ -813,7 +941,7 @@ def main(argv=None):
             print("%s repaired: DNS, profile, apt config and one source shape" % args.name)
             return 0
         if args.command == "proof":
-            script = "set -e; " + "; ".join(DISTROS[args.name]["proof"])
+            script = "set -e; " + "; ".join(distro_info(args.name)["proof"])
             return run_distro(args.name, script)
         if args.command == "remove":
             return remove(args.name, assume_yes=args.yes)

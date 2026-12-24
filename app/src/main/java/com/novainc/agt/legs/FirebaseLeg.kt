@@ -219,7 +219,10 @@ class FirebaseLeg(
                 val expiry = if (custom.isBlank()) null else tokenExpiryMs(custom)
                 if (custom.isBlank() || (expiry != null && System.currentTimeMillis() > expiry)) {
                     _state.value = State.NOT_CONFIGURED
-                    _detail.value = "Waiting for this node Firebase key. Activation issues and renews it on its own."
+                    _detail.value = "Waiting for this node Firebase key. " +
+                        "Pair this phone from the family screen, " +
+                        "activation then issues and renews its key. " +
+                        "Poll road carries jobs meanwhile."
                     // Waiting for a key follows the same
                     // screen aware cadence. The key itself
                     // still lands instantly through
@@ -365,11 +368,23 @@ class FirebaseLeg(
         val body = JsonObject().apply {
             addProperty("online", true)
             addProperty("lastSeen", System.currentTimeMillis())
+            // Presence carries this node own hostname only.
+            // The shared legacy hostname is the owner Redmi
+            // tunnel identity: redmi10c flavor only, through
+            // the same TunnelIdentity gate the tunnel leg
+            // runs, never a fresh Universal node claim.
             addProperty(
                 "hostname",
-                nodeHostname
-                    ?.takeIf { it.isNotBlank() }
-                    ?: AgtConfig.TUNNEL_HOSTNAME
+                com.novainc.agt.core.TunnelIdentity.hostname(
+                    nodeHostname = nodeHostname,
+                    sharedHostname = AgtConfig.TUNNEL_HOSTNAME,
+                    flavorName =
+                        com.novainc.agt.BuildConfig.FLAVOR_NAME,
+                    isNodeHostname = {
+                        com.novainc.agt.activation.NodeActivation
+                            .isNodeHostname(it)
+                    }
+                )
             )
             add("telemetry", telemetry)
         }

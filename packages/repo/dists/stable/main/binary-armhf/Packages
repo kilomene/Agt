@@ -1,0 +1,273 @@
+Package: agt-distro
+Version: 1.0.8
+Architecture: armhf
+Maintainer: Nova Inc
+Depends: proot, python, ca-certificates, busybox
+Installed-Size: 37
+Filename: pool/main/agt-distro_1.0.8_armhf.deb
+Size: 11518
+SHA256: a589c380a41923c1a24375b2c032bf48f75282f6f8da18edc7b8d350f2c1412d
+X-Agt-Road: native
+X-Agt-Proof: agt-distro --version
+X-Agt-Proof-Expect: agt-distro 1.0.8
+Description: AGT core distro manager for Alpine Ubuntu Debian through proot, arm64 and armhf rootfs roads, apt-distro and proot-distro aliases included
+
+Package: agt-pkg
+Version: 1.1.5
+Architecture: armhf
+Maintainer: Nova Inc
+Depends: python, ca-certificates, agt-distro
+Installed-Size: 147
+Filename: pool/main/agt-pkg_1.1.5_armhf.deb
+Size: 36374
+SHA256: 84938dc7bc61cc225f1074ccacd54c9098e559372fd6deeeb410a85034b8c2a6
+X-Agt-Road: native
+X-Agt-Proof: pkg version
+X-Agt-Proof-Expect: agt-pkg 1.1.5
+Description: AGT core pkg signed package manager with armhf lite catalog and universal Alpine Ubuntu Debian PyPI npm roads per CPU
+
+Package: agt-shell
+Version: 1.0.4
+Architecture: armhf
+Maintainer: Nova Inc
+Depends: bash, python
+Installed-Size: 10
+Filename: pool/main/agt-shell_1.0.4_armhf.deb
+Size: 4034
+SHA256: 43824fb0cf2411b530322da2a9f41bd5e2851fbfca2b48a6371937d3954b76e6
+X-Agt-Road: native
+X-Agt-Proof: agt-shell-setup --version
+X-Agt-Proof-Expect: agt-shell 1.0.4
+Description: AGT core shell profile completion history prompt aliases setup and login PATH parity
+
+Package: apt
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Depends: dpkg, ca-certificates
+Installed-Size: 4
+Filename: pool/main/apt_1.0.0+agtarmhf1_armhf.deb
+Size: 2478
+SHA256: e29c1637103ef335891c49fae035ff2f64005f7bc1380e50e285aba55c25e79a
+X-Agt-Road: apk
+X-Agt-Alpine-Package: apt
+X-Agt-Proof: apt-get --version
+X-Agt-Proof-Expect: apt
+X-Agt-Maintainer-Scripts: postinst
+Description: APT package tool, armhf lite road through Alpine apk community. pkg stays the signed install road
+
+Package: bash
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Depends: busybox
+Installed-Size: 1
+Filename: pool/main/bash_1.0.0+agtarmhf1_armhf.deb
+Size: 2270
+SHA256: 012a4b4d0862ee4572f024765f89cea098306b75e31a8a3dbb62b4be7f72bb7f
+X-Agt-Road: apk
+X-Agt-Alpine-Package: bash
+X-Agt-Proof: bash --version
+X-Agt-Proof-Expect: GNU bash
+X-Agt-Maintainer-Scripts: postinst
+Description: GNU Bash shell, armhf lite road through Alpine apk
+
+Package: busybox
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Installed-Size: 1
+Filename: pool/main/busybox_1.0.0+agtarmhf1_armhf.deb
+Size: 1804
+SHA256: 98168cb11aa4186f03960d9bb758188c5ef8bf418e834c836fdda4b315e3664e
+X-Agt-Road: apk
+X-Agt-Alpine-Package: busybox
+X-Agt-Proof: busybox
+X-Agt-Proof-Expect: BusyBox
+X-Agt-Maintainer-Scripts: postinst
+Description: BusyBox multi call binary, armhf lite road through Alpine apk. Bootstrap busybox stays the prefix sh
+
+Package: ca-certificates
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Installed-Size: 1
+Filename: pool/main/ca-certificates_1.0.0+agtarmhf1_armhf.deb
+Size: 1954
+SHA256: 6fb6cb315bdb2c216b413ac529956ee9042ceb71f06c349c74b9c5c46559208e
+X-Agt-Road: apk
+X-Agt-Alpine-Package: ca-certificates
+X-Agt-Maintainer-Scripts: postinst
+Description: CA certificate bundle for TLS verification, armhf lite road through Alpine apk
+
+Package: coreutils
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Depends: busybox
+Replaces: busybox
+Installed-Size: 36
+Filename: pool/main/coreutils_1.0.0+agtarmhf1_armhf.deb
+Size: 3848
+SHA256: 19e588b8e40587c2d726d6a5388928d9eec7ec56183be985b146b4fce99bbc23
+X-Agt-Road: apk
+X-Agt-Alpine-Package: coreutils
+X-Agt-Proof: ls --version
+X-Agt-Proof-Expect: ls
+X-Agt-Maintainer-Scripts: postinst
+Description: GNU core utilities, armhf lite road through Alpine apk
+
+Package: curl
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Depends: ca-certificates
+Installed-Size: 1
+Filename: pool/main/curl_1.0.0+agtarmhf1_armhf.deb
+Size: 2292
+SHA256: 8aa739247ee1a024f082003fbede35cbb2518d4257c07aa24429dc09a947c80e
+X-Agt-Road: apk
+X-Agt-Alpine-Package: curl
+X-Agt-Proof: curl --version
+X-Agt-Proof-Expect: curl
+X-Agt-Maintainer-Scripts: postinst
+Description: Command line transfer tool with HTTPS, armhf lite road through Alpine apk
+
+Package: dpkg
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Installed-Size: 1
+Filename: pool/main/dpkg_1.0.0+agtarmhf1_armhf.deb
+Size: 2286
+SHA256: 5773d4550b92c69721d6fa8f3462ba98bb621a4654c6f8d863c69c78182304f2
+X-Agt-Road: apk
+X-Agt-Alpine-Package: dpkg
+X-Agt-Proof: dpkg --version
+X-Agt-Proof-Expect: dpkg
+X-Agt-Maintainer-Scripts: postinst
+Description: Debian package manager, armhf lite road through Alpine apk. pkg internal engine stays the install road
+
+Package: git
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Depends: ca-certificates
+Installed-Size: 1
+Filename: pool/main/git_1.0.0+agtarmhf1_armhf.deb
+Size: 2318
+SHA256: 8f7c0f1ce5044ca28aa7a72701208e3cf28f247e4699f12cc0fa4c8e0f14545d
+X-Agt-Road: apk
+X-Agt-Alpine-Package: git
+X-Agt-Proof: git --version
+X-Agt-Proof-Expect: git version
+X-Agt-Maintainer-Scripts: postinst
+Description: Git version control, armhf lite road through Alpine apk
+
+Package: jq
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Installed-Size: 1
+Filename: pool/main/jq_1.0.0+agtarmhf1_armhf.deb
+Size: 2262
+SHA256: 4160c745591485433900f0c2b9bae9674719441893c274b45ee3d771fa67d1be
+X-Agt-Road: apk
+X-Agt-Alpine-Package: jq
+X-Agt-Proof: jq --version
+X-Agt-Proof-Expect: jq-
+X-Agt-Maintainer-Scripts: postinst
+Description: Command line JSON processor, armhf lite road through Alpine apk
+
+Package: nano
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Installed-Size: 1
+Filename: pool/main/nano_1.0.0+agtarmhf1_armhf.deb
+Size: 2296
+SHA256: 749e093ad212497a8628487f85955580458120541909706a629bcf3dea5124e7
+X-Agt-Road: apk
+X-Agt-Alpine-Package: nano
+X-Agt-Proof: nano --version
+X-Agt-Proof-Expect: GNU nano
+X-Agt-Maintainer-Scripts: postinst
+Description: GNU nano editor, armhf lite road through Alpine apk
+
+Package: nodejs
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Depends: ca-certificates
+Installed-Size: 2
+Filename: pool/main/nodejs_1.0.0+agtarmhf1_armhf.deb
+Size: 2404
+SHA256: 4b4d579467f131b2bab7b53abbcb409be94389a18d4b20824cc16fb748dcab92
+X-Agt-Road: apk
+X-Agt-Alpine-Package: nodejs
+X-Agt-Proof: node --version
+X-Agt-Proof-Expect: v
+X-Agt-Maintainer-Scripts: postinst
+Description: Node.js runtime with npm, armhf lite road through Alpine apk
+
+Package: pip
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Depends: python
+Installed-Size: 1
+Filename: pool/main/pip_1.0.0+agtarmhf1_armhf.deb
+Size: 2066
+SHA256: 249f3d582c0799e51a7bd6f62cc1f5fd23351894568bc925835f7b5705636913
+X-Agt-Road: apk
+X-Agt-Alpine-Package: py3-pip
+X-Agt-Proof: pip3 --version
+X-Agt-Proof-Expect: pip
+X-Agt-Maintainer-Scripts: postinst
+Description: pip Python package installer, armhf lite road through Alpine apk py3-pip
+
+Package: pkg
+Version: 1.1.5
+Architecture: armhf
+Maintainer: Nova Inc
+Depends: agt-pkg
+Installed-Size: 1
+Filename: pool/main/pkg_1.1.5_armhf.deb
+Size: 914
+SHA256: f406e8a7cd685c43ccd0feadb1e5dd5f646bbffe613d11ba06f91f86815a12a7
+X-Agt-Road: native
+X-Agt-Proof: pkg version
+X-Agt-Proof-Expect: agt-pkg 1.1.5
+Description: AGT pkg command metapackage, the signed package manager itself ships as agt-pkg
+
+Package: proot
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Depends: busybox
+Installed-Size: 1
+Filename: pool/main/proot_1.0.0+agtarmhf1_armhf.deb
+Size: 1832
+SHA256: 9280150c2d5bc946893e206309aa243467c6138e11814e44ebeadf5636052563
+X-Agt-Road: native
+X-Agt-Proof: proot --version
+X-Agt-Proof-Expect: 5.1.107
+X-Agt-Maintainer-Scripts: postinst
+Description: PRoot user space chroot, armhf native road through libproot.so in the universal APK. No Alpine armhf proot exists
+
+Package: python
+Version: 1.0.0+agtarmhf1
+Architecture: armhf
+Maintainer: Nova Inc
+Depends: ca-certificates
+Installed-Size: 2
+Filename: pool/main/python_1.0.0+agtarmhf1_armhf.deb
+Size: 2356
+SHA256: fd8ed0842686debf74ba60d4f8bd5f58ab03b2d24c10e3f3c0ab7d3b65957fc0
+X-Agt-Road: apk
+X-Agt-Alpine-Package: python3
+X-Agt-Proof: python3 --version
+X-Agt-Proof-Expect: Python 3
+X-Agt-Maintainer-Scripts: postinst
+Description: Python 3.12, armhf lite road through Alpine apk python3
+

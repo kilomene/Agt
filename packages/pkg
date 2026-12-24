@@ -31,7 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "1.1.4"
+VERSION = "1.1.5"
 DEFAULT_PREFIX = "/data/data/com.novainc.agt/files/usr"
 DEFAULT_REPO = (
     "https://raw.githubusercontent.com/kilomene/Agt/"
@@ -47,11 +47,16 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
 
 # Debian architecture names per CPU family. The catalog is
 # published per architecture under dists/<channel>/main/
-# binary-<arch>/Packages. Only binary-arm64 is published
-# today. On an armhf or amd64 phone pkg asks for its own
-# index path and reports the catalog as not published yet
-# in plain words, instead of installing arm64 packages that
-# cannot run or failing with a bare network error.
+# binary-<arch>/Packages. binary-arm64 carries the full
+# native catalog. binary-armhf carries the lite set for
+# 32 bit ARM phones: small signed shim packages whose
+# postinst installs the real program through the Alpine
+# apk road inside the prefix, plainly marked X-Agt-Road:
+# apk in every stanza, never a faked native binary. On an
+# amd64 or i386 phone pkg asks for its own index path and
+# reports the catalog as not published yet in plain words,
+# instead of installing packages that cannot run or
+# failing with a bare network error.
 MACHINE_TO_ARCH = {
     "aarch64": "arm64",
     "arm64": "arm64",
@@ -551,7 +556,7 @@ class PackageManager:
         try:
             release = self.fetch(release_url)
         except PkgError as exc:
-            if self.arch != "arm64":
+            if self.arch not in ("arm64", "armhf"):
                 raise PkgError(
                     "package catalog for " + self.arch
                     + " is not published yet. The core shell and "
@@ -575,7 +580,7 @@ class PackageManager:
         try:
             packages = self.fetch(base + "/" + packages_rel)
         except PkgError as exc:
-            if self.arch != "arm64":
+            if self.arch not in ("arm64", "armhf"):
                 raise PkgError(
                     "package catalog for " + self.arch
                     + " is not published yet. The core shell and "
@@ -1345,8 +1350,8 @@ class PackageManager:
         with open(script_path, "wb") as handle:
             handle.write(content)
         os.chmod(script_path, 0o755)
-        bash = os.path.join(self.prefix, "bin/bash")
-        argv = [bash, script_path] + args if os.path.exists(bash) else [script_path] + args
+        shell = self._maintainer_shell()
+        argv = [shell, script_path] + args if shell else [script_path] + args
         try:
             result = self.run_tool(argv, timeout=120)
         finally:
@@ -1360,6 +1365,28 @@ class PackageManager:
                 % (script_name, package["control"]["Package"], result.returncode)
             )
 
+    def _maintainer_shell(self):
+        # A maintainer script must never run through the armhf
+        # lite shim it exists to make real: installing bash on
+        # armhf extracts a bin/bash shim first, and that shim
+        # execs the Alpine bash the postinst has not installed
+        # yet. Prefer the prefix sh, then a real bash, and
+        # skip any candidate carrying the lite shim marker.
+        for name in ("sh", "bash"):
+            candidate = os.path.join(self.prefix, "bin", name)
+            if not (os.path.isfile(candidate)
+                    and os.access(candidate, os.X_OK)):
+                continue
+            try:
+                with open(candidate, "rb") as handle:
+                    head = handle.read(512)
+            except OSError:
+                continue
+            if b"agt armhf lite shim" in head:
+                continue
+            return candidate
+        return None
+
     def proof_package(self, stanza):
         proof = stanza.get("X-Agt-Proof", "").strip()
         if not proof:
@@ -1371,7 +1398,14 @@ class PackageManager:
         command = argv[0]
         if "/" not in command:
             command = os.path.join(self.prefix, "bin", command)
-        result = self.run_tool([command] + argv[1:], timeout=30)
+        try:
+            result = self.run_tool([command] + argv[1:], timeout=30)
+        except OSError as exc:
+            raise PkgError(
+                "command proof could not start for %s: %s. "
+                "The interpreter or binary it names is missing "
+                "from this prefix." % (stanza["Package"], exc)
+            )
         output = result.stdout or ""
         if result.returncode != 0:
             detail = (output or "").strip().splitlines()
@@ -1509,18 +1543,59 @@ def do_request(pm, names):
 # and a distro install that would pull them in is refused whole.
 
 UNIVERSAL_NAME_RE = re.compile(r"^@?[A-Za-z0-9][A-Za-z0-9@._/+~-]*$")
-ALPINE_INDEX_URLS = [
-    ("main", "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz"),
-    ("community", "https://dl-cdn.alpinelinux.org/alpine/v3.22/community/aarch64/APKINDEX.tar.gz"),
-]
+
+# Federated index roads per phone architecture. Each distro
+# names the same CPU its own way: Alpine aarch64, armhf,
+# x86_64, x86. Ubuntu and Debian binary-arm64, binary-armhf,
+# binary-amd64, binary-i386. Ubuntu arm64 and armhf live on
+# the ports archive, amd64 and i386 on the main archive.
+# Asking for another CPU index would offer packages that
+# cannot run on this phone, so the arch picks the URLs.
+ALPINE_ARCH = {
+    "arm64": "aarch64", "armhf": "armhf",
+    "amd64": "x86_64", "i386": "x86",
+}
+UBUNTU_ARCHIVE = {
+    "arm64": "https://ports.ubuntu.com/ubuntu-ports",
+    "armhf": "https://ports.ubuntu.com/ubuntu-ports",
+    "amd64": "https://archive.ubuntu.com/ubuntu",
+    "i386": "https://archive.ubuntu.com/ubuntu",
+}
+
+
+def federated_index_urls(arch, source):
+    """Index URLs for one federated road on one CPU arch."""
+    if arch not in ALPINE_ARCH:
+        raise PkgError("no federated index road for architecture " + str(arch))
+    if source == "alpine":
+        alpine_arch = ALPINE_ARCH[arch]
+        return [
+            (repo, "https://dl-cdn.alpinelinux.org/alpine/v3.22/"
+             + repo + "/" + alpine_arch + "/APKINDEX.tar.gz")
+            for repo in ("main", "community")
+        ]
+    if source == "ubuntu":
+        base = UBUNTU_ARCHIVE[arch]
+        return [
+            (repo, base + "/dists/noble/" + repo
+             + "/binary-" + arch + "/Packages.gz")
+            for repo in ("main", "universe")
+        ]
+    if source == "debian":
+        return [
+            ("main", "https://deb.debian.org/debian/dists/trixie/main/"
+             "binary-" + arch + "/Packages.gz"),
+        ]
+    raise PkgError("unknown federated road " + str(source))
+
+
+# Arm64 defaults kept under their old names for any reader
+# that imported them. Live code goes through
+# federated_index_urls with the phone arch.
+ALPINE_INDEX_URLS = federated_index_urls("arm64", "alpine")
 DEB_INDEX_URLS = {
-    "ubuntu": [
-        ("main", "https://ports.ubuntu.com/ubuntu-ports/dists/noble/main/binary-arm64/Packages.gz"),
-        ("universe", "https://ports.ubuntu.com/ubuntu-ports/dists/noble/universe/binary-arm64/Packages.gz"),
-    ],
-    "debian": [
-        ("main", "https://deb.debian.org/debian/dists/trixie/main/binary-arm64/Packages.gz"),
-    ],
+    "ubuntu": federated_index_urls("arm64", "ubuntu"),
+    "debian": federated_index_urls("arm64", "debian"),
 }
 INDEX_TTL = {"alpine": 86400, "ubuntu": 604800, "debian": 604800}
 ROADS = ("native", "alpine", "pypi", "npm", "ubuntu", "debian")
@@ -1659,7 +1734,10 @@ def parse_packages_gz(data, repo):
 
 
 def _index_cache_paths(pm, source):
-    base = os.path.join(_universal_dir(pm), source + ".index")
+    # The arch rides in the cache name: an index fetched for
+    # one CPU must never answer search on another CPU.
+    base = os.path.join(
+        _universal_dir(pm), source + "-" + pm.arch + ".index")
     return base + ".tsv", base + ".json"
 
 
@@ -1689,6 +1767,14 @@ def _write_index_cache(pm, source, records):
 
 def _read_index_cache(pm, source):
     tsv_path, meta_path = _index_cache_paths(pm, source)
+    if not os.path.exists(tsv_path) and pm.arch == "arm64":
+        # Legacy cache name from before the cache carried the
+        # arch. That cache only ever held the arm64 road, so
+        # an arm64 phone keeps its offline index across the
+        # update. Other arches never read it.
+        legacy = os.path.join(_universal_dir(pm), source + ".index")
+        if os.path.exists(legacy + ".tsv"):
+            tsv_path, meta_path = legacy + ".tsv", legacy + ".json"
     if not os.path.exists(tsv_path):
         return None, 0
     records = {}
@@ -1721,7 +1807,7 @@ def load_universal_index(pm, source):
         if cached is not None:
             return cached, source + " index from cache, offline mode"
         return None, source + " index not cached yet, offline mode"
-    urls = ALPINE_INDEX_URLS if source == "alpine" else DEB_INDEX_URLS[source]
+    urls = federated_index_urls(pm.arch, source)
     merged = {}
     errors = []
     for repo, url in urls:

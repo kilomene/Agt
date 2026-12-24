@@ -4,11 +4,11 @@ import com.novainc.agt.BuildConfig
 
 /**
  * Fixed endpoints for the three legs, plus the client config that CI
- * injects from GitHub repo secrets at build time (BuildConfig): the
- * Supabase anon key and the Cloudflare tunnel token are baked into the
- * build so the app works on first launch with nothing to paste and
- * nothing to set up. There is no Settings override: the owner ordered
- * the secrets into GitHub, baked at build time, never pasted by hand.
+ * injects from GitHub repo secrets at build time (BuildConfig). The
+ * baked Cloudflare tunnel token is the owner Redmi tunnel identity
+ * and TunnelIdentity lets only the redmi10c owner flavor use it: a
+ * Universal node runs its own activated tunnel or waits. There is
+ * no Settings override and nothing to paste by hand.
  */
 object AgtConfig {
     const val SUPABASE_URL = "https://ktbyxyzbqfdhmedkrmpb.supabase.co"
@@ -16,9 +16,13 @@ object AgtConfig {
     // (local build without the secret) makes the Supabase leg report
     // "not configured" instead of guessing a key.
     val SUPABASE_ANON_KEY: String = BuildConfig.SUPABASE_ANON_KEY
-    // From CI secret TUNNEL_TOKEN via BuildConfig: the Cloudflare tunnel
-    // token for TUNNEL_HOSTNAME, baked in so the tunnel connects on
-    // first launch with zero setup.
+    // From CI secret TUNNEL_TOKEN via BuildConfig: the Cloudflare
+    // tunnel token for TUNNEL_HOSTNAME. This is the owner Redmi
+    // tunnel identity and its routes, baked in so the owner phone
+    // connects on first launch with zero setup. It is usable only
+    // in the redmi10c owner flavor: TunnelIdentity gates every
+    // read, and a Universal node runs only the tunnel activation
+    // issued to itself, never this shared one.
     val TUNNEL_TOKEN: String = BuildConfig.TUNNEL_TOKEN
     // The Phoenix Ed25519 public key (raw 32 bytes, base64, no padding).
     // A public key is not a secret, so it ships inside the app: every
@@ -32,6 +36,10 @@ object AgtConfig {
     // used only to exchange the Phoenix-minted custom token for an ID
     // token at the Identity Toolkit endpoint.
     const val FIREBASE_API_KEY = "AIzaSyDk9Ic4pbQglf0kyIBa_oLGmu5iHbnWFFI"
+    // The shared legacy hostname of the owner Redmi tunnel.
+    // Same gate as TUNNEL_TOKEN: redmi10c flavor only, through
+    // TunnelIdentity. A Universal node answers only as its own
+    // activated node hostname, or waits with no hostname.
     const val TUNNEL_HOSTNAME = "termux.novamail.store"
     // Node self activation. The issuer is the always on service
     // that registers a fresh node, mints its Firebase key, and
@@ -46,7 +54,9 @@ object AgtConfig {
     // the deliberate switch that turns self activation on.
     const val ACTIVATION_BASE_URL = "https://activate.novamail.store"
     const val ACTIVATION_ISSUER_PUBLIC_KEY = ""
-    // The Linux bootstrap ships inside the APK as a single asset:
+    // The arm64 Linux bootstrap ships inside the APK as a
+    // single asset (the armv7 pack downloads, see the signed
+    // manifest below):
     // a zip of native bionic binaries cross-compiled for this app's
     // own prefix (bash, busybox, libncurses; see NativeLinux and
     // report section 16), staged into assets by the build from the
@@ -68,16 +78,27 @@ object AgtConfig {
     // this string together with the sha so the pair cannot drift.
     const val BOOTSTRAP_VERSION = "agt-bootstrap-v7"
     // Signed bootstrap manifest for the per CPU download
-    // road (core/BootstrapDownload.kt). Empty means no pack
-    // is published on that road yet: arm64 installs from
-    // the bundled asset exactly as before, and other CPUs
-    // state not published in plain words. Setting this to
-    // the https manifest address is the deliberate switch
-    // that turns the download road on. The manifest must
+    // road (core/BootstrapDownload.kt). Arm64 installs from
+    // the bundled asset exactly as before; the armv7 pack
+    // downloads once from this manifest. The manifest must
     // carry an Ed25519 signature verifiable against
-    // PHOENIX_PUBLIC_KEY and one entry per CPU with its
-    // sha256 pin, or the app refuses it whole.
-    const val BOOTSTRAP_MANIFEST_URL = ""
+    // BOOTSTRAP_MANIFEST_PUBLIC_KEY and one entry per CPU
+    // with its sha256 pin and the version this build
+    // installs (BOOTSTRAP_VERSION, same string for the
+    // armv7 pack entry), or the app refuses it whole.
+    const val BOOTSTRAP_MANIFEST_URL =
+        "https://raw.githubusercontent.com/kilomene/Agt/" +
+            "feature/deploy-platform/packages/packs/" +
+            "bootstrap-manifest.json"
+    // The pkg signing key public half, the same value
+    // packages/repo/trusted.pub carries and the bootstrap
+    // etc/agt-pkg/trusted.pub carries. This key signs the
+    // bootstrap manifest and the package repo. It is NOT
+    // the Phoenix job key: PHOENIX_PUBLIC_KEY above keeps
+    // verifying signed jobs exactly as before, and this
+    // key verifies nothing else.
+    const val BOOTSTRAP_MANIFEST_PUBLIC_KEY =
+        "0iTXKy24NViwaVYb9hIml/Z8WP+LpbQ0WSsxe+lWIh0="
     // The NovaBase desk ships inside the APK as one compressed
     // bundle asset: NovaBase v0.1.10 Linux ARM64 from the official
     // release, verified against the release checksums file and
@@ -97,6 +118,22 @@ object AgtConfig {
     const val DESK_BUNDLE_ASSET = "desk.bundle"
     const val DESK_BUNDLE_SHA256 =
         "2afcbf290a3f95509052f3b6980f8a7bd43baf70284b45a1a349bf5464cd739f"
+    // The armv7 desk bundle, staged into universal flavor
+    // assets by CI as its own asset so the arm64 bundle and
+    // pin above stay byte for byte untouched, and the
+    // redmi10c APK never carries it. CI assembles it
+    // deterministically from the tracked desk.bundle
+    // entries with only the novabase binary swapped for
+    // the official NovaBase v0.1.10 linux_armv7 binary
+    // (release zip sha256 pinned in the workflow). The
+    // bundle pin below was reproduced twice locally, once
+    // by the exact assembly block CI runs. If CI ever
+    // prints a different bundle sha, that is zlib drift to
+    // investigate before any phone sees the build, never
+    // a pin to update blindly.
+    const val DESK_BUNDLE_ARMV7_ASSET = "desk-armv7.bundle"
+    const val DESK_BUNDLE_ARMV7_SHA256 =
+        "5cfd4c09d6c84f6a98f2e2a35dac732fa187589e7b3b75344a1f267bf0543b23"
     const val DESK_BUNDLE_VERSION = "novabase-0.1.10-desk-v1"
     const val DESK_BASE_URL = "http://127.0.0.1:18090"
     // The dashboard's web server (deploy platform, item 15):

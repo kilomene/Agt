@@ -15,6 +15,21 @@ env:
   EXPECTED_CERT_SHA256: f8c593919882daea02fa755d59c24e4b02e35ca91b0ecdda4561bab44d603942
   AGE_VERSION: v1.2.1
   AGE_TARBALL_SHA256: 7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50
+  # Armv7 native payload pins for the universal flavor.
+  # Cloudflared is the official 2026.12.2 linux-arm release
+  # binary. NovaBase is the official v0.1.10 linux_armv7
+  # release zip from segz7448/novabase, the same release the
+  # arm64 desk bundle came from. Both downloads are checksum
+  # verified before anything from them is staged, and the
+  # staged binaries are ELF machine 40 checked. Proot armv7
+  # is built in this workflow from the pinned recipe in
+  # packages/recipes/proot, so its sha256 is printed by the
+  # staging and proof steps for the pin that lands next.
+  CLOUDFLARED_ARMV7_URL: https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-arm
+  CLOUDFLARED_ARMV7_SHA256: e175a36a85d351d0eb2078bd1f7b7b1ce65330644ab85ce30849244f4eb60010
+  NOVABASE_ARMV7_ZIP_URL: https://github.com/segz7448/novabase/releases/download/novabase-v0.1.10/novabase_0.1.10_linux_armv7.zip
+  NOVABASE_ARMV7_ZIP_SHA256: 913a42dccf5be1854ebc97843098a5fb99cdec30570b38f1f5c153e3cba1835c
+  NOVABASE_ARMV7_BINARY_BYTES: "53543072"
 
 jobs:
   build:
@@ -24,6 +39,122 @@ jobs:
     steps:
       - name: Check out the code
         uses: actions/checkout@v4
+
+      # Armv7 native payload for the universal flavor, staged
+      # before Gradle and before any signing material exists
+      # on this machine, same discipline as the age download
+      # below. Gradle staging (stageAgtNativeBinaries) copies
+      # the arm64 payload from repo native-binaries and does
+      # not know the armv7 files yet, so this step stages
+      # them where the universal flavor picks them up with no
+      # Gradle change:
+      #
+      #   native-binaries/cloudflared-armv7
+      #   native-binaries/proot-armv7
+      #   native-binaries/proot-loader32-armv7
+      #     repo shape copies, the exact inputs the Gradle
+      #     staging addition will pin and copy next
+      #   app/src/universal/jniLibs/armeabi-v7a/
+      #     libcloudflared.so, libproot.so and
+      #     libprootloader32.so, universal flavor only, so
+      #     the redmi10c APK can never carry armv7 libraries
+      #   app/src/universal/assets/desk-armv7.bundle
+      #     NovaBase desk for armv7, universal flavor only.
+      #     It must not sit in app/src/main/assets, that
+      #     folder feeds both flavors and would leak the
+      #     armv7 desk into the redmi10c APK.
+      #
+      # The armv7 Linux bootstrap is not staged here and must
+      # never enter the APK. It rides the signed download
+      # road. The APK proof step faults either APK if
+      # assets/bootstrap-armv7.zip appears inside it.
+      - name: Stage armv7 native payload for universal
+        run: |
+          set -euo pipefail
+          echo "NDK roads on this runner:"
+          ls "$ANDROID_HOME/ndk" || true
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cloudflared-linux-arm" "$CLOUDFLARED_ARMV7_URL"
+          echo "${CLOUDFLARED_ARMV7_SHA256}  $RUNNER_TEMP/cloudflared-linux-arm" | sha256sum -c -
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/novabase-linux-armv7.zip" "$NOVABASE_ARMV7_ZIP_URL"
+          echo "${NOVABASE_ARMV7_ZIP_SHA256}  $RUNNER_TEMP/novabase-linux-armv7.zip" | sha256sum -c -
+          bash packages/recipes/proot/build-proot.sh armeabi-v7a
+          mkdir -p native-binaries app/src/universal/jniLibs/armeabi-v7a app/src/universal/assets
+          cp "$RUNNER_TEMP/cloudflared-linux-arm" native-binaries/cloudflared-armv7
+          cp packages/recipes/proot/out/armeabi-v7a/proot native-binaries/proot-armv7
+          cp packages/recipes/proot/out/armeabi-v7a/proot-loader native-binaries/proot-loader32-armv7
+          cp native-binaries/cloudflared-armv7 app/src/universal/jniLibs/armeabi-v7a/libcloudflared.so
+          cp native-binaries/proot-armv7 app/src/universal/jniLibs/armeabi-v7a/libproot.so
+          cp native-binaries/proot-loader32-armv7 app/src/universal/jniLibs/armeabi-v7a/libprootloader32.so
+          chmod 755 native-binaries/cloudflared-armv7 native-binaries/proot-armv7 native-binaries/proot-loader32-armv7
+          chmod 755 app/src/universal/jniLibs/armeabi-v7a/libcloudflared.so app/src/universal/jniLibs/armeabi-v7a/libproot.so app/src/universal/jniLibs/armeabi-v7a/libprootloader32.so
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import zipfile
+
+          def elf_machine(data):
+              if len(data) < 20 or data[:4] != b"\x7fELF":
+                  return None
+              lo, hi = data[18], data[19]
+              return lo | (hi << 8) if data[5] == 1 else hi | (lo << 8)
+
+          for path in (
+              "native-binaries/cloudflared-armv7",
+              "native-binaries/proot-armv7",
+              "native-binaries/proot-loader32-armv7",
+          ):
+              data = open(path, "rb").read()
+              machine = elf_machine(data)
+              print("staged %s %d bytes ELF machine %s sha256 %s" % (
+                  path, len(data), machine,
+                  hashlib.sha256(data).hexdigest()))
+              assert data, path + " is empty"
+              assert machine == 40, path + " is not an ARM ELF"
+
+          # Desk armv7 bundle: same entries, same order, same
+          # entry metadata as the tracked arm64 desk.bundle,
+          # with the novabase binary swapped for the pinned
+          # linux_armv7 release binary. Deterministic bytes:
+          # fixed entry timestamps from desk.bundle, deflate
+          # level 9, stored directory entries. The printed
+          # sha256 is the pin candidate for AgtConfig and
+          # the Gradle staging addition.
+          novabase_zip = zipfile.ZipFile(
+              os.path.join(os.environ["RUNNER_TEMP"],
+                           "novabase-linux-armv7.zip"))
+          novabase = novabase_zip.read("novabase")
+          wanted = int(os.environ["NOVABASE_ARMV7_BINARY_BYTES"])
+          print("novabase armv7 binary %d bytes ELF machine %s sha256 %s" % (
+              len(novabase), elf_machine(novabase),
+              hashlib.sha256(novabase).hexdigest()))
+          assert len(novabase) == wanted, "novabase armv7 size mismatch"
+          assert elf_machine(novabase) == 40, "novabase is not an ARM ELF"
+          source = zipfile.ZipFile("app/src/main/assets/desk.bundle")
+          out_path = "app/src/universal/assets/desk-armv7.bundle"
+          with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED,
+                               compresslevel=9) as out:
+              for info in source.infolist():
+                  data = (novabase if info.filename == "novabase"
+                          else source.read(info.filename))
+                  entry = zipfile.ZipInfo(info.filename,
+                                          date_time=info.date_time)
+                  entry.external_attr = info.external_attr
+                  entry.create_system = info.create_system
+                  entry.compress_type = (
+                      zipfile.ZIP_STORED if info.is_dir()
+                      else zipfile.ZIP_DEFLATED)
+                  out.writestr(entry, data)
+          bundle = open(out_path, "rb").read()
+          print("staged %s %d bytes sha256 %s" % (
+              out_path, len(bundle),
+              hashlib.sha256(bundle).hexdigest()))
+          assert bundle, "desk-armv7.bundle is empty"
+          PY
+          ls -la native-binaries/cloudflared-armv7 native-binaries/proot-armv7 native-binaries/proot-loader32-armv7 app/src/universal/jniLibs/armeabi-v7a/ app/src/universal/assets/
+          test ! -e app/src/main/assets/desk-armv7.bundle
+          test ! -e app/src/universal/assets/bootstrap-armv7.zip
+          test ! -e app/src/main/assets/bootstrap-armv7.zip
+          echo "armv7 payload staged for universal only, bootstrap stays on the signed download road"
 
       - name: Materialize client config from repo secrets
         env:

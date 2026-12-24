@@ -5,26 +5,51 @@ Reads the APK as a zip and proves the native payload a fresh
 phone install depends on is really inside it, byte for byte
 against the same sha256 pins the Gradle staging task verifies:
 
-  lib/arm64-v8a/libcloudflared.so   the tunnel binary
-  lib/arm64-v8a/libproot.so         the tunnel resolver road
+  lib/arm64-v8a/libcloudflared.so   the tunnel binary, arm64
+  lib/arm64-v8a/libproot.so         proot, arm64
   lib/arm64-v8a/libagtpty.so        the shell PTY library
-  lib/armeabi-v7a/libagtpty.so      PTY library, core shell CPU
-  lib/x86_64/libagtpty.so           PTY library, core shell CPU
   assets/bootstrap-aarch64.zip      the built in Linux, arm64
   assets/desk.bundle                the NovaBase desk, arm64
 
-It also proves no ABI directory beyond arm64-v8a,
-armeabi-v7a and x86_64 rides along, that each native library
-is an ELF for its own folder CPU, and that no bootstrap
-asset for a CPU whose bootstrap is not built yet is faked
-into the APK. Socket free and read only: run it on any APK
-from any build road before that APK reaches a phone.
+Universal adds the other phones payload:
+
+  lib/armeabi-v7a/libcloudflared.so  tunnel binary, armv7,
+                                     pinned to the official
+                                     cloudflared linux-arm
+                                     2026.12.2 release bytes
+  lib/armeabi-v7a/libproot.so        proot built in CI from
+                                     the pinned recipe, ELF
+                                     machine 40, sha printed
+  lib/armeabi-v7a/libprootloader32.so the 32 bit proot
+                                     loader, ELF machine 40,
+                                     sha printed
+  lib/armeabi-v7a/libagtpty.so       PTY library, armv7
+  lib/x86_64/libagtpty.so            PTY library, x86_64
+  assets/desk-armv7.bundle           NovaBase desk, armv7,
+                                     present and sized, sha
+                                     printed for the pin
+
+The armv7 Linux bootstrap is NOT in the APK. It rides the
+signed download road (packages/packs/bootstrap-manifest.json)
+so the universal APK stays installable on small phones.
+assets/bootstrap-armv7.zip inside either APK is a fault,
+and so is assets/bootstrap-x86_64.zip.
 
 Two builds, never mixed. The flavor argument decides the
 proof: redmi10c must carry arm64-v8a folders only, exactly
-the owner phone road. universal must carry arm64-v8a,
-armeabi-v7a and x86_64. A folder from the other build in
-either APK is a fault.
+the owner phone road, with no desk-armv7.bundle and no
+armv7 library. universal must carry arm64-v8a, armeabi-v7a
+and x86_64 with the full armv7 payload above. A folder or
+asset from the other build in either APK is a fault.
+
+Proot and desk armv7 pins land after the first CI build
+prints their sha256 here. Until then this proof checks
+presence, size and ELF machine for those entries and
+prints the sha256, never a guessed pin. Cloudflared armv7
+is pinned now because its official release bytes are known.
+
+Socket free and read only: run it on any APK from any
+build road before that APK reaches a phone.
 
 Usage: verify_apk_native.py <apk> [redmi10c|universal]
 Default flavor is universal, the older proof shape.
@@ -47,11 +72,36 @@ EXPECTED_ARM64 = {
         "2afcbf290a3f95509052f3b6980f8a7bd43baf70284b45a1a349bf5464cd739f",
 }
 
-EXPECTED_UNIVERSAL_EXTRA = {
+EXPECTED_UNIVERSAL_PINNED = {
+    # Official cloudflared 2026.12.2 linux-arm release bytes.
+    "lib/armeabi-v7a/libcloudflared.so":
+        "e175a36a85d351d0eb2078bd1f7b7b1ce65330644ab85ce30849244f4eb60010",
     "lib/armeabi-v7a/libagtpty.so":
         "31af31407903e45e714fe2e432639154c26bb639f8da397b6af3cf89f6294caa",
     "lib/x86_64/libagtpty.so":
         "3aa68514dbbb580c9e6af10b69797688442c5c5b2309eea82a2777e212e5b192",
+}
+
+# Present, sized and ELF checked, sha256 printed for the pin
+# that lands after the first CI build. No guessed pins.
+EXPECTED_UNIVERSAL_UNPINNED_ELF = {
+    "lib/armeabi-v7a/libproot.so": 40,
+    "lib/armeabi-v7a/libprootloader32.so": 40,
+}
+
+EXPECTED_UNIVERSAL_UNPINNED_ASSETS = {
+    "assets/desk-armv7.bundle",
+}
+
+# Assets that must never ride inside either APK. The armv7
+# bootstrap downloads through the signed manifest road.
+FORBIDDEN_ASSETS = {
+    "assets/bootstrap-armv7.zip":
+        "armv7 bootstrap must ride the signed download road, "
+        "not the APK",
+    "assets/bootstrap-x86_64.zip":
+        "x86_64 bootstrap is not built yet and must not be "
+        "faked into the APK",
 }
 
 FLAVOR_ABIS = {
@@ -77,11 +127,19 @@ def elf_machine(data):
     return None
 
 
-def expected_for(flavor):
+def pinned_for(flavor):
     expected = dict(EXPECTED_ARM64)
     if flavor == "universal":
-        expected.update(EXPECTED_UNIVERSAL_EXTRA)
+        expected.update(EXPECTED_UNIVERSAL_PINNED)
     return expected
+
+
+def known_entries(flavor):
+    known = set(pinned_for(flavor))
+    if flavor == "universal":
+        known.update(EXPECTED_UNIVERSAL_UNPINNED_ELF)
+        known.update(EXPECTED_UNIVERSAL_UNPINNED_ASSETS)
+    return known
 
 
 def verify(apk_path, flavor="universal"):
@@ -89,8 +147,9 @@ def verify(apk_path, flavor="universal"):
     proofs = []
     with zipfile.ZipFile(apk_path) as apk:
         names = set(apk.namelist())
-        expected = expected_for(flavor)
-        for entry, pin in expected.items():
+        expected = pinned_for(flavor)
+        known = known_entries(flavor)
+        for entry, pin in sorted(expected.items()):
             if entry not in names:
                 faults.append("missing from APK: " + entry)
                 continue
@@ -111,14 +170,58 @@ def verify(apk_path, flavor="universal"):
                     continue
             proofs.append("present and pinned: %s (%d bytes)"
                           % (entry, len(data)))
+        if flavor == "universal":
+            for entry, machine_wanted in sorted(
+                    EXPECTED_UNIVERSAL_UNPINNED_ELF.items()):
+                if entry not in names:
+                    faults.append("missing from APK: " + entry)
+                    continue
+                data = apk.read(entry)
+                if not data:
+                    faults.append("empty in APK: " + entry)
+                    continue
+                machine = elf_machine(data)
+                if machine != machine_wanted:
+                    faults.append(
+                        "ELF machine does not match its ABI "
+                        "folder: %s (ELF machine %s, wanted %s)"
+                        % (entry, machine, machine_wanted))
+                    continue
+                proofs.append(
+                    "present, ELF machine %d, pin pending CI: "
+                    "%s (%d bytes) sha256 %s"
+                    % (machine, entry, len(data),
+                       hashlib.sha256(data).hexdigest()))
+            for entry in sorted(EXPECTED_UNIVERSAL_UNPINNED_ASSETS):
+                if entry not in names:
+                    faults.append("missing from APK: " + entry)
+                    continue
+                data = apk.read(entry)
+                if not data:
+                    faults.append("empty in APK: " + entry)
+                    continue
+                proofs.append(
+                    "present, pin pending CI: %s (%d bytes) "
+                    "sha256 %s"
+                    % (entry, len(data),
+                       hashlib.sha256(data).hexdigest()))
         for name in sorted(names):
+            if name in FORBIDDEN_ASSETS:
+                faults.append(
+                    "forbidden asset in APK: %s (%s)"
+                    % (name, FORBIDDEN_ASSETS[name]))
+            if flavor == "redmi10c" and \
+                    name == "assets/desk-armv7.bundle":
+                faults.append(
+                    "armv7 desk bundle does not belong in the "
+                    "redmi10c APK: " + name)
             if name.startswith("lib/"):
                 abi = name.split("/")[1] if "/" in name[4:] else ""
                 if abi not in FLAVOR_ABIS[flavor]:
                     faults.append(
                         "ABI entry does not belong in the "
                         + flavor + " APK: " + name)
-                elif name not in expected:
+                elif name not in known:
                     # A library from a dependency AAR is fine
                     # only when its ELF matches its folder.
                     machine = elf_machine(apk.read(name))
@@ -127,11 +230,6 @@ def verify(apk_path, flavor="universal"):
                             "dependency library ELF machine does "
                             "not match its ABI folder: %s "
                             "(ELF machine %s)" % (name, machine))
-            if name in ("assets/bootstrap-armv7.zip",
-                        "assets/bootstrap-x86_64.zip"):
-                faults.append(
-                    "bootstrap asset present for a CPU whose "
-                    "bootstrap pin is not landed yet: " + name)
     return proofs, faults
 
 

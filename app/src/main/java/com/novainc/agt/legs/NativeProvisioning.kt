@@ -1,5 +1,6 @@
 package com.novainc.agt.legs
 
+import com.novainc.agt.core.DetailText
 import com.novainc.agt.core.DeviceArch
 import java.io.File
 
@@ -7,9 +8,11 @@ import java.io.File
  * Fresh install proof for the native binaries AGT executes.
  *
  * The APK installs on arm64-v8a, armeabi-v7a and x86_64.
- * Only arm64-v8a carries cloudflared, proot, the Linux
- * bootstrap and the NovaBase desk today. The other two carry
- * the core shell plus libagtpty compiled for that CPU, and
+ * arm64-v8a and armeabi-v7a carry cloudflared and proot
+ * staged for their CPU (the armv7 Linux bootstrap itself
+ * downloads through the signed manifest road). x86_64
+ * carries the core shell plus libagtpty compiled for that
+ * CPU, and
  * this object is the runtime half of that contract: before a
  * leg tries to exec a binary it proves the file is present,
  * non empty, executable where execution is required, and an
@@ -27,7 +30,8 @@ import java.io.File
  */
 object NativeProvisioning {
 
-    /** The ABI carrying the full native payload today. */
+    /** The ABI carrying the full bundled payload. The armv7
+     * native binaries ship too, its bootstrap downloads. */
     const val SUPPORTED_ABI = "arm64-v8a"
 
     /** Every ABI the APK installs on. */
@@ -71,8 +75,10 @@ object NativeProvisioning {
     fun supportsAbi(supportedAbis: List<String>): Boolean =
         DeviceArch.select(supportedAbis) != null
 
-    /** True when the full native payload ships for this
-     * phone CPU. Arm64 only today. */
+    /** True when the tunnel native binaries ship for this
+     * phone CPU: arm64 and armv7. File presence and ELF
+     * machine are still proved per binary below, so a
+     * build that failed to stage them reports missing. */
     fun payloadShipped(supportedAbis: List<String>): Boolean =
         DeviceArch.select(supportedAbis)?.nativePayloadShipped == true
 
@@ -189,22 +195,64 @@ object NativeProvisioning {
 
     fun allOk(checks: List<Check>): Boolean = checks.all { it.ok }
 
-    /** The owner facing summary: every failing check in words,
-     * or the proof that all of them stand. */
+    /**
+     * The owner facing summary: every failing check in
+     * words, or the proof that all of them stand.
+     *
+     * When every failing check is not shipped for this CPU,
+     * the summary is one sentence naming them together.
+     * Joining each check detail raw repeated the same not
+     * shipped paragraph once per binary on the home card.
+     * Other failures join through DetailText.dedupe, so an
+     * identical sentence shared by two checks stands once
+     * and the whole detail is length capped.
+     */
     fun summary(checks: List<Check>): String {
         val failing = checks.filter { !it.ok }
         if (failing.isEmpty()) {
             return "native binaries present: " +
                 checks.joinToString(", ") { it.name }
         }
-        return failing.joinToString("; ") { it.detail }
+        if (failing.all {
+                it.problem == Problem.NOT_SHIPPED_FOR_ARCH
+            }
+        ) {
+            val names = failing.map { it.name }
+            val joinedNames = when (names.size) {
+                1 -> names[0]
+                2 -> names[0] + " and " + names[1]
+                else -> names.dropLast(1).joinToString(", ") +
+                    " and " + names.last()
+            }
+            val verb = if (names.size == 1) "is" else "are"
+            // Detail shape is owned by DeviceArch:
+            // "<name> for <abi> is not shipped in this
+            // build yet." Recover the abi when it parses.
+            val abi = failing[0].detail
+                .substringAfter(" for ", "")
+                .substringBefore(" is not shipped", "")
+                .takeIf { it.matches(Regex("[A-Za-z0-9_-]+")) }
+            return DetailText.dedupe(
+                if (abi != null) {
+                    "$joinedNames for $abi $verb not shipped " +
+                        "in this build yet."
+                } else {
+                    "$joinedNames $verb not shipped for this " +
+                        "phone CPU yet."
+                }
+            )
+        }
+        return DetailText.dedupe(
+            failing.joinToString("; ") { it.detail }
+        )
     }
 
     /**
      * The NovaBase serve command, exactly the start.sh line
      * owned by the app so the desk process no longer depends on
      * the Linux bootstrap shell being installed first. The desk
-     * binary is a static AArch64 executable; it execs directly.
+     * binary is a static executable for this phone CPU
+     * (arm64 or armv7 bundle); it execs directly.
      */
     fun deskServeCommand(bundleDir: File, dataDir: File): List<String> =
         listOf(

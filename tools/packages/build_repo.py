@@ -343,20 +343,36 @@ def build_repo(defs_dir, repo_dir, seed, channel="stable", strict_dependencies=T
     packages_bytes = packages_text.encode("utf-8")
     with open(os.path.join(index_dir, "Packages"), "wb") as handle:
         handle.write(packages_bytes)
+    # The armhf lite index lives beside this one and is
+    # built by build_armhf_index.py. When it stands in the
+    # repo, the signed Release must keep naming it, or an
+    # arm64 rebuild would silently cut every armv7 phone
+    # off from its catalog.
+    armhf_index = os.path.join(
+        repo_dir, "dists", channel, "main",
+        "binary-armhf", "Packages")
+    architectures = "arm64"
+    sha_lines = " %s %d main/binary-arm64/Packages\n" % (
+        hashlib.sha256(packages_bytes).hexdigest(),
+        len(packages_bytes))
+    if os.path.isfile(armhf_index):
+        with open(armhf_index, "rb") as handle:
+            armhf_bytes = handle.read()
+        architectures = "arm64 armhf"
+        sha_lines += " %s %d main/binary-armhf/Packages\n" % (
+            hashlib.sha256(armhf_bytes).hexdigest(),
+            len(armhf_bytes))
     release = (
         "Origin: Nova Inc\n"
         "Label: AGT Packages\n"
         "Suite: %s\n"
         "Codename: %s\n"
-        "Architectures: arm64\n"
+        "Architectures: %s\n"
         "Components: main\n"
         "Description: Signed AGT package index for the native prefix\n"
         "SHA256:\n"
-        " %s %d main/binary-arm64/Packages\n"
-        % (
-            channel, channel,
-            hashlib.sha256(packages_bytes).hexdigest(), len(packages_bytes),
-        )
+        "%s"
+        % (channel, channel, architectures, sha_lines)
     ).encode("utf-8")
     release_path = os.path.join(repo_dir, "dists", channel, "Release")
     with open(release_path, "wb") as handle:

@@ -1,6 +1,7 @@
 package com.novainc.agt.legs
 
 import com.novainc.agt.core.AgtConfig
+import com.novainc.agt.core.RamTier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -522,6 +523,192 @@ class DeskSupervisorTest {
         } catch (e: IllegalStateException) {
             assertTrue(
                 (e.message ?: "").contains("not an AArch64 ELF")
+            )
+        }
+    }
+
+    @Test
+    fun unsupportedDeskWaitsUnsupportedNeverFailed() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val root = File(tmp.root, "desk-unsupported-" + System.nanoTime())
+        val installerCalls = AtomicInteger(0)
+        val reason = "Waiting for the armv7 NovaBase desk pack " +
+            "in this build."
+        val supervisor = DeskSupervisor(
+            deskRoot = root,
+            installer = DeskSupervisor.BundleInstaller {
+                installerCalls.incrementAndGet()
+                root
+            },
+            firstStartSetup = DeskSupervisor.FirstStartSetup { _, _ -> true },
+            processStarter = FakeStarter(),
+            healthProbe = { true },
+            setupVerifier = { true },
+            dataLinker = { _, _ -> },
+            supervisorScope = scope,
+            unsupportedReason = { reason }
+        )
+        try {
+            supervisor.start()
+            assertEquals(
+                DeskSupervisor.State.UNSUPPORTED,
+                supervisor.state.value
+            )
+            assertEquals(reason, supervisor.detail.value)
+            assertEquals(reason, supervisor.lastError.value)
+            // No retry loop and no bundle touch while waiting.
+            Thread.sleep(60)
+            assertEquals(0, installerCalls.get())
+            assertEquals(
+                DeskSupervisor.State.UNSUPPORTED,
+                supervisor.state.value
+            )
+        } finally {
+            supervisor.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun retryProfileFollowsRamTier() {
+        val lite = DeskSupervisor.retryProfileForTier(RamTier.LITE)
+        assertEquals(120_000L, lite.maxBackoffMs)
+        assertTrue(lite.initialBackoffMs > 1_000L)
+        assertTrue(lite.monitorDelayLitMs > 5_000L)
+        assertTrue(lite.monitorDelayDarkMs > 180_000L)
+
+        val small = DeskSupervisor.retryProfileForTier(RamTier.SMALL)
+        assertEquals(60_000L, small.maxBackoffMs)
+
+        // Full profile keeps the long standing shape.
+        val full = DeskSupervisor.retryProfileForTier(RamTier.FULL)
+        assertEquals(1_000L, full.initialBackoffMs)
+        assertEquals(30_000L, full.maxBackoffMs)
+        assertEquals(5_000L, full.monitorDelayLitMs)
+        assertEquals(180_000L, full.monitorDelayDarkMs)
+    }
+
+    @Test
+    fun armv7BundleWithPendingPinVerifiesElfMachine() {
+        // While the armv7 pin reads PENDING_CI_PIN, the
+        // installer claims no pin: zip structure plus the
+        // novabase ELF machine for armeabi-v7a carry it.
+        assertEquals("PENDING_CI_PIN", AgtConfig.DESK_BUNDLE_ARMV7_SHA256)
+        assertTrue(
+            !AssetDeskBundleInstaller.isSha256Pin(
+                AgtConfig.DESK_BUNDLE_ARMV7_SHA256
+            )
+        )
+        assertTrue(
+            AssetDeskBundleInstaller.isSha256Pin(
+                AgtConfig.DESK_BUNDLE_SHA256
+            )
+        )
+        val root = File(tmp.root, "desk-armv7-" + System.nanoTime())
+        val bytes = bundleBytes(40)
+        val installer = AssetDeskBundleInstaller(
+            openBundle = { bytes.inputStream() },
+            deskRoot = root,
+            version = "test-armv7-v1",
+            sha256 = AgtConfig.DESK_BUNDLE_ARMV7_SHA256,
+            expectedElfMachine = 40,
+            expectedElfName = "armeabi-v7a"
+        )
+        val dir = installer.ensureBundle()
+        assertTrue(File(dir, "novabase").canExecute())
+        // Second ensure trusts the marker and re-proves ELF.
+        assertEquals(dir, installer.ensureBundle())
+    }
+
+    @Test
+    fun armv7BundleWithArm64BinaryIsRefusedInWords() {
+        val root = File(tmp.root, "desk-armv7-wrong-" + System.nanoTime())
+        val bytes = bundleBytes(183)
+        val installer = AssetDeskBundleInstaller(
+            openBundle = { bytes.inputStream() },
+            deskRoot = root,
+            version = "test-armv7-v1",
+            sha256 = AgtConfig.DESK_BUNDLE_ARMV7_SHA256,
+            expectedElfMachine = 40,
+            expectedElfName = "armeabi-v7a"
+        )
+        try {
+            installer.ensureBundle()
+            throw AssertionError("arm64 desk installed on armv7")
+        } catch (e: IllegalStateException) {
+            assertTrue(
+                (e.message ?: "")
+                    .contains("not an armeabi-v7a ELF")
+            )
+            assertTrue(
+                (e.message ?: "").contains("wanted 40")
+            )
+        }
+    }
+
+    @Test
+    fun pendingPinStillRefusesNonZipAndMissingNovabase() {
+        val root = File(tmp.root, "desk-notzip-" + System.nanoTime())
+        val notZip = AssetDeskBundleInstaller(
+            openBundle = { "not a zip".byteInputStream() },
+            deskRoot = root,
+            version = "test-armv7-v1",
+            sha256 = AgtConfig.DESK_BUNDLE_ARMV7_SHA256,
+            expectedElfMachine = 40,
+            expectedElfName = "armeabi-v7a"
+        )
+        try {
+            notZip.ensureBundle()
+            throw AssertionError("non zip desk bundle installed")
+        } catch (e: IllegalStateException) {
+            assertTrue(
+                (e.message ?: "").contains("not a readable zip")
+            )
+        }
+
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("start.sh"))
+            zip.write("#!/bin/sh\n".toByteArray())
+            zip.closeEntry()
+        }
+        val noBinary = AssetDeskBundleInstaller(
+            openBundle = { out.toByteArray().inputStream() },
+            deskRoot = File(tmp.root, "desk-nobin-" + System.nanoTime()),
+            version = "test-armv7-v1",
+            sha256 = AgtConfig.DESK_BUNDLE_ARMV7_SHA256,
+            expectedElfMachine = 40,
+            expectedElfName = "armeabi-v7a"
+        )
+        try {
+            noBinary.ensureBundle()
+            throw AssertionError("desk bundle without novabase installed")
+        } catch (e: IllegalStateException) {
+            assertTrue(
+                (e.message ?: "").contains("novabase binary missing")
+            )
+        }
+    }
+
+    @Test
+    fun realPinMismatchStillRefusesArmv7Bundle() {
+        val root = File(tmp.root, "desk-armv7-pin-" + System.nanoTime())
+        val bytes = bundleBytes(40)
+        val installer = AssetDeskBundleInstaller(
+            openBundle = { bytes.inputStream() },
+            deskRoot = root,
+            version = "test-armv7-v1",
+            // A real shaped pin that is not this bundle pin.
+            sha256 = "0".repeat(64),
+            expectedElfMachine = 40,
+            expectedElfName = "armeabi-v7a"
+        )
+        try {
+            installer.ensureBundle()
+            throw AssertionError("pin mismatched desk bundle installed")
+        } catch (e: IllegalStateException) {
+            assertTrue(
+                (e.message ?: "").contains("checksum mismatch")
             )
         }
     }

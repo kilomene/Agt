@@ -147,6 +147,17 @@ class DeviceProfileTest {
         val x86 = detect(abis = listOf("x86_64", "x86"))
         assertEquals(DeviceArch.X86_64, x86.arch)
         assertEquals(BootstrapGate.NOT_PUBLISHED, x86.bootstrapGate)
+        // The signed manifest being published for armv7
+        // must not make x86_64 download ready: no x86 pack
+        // rides that road.
+        val x86ManifestSet = detect(
+            abis = listOf("x86_64", "x86"),
+            downloadPublished = true
+        )
+        assertEquals(
+            BootstrapGate.NOT_PUBLISHED,
+            x86ManifestSet.bootstrapGate
+        )
 
         val unsupported = detect(abis = listOf("x86"))
         assertEquals(null, unsupported.arch)

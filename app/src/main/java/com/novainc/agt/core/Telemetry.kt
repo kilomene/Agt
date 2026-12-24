@@ -102,8 +102,13 @@ object Telemetry {
         val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val mem = ActivityManager.MemoryInfo()
         am.getMemoryInfo(mem)
-        val totalGb = mem.totalMem / 1_000_000_000.0
-        val availGb = mem.availMem / 1_000_000_000.0
+        val totalGb = (mem.totalMem / 1_000_000_000.0)
+            .coerceAtLeast(0.0)
+        // Available can never exceed total, and used can
+        // never exceed total either: the tile showed
+        // 1.4 used of 1 total before these clamps.
+        val availGb = (mem.availMem / 1_000_000_000.0)
+            .coerceIn(0.0, totalGb)
 
         val (mbps, label) = network(app)
 
@@ -115,7 +120,8 @@ object Telemetry {
             storageTotalGb = totalBytes / 1_000_000_000.0,
             memoryAvailGb = availGb,
             memoryTotalGb = totalGb,
-            memoryUsedGb = (totalGb - availGb).coerceAtLeast(0.0),
+            memoryUsedGb = (totalGb - availGb)
+                .coerceIn(0.0, totalGb),
             cpuPercent = CpuSampler.sample(),
             networkMbps = mbps,
             networkLabel = label,

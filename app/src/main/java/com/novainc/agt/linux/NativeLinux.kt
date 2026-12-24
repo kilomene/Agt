@@ -96,7 +96,11 @@ class NativeLinux(
                 "meanwhile and your data stays."
         }
         if (arch.bootstrapShipped) return null
-        if (AgtConfig.BOOTSTRAP_MANIFEST_URL.isNotBlank()) return null
+        // Signed download road, per CPU: only a CPU with a
+        // pack on the manifest (armv7) reads available. A
+        // CPU with no pack (x86_64) states not shipped even
+        // though the manifest address is set.
+        if (arch.bootstrapDownloadPublished) return null
         return arch.notShippedMessage("Linux bootstrap")
     }
 
@@ -117,8 +121,10 @@ class NativeLinux(
      * Download the bootstrap pack for this CPU from the
      * signed manifest road and return its verified bytes.
      * Every refusal is plain words. The manifest signature
-     * verifies against the Phoenix key baked into the
-     * build, the pack resumes from held bytes, and a
+     * verifies against the pkg signing key baked into the
+     * build (AgtConfig.BOOTSTRAP_MANIFEST_PUBLIC_KEY, the
+     * trusted.pub key, never the Phoenix job key), the
+     * pack resumes from held bytes, and a
      * checksum mismatch deletes the pack inside the
      * downloader before this ever sees it.
      */
@@ -139,9 +145,10 @@ class NativeLinux(
             AgtConfig.BOOTSTRAP_VERSION
         ) { canonical, signature ->
             com.novainc.agt.agent.DeviceIdentity.verify(
-                com.novainc.agt.agent.DeviceIdentity.decodeB64(
-                    AgtConfig.PHOENIX_PUBLIC_KEY
-                ),
+                com.novainc.agt.agent.DeviceIdentity
+                    .publicKeyBytesFromBase64(
+                        AgtConfig.BOOTSTRAP_MANIFEST_PUBLIC_KEY
+                    ) ?: ByteArray(0),
                 canonical,
                 signature
             )
@@ -241,7 +248,7 @@ class NativeLinux(
                         "bootstrap checksum mismatch: the packaged " +
                             "Linux does not match its pin"))
                 }
-            } else if (AgtConfig.BOOTSTRAP_MANIFEST_URL.isNotBlank()) {
+            } else if (arch.bootstrapDownloadPublished) {
                 // Signed download road for CPUs whose pack is
                 // not bundled. Bytes arrive checksum verified
                 // against the signed manifest inside the
@@ -409,7 +416,15 @@ class NativeLinux(
             // lookup, so verified HTTPS failed on v1.6.16.
             "SSL_CERT_FILE" to "${prefixDir.absolutePath}/etc/tls/cert.pem",
             "CURL_CA_BUNDLE" to "${prefixDir.absolutePath}/etc/tls/cert.pem",
-            "GIT_SSL_CAINFO" to "${prefixDir.absolutePath}/etc/tls/cert.pem"
+            "GIT_SSL_CAINFO" to "${prefixDir.absolutePath}/etc/tls/cert.pem",
+            // Where Android extracted this APK native
+            // libraries for this phone CPU. pkg proot shim
+            // and agt-distro loader discovery read it to
+            // find libproot.so and libprootloader32.so
+            // exactly, instead of guessing a lib path that
+            // differs per install.
+            "AGT_NATIVE_LIB_DIR" to
+                context.applicationInfo.nativeLibraryDir
         )
         if (usesAgentWorkspace(ownerAgentId)) {
             val workspace = com.novainc.agt.core.AgentWorkspace(

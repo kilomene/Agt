@@ -281,7 +281,7 @@ def main():
               not [n for n in os.listdir(cache) if n.endswith(".deb")])
 
         result = pkg("version")
-        check("version reports engine honestly", "agt-pkg 1.1.4" in result.stdout
+        check("version reports engine honestly", "agt-pkg 1.1.5" in result.stdout
               and "internal .deb engine" in result.stdout, result.stdout)
         result = pkg("config")
         check("maintainer script policy defaults prompt", "maintainer-scripts prompt" in result.stdout, result.stdout)
@@ -373,6 +373,11 @@ def main():
               and "ansible" in engine.QUEUED_NATIVE_NAMES)
         pm = engine.PackageManager(prefix=prefix)
         pm.home = home
+        # The index cache name carries the arch. Seed the
+        # arm64 cache the pkg subprocess below reads, since
+        # this test simulates the arm64 phone CPU while the
+        # build host detects as amd64.
+        pm.arch = "arm64"
         # Seed an alpine cache so offline federated search sees figlet.
         engine._write_index_cache(pm, "alpine", {
             "figlet": {"version": "2.2.5-r3", "description": "Banner maker",

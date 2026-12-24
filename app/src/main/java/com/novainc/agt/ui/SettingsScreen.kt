@@ -112,16 +112,40 @@ fun SettingsScreen(onBack: () -> Unit) {
             Text("CONNECTION CONFIG", color = AgtColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "The tunnel token lives in the repo's GitHub secrets and is baked into the build. " +
-                    "The NovaBase desk inside the app makes its own key on this phone. " +
+                "The owner build carries its tunnel baked in. " +
+                    "Every other phone gets its own tunnel when it " +
+                    "is paired from the family screen, and never " +
+                    "uses another phone tunnel. The NovaBase desk " +
+                    "inside the app makes its own key on this phone. " +
                     "No pasting, no typing, nothing to set up.",
                 color = AgtColors.TextPrimary, fontSize = 13.sp
             )
             Spacer(Modifier.height(10.dp))
+            // The token row tells the gated truth: this node
+            // own token, the baked owner token in the owner
+            // flavor only, else waiting for activation. A
+            // Universal phone never reads the baked shared
+            // token as its own.
+            val ownerFlavor = BuildConfig.FLAVOR_NAME ==
+                com.novainc.agt.core.BuildGuard.FLAVOR_REDMI10C
             StatusRow(
                 "Cloudflare tunnel token",
-                if (AgtConfig.TUNNEL_TOKEN.isNotEmpty()) "Baked into this build" else "Missing from this build",
-                if (AgtConfig.TUNNEL_TOKEN.isNotEmpty()) AgtColors.Emerald else AgtColors.Danger
+                when {
+                    !settings.nodeTunnelToken.isNullOrBlank() ->
+                        "This node own tunnel token"
+                    ownerFlavor && AgtConfig.TUNNEL_TOKEN.isNotEmpty() ->
+                        "Baked into this owner build"
+                    ownerFlavor -> "Missing from this build"
+                    else -> "Waiting for this node activation"
+                },
+                when {
+                    !settings.nodeTunnelToken.isNullOrBlank() ->
+                        AgtColors.Emerald
+                    ownerFlavor && AgtConfig.TUNNEL_TOKEN.isNotEmpty() ->
+                        AgtColors.Emerald
+                    ownerFlavor -> AgtColors.Danger
+                    else -> AgtColors.Amber
+                }
             )
             StatusRow(
                 "NovaBase desk",
@@ -132,13 +156,17 @@ fun SettingsScreen(onBack: () -> Unit) {
                         "Starting"
                     com.novainc.agt.legs.DeskSupervisor.State.FAILED ->
                         "Error: " + (deskError ?: "the desk could not start")
+                    com.novainc.agt.legs.DeskSupervisor.State.UNSUPPORTED ->
+                        deskError
+                            ?: "Not shipped yet for this phone CPU"
                     com.novainc.agt.legs.DeskSupervisor.State.STOPPED ->
                         "Stopped"
                 },
                 when (deskState) {
                     com.novainc.agt.legs.DeskSupervisor.State.RUNNING ->
                         AgtColors.Emerald
-                    com.novainc.agt.legs.DeskSupervisor.State.STARTING ->
+                    com.novainc.agt.legs.DeskSupervisor.State.STARTING,
+                    com.novainc.agt.legs.DeskSupervisor.State.UNSUPPORTED ->
                         AgtColors.Amber
                     else -> AgtColors.Danger
                 }

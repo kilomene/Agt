@@ -92,7 +92,8 @@ class NativeProvisioningTest {
         assertFalse(NativeProvisioning.supportsAbi(listOf("x86")))
         assertTrue(NativeProvisioning.supportsAbi(listOf("armeabi-v7a")))
         assertTrue(NativeProvisioning.supportsAbi(listOf("x86_64")))
-        assertFalse(NativeProvisioning.payloadShipped(listOf("armeabi-v7a")))
+        assertTrue(NativeProvisioning.payloadShipped(listOf("armeabi-v7a")))
+        assertFalse(NativeProvisioning.payloadShipped(listOf("x86_64")))
         assertTrue(
             NativeProvisioning.payloadShipped(
                 listOf("arm64-v8a", "armeabi-v7a")
@@ -101,24 +102,89 @@ class NativeProvisioningTest {
     }
 
     @Test
-    fun armv7PhoneTunnelWaitsPlainlyAndPtyProvesAsArmElf() {
+    fun armv7CompleteInstallProvesOkAsArmElf() {
         val dir = tmp.newFolder("lib")
+        writeBinary(dir, "libcloudflared.so", 40)
+        writeBinary(dir, "libproot.so", 40)
         writeBinary(dir, "libagtpty.so", 40, executable = false)
         val checks = NativeProvisioning.assessNativeLibraryDir(
             dir, listOf("armeabi-v7a", "armeabi")
+        )
+        assertTrue(NativeProvisioning.allOk(checks))
+        assertEquals(
+            "cloudflared present and armeabi-v7a",
+            checks.first { it.name == "cloudflared" }.detail
+        )
+        assertEquals(
+            "agtpty present and armeabi-v7a",
+            checks.first { it.name == "agtpty" }.detail
+        )
+    }
+
+    @Test
+    fun armv7MissingTunnelBinaryIsMissingNotNotShipped() {
+        // Armv7 payload ships now, so a staged build that
+        // lost libcloudflared is a packaging fault named
+        // missing and retried, never a plain not shipped
+        // wait that would hide the broken build forever.
+        val dir = tmp.newFolder("lib")
+        writeBinary(dir, "libproot.so", 40)
+        writeBinary(dir, "libagtpty.so", 40, executable = false)
+        val checks = NativeProvisioning.assessNativeLibraryDir(
+            dir, listOf("armeabi-v7a", "armeabi")
+        )
+        val cloudflared = checks.first { it.name == "cloudflared" }
+        assertEquals(
+            NativeProvisioning.Problem.MISSING, cloudflared.problem
+        )
+        // An arm64 binary staged into the armv7 folder is
+        // wrong architecture, proved by ELF machine.
+        val wrong = writeBinary(dir, "libcloudflared.so", 183)
+        assertEquals(
+            NativeProvisioning.Problem.WRONG_ARCHITECTURE,
+            NativeProvisioning.checkBinary(
+                "cloudflared", wrong, listOf("armeabi-v7a")
+            ).problem
+        )
+    }
+
+    @Test
+    fun x8664TunnelNotShippedSummaryIsOneSentence() {
+        val dir = tmp.newFolder("lib")
+        writeBinary(dir, "libagtpty.so", 62, executable = false)
+        val checks = NativeProvisioning.assessNativeLibraryDir(
+            dir, listOf("x86_64", "x86")
         )
         val tunnel = checks.filter { it.name != "agtpty" }
         assertTrue(tunnel.all {
             it.problem ==
                 NativeProvisioning.Problem.NOT_SHIPPED_FOR_ARCH
         })
-        assertTrue(
+        // One sentence naming both binaries together. The
+        // old join repeated the not shipped paragraph once
+        // per binary on the home card.
+        assertEquals(
+            "cloudflared and proot for x86_64 are not " +
+                "shipped in this build yet.",
             NativeProvisioning.summary(checks)
-                .contains("not shipped in this build yet")
         )
-        val pty = checks.first { it.name == "agtpty" }
-        assertTrue(pty.ok)
-        assertEquals("agtpty present and armeabi-v7a", pty.detail)
+        assertTrue(checks.first { it.name == "agtpty" }.ok)
+    }
+
+    @Test
+    fun unsupportedSummaryDedupesSharedSentence() {
+        val dir = tmp.newFolder("lib")
+        val checks = NativeProvisioning.assessNativeLibraryDir(
+            dir, listOf("x86"),
+            NativeProvisioning.TUNNEL_BINARIES
+        )
+        val summary = NativeProvisioning.summary(checks)
+        val installs = "AGT installs on"
+        assertEquals(
+            summary.indexOf(installs),
+            summary.lastIndexOf(installs)
+        )
+        assertTrue(summary.length <= 240)
     }
 
     @Test

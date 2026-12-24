@@ -101,24 +101,37 @@ class AgtRuntime private constructor(private val context: Context) {
         hostnameProvider = { nodeHostname() }
     )
 
-    /** This node family dashboard hostname once activation has
-     * issued one, else the shared legacy hostname the live
-     * phone has always answered as. */
+    /** This node family dashboard hostname once activation
+     * has issued one. The shared legacy hostname stands
+     * only in the redmi10c owner flavor, where it is this
+     * phone own address. A Universal node with no activated
+     * hostname answers as nothing and waits: it must never
+     * claim the owner Redmi tunnel routes. TunnelIdentity
+     * holds the gate, unit tested. */
     fun nodeHostname(): String = nodeHostname(store.loadSettings())
 
     private fun nodeHostname(settings: AgtSettings): String =
-        settings.nodeTunnelHostname
-            ?.takeIf { com.novainc.agt.activation.NodeActivation.isNodeHostname(it) }
-            ?: AgtConfig.TUNNEL_HOSTNAME
+        TunnelIdentity.hostname(
+            nodeHostname = settings.nodeTunnelHostname,
+            sharedHostname = AgtConfig.TUNNEL_HOSTNAME,
+            flavorName = com.novainc.agt.BuildConfig.FLAVOR_NAME,
+            isNodeHostname = {
+                com.novainc.agt.activation.NodeActivation
+                    .isNodeHostname(it)
+            }
+        )
 
-    /** The tunnel credential to run: this node own tunnel once
-     * activation has issued one, else the baked shared tunnel.
-     * The shared tunnel stays as the fallback road so the live
-     * phone never loses its address during the switch. */
-    fun tunnelToken(): String =
-        store.loadSettings().nodeTunnelToken
-            ?.takeIf { it.isNotBlank() }
-            ?: AgtConfig.TUNNEL_TOKEN
+    /** The tunnel credential to run: this node own tunnel
+     * once activation has issued one. The baked shared
+     * token is the owner Redmi tunnel identity, so it is
+     * usable only in the redmi10c flavor; a fresh Universal
+     * node gets empty here and TunnelLeg waits for pairing
+     * instead of colliding with the owner phone routes. */
+    fun tunnelToken(): String = TunnelIdentity.token(
+        nodeToken = store.loadSettings().nodeTunnelToken,
+        sharedToken = AgtConfig.TUNNEL_TOKEN,
+        flavorName = com.novainc.agt.BuildConfig.FLAVOR_NAME
+    )
 
     /** Node self activation. Dormant in a build with no issuer
      * public key. Once the key is baked, this loop registers
@@ -431,7 +444,7 @@ class AgtRuntime private constructor(private val context: Context) {
                 }
             ),
             tunnelState = { tunnel.state.value.name },
-            tunnelHostname = { AgtConfig.TUNNEL_HOSTNAME },
+            tunnelHostname = { nodeHostname() },
             firebaseState = { firebase.state.value.name },
             deskState = { deskSupervisor.state.value.name },
             usbPageReader = { volume, path -> deviceServices.usbPage(volume, path) },
@@ -619,21 +632,25 @@ class AgtRuntime private constructor(private val context: Context) {
 
     /** The one dashboard fleet road. The endpoint this phone
      * teaches at pairing is its own node hostname once
-     * activation issued one. Before that, the legacy dashboard
-     * hostname stands, and a request that lands on a different
-     * family phone through the shared tunnel is refused by
-     * fingerprint and waits in the mailbox instead of acting
-     * on the wrong phone. */
+     * activation issued one. The legacy agt.novamail.store
+     * dashboard hostname is an ingress on the owner Redmi
+     * tunnel, so it stands only in the redmi10c owner
+     * flavor. A fresh Universal node teaches no endpoint
+     * yet instead of teaching another phone route: peers
+     * read that as no fleet road known and a fresh code
+     * after activation carries the node own endpoint. */
     fun fleetEndpoint(): String {
         val host = store.loadSettings().nodeTunnelHostname
             ?.takeIf {
                 com.novainc.agt.activation.NodeActivation
                     .isNodeHostname(it)
             }
-        return if (host != null) {
-            "https://" + host
-        } else {
-            "https://agt.novamail.store"
+        return when {
+            host != null -> "https://" + host
+            com.novainc.agt.BuildConfig.FLAVOR_NAME ==
+                BuildGuard.FLAVOR_REDMI10C ->
+                "https://agt.novamail.store"
+            else -> ""
         }
     }
 
