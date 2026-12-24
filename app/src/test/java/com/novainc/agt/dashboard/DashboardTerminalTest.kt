@@ -63,6 +63,12 @@ class DashboardTerminalTest {
         var destroyed = false
             private set
 
+        val resizes = CopyOnWriteArrayList<Pair<Int, Int>>()
+
+        override fun resize(rows: Int, cols: Int) {
+            resizes += rows to cols
+        }
+
         @Volatile
         private var exitCode = 0
         private val done = CountDownLatch(1)
@@ -590,6 +596,34 @@ class DashboardTerminalTest {
         try {
             val view = terminals.runCommand("s1", "false")
             assertTrue(view.notice!!.contains("code 3"))
+        } finally {
+            terminals.closeAll()
+        }
+    }
+
+    @Test
+    fun resizeReachesTheSessionShellClamped() {
+        // The web surface road: POST /api/terminal/resize lands
+        // in SessionTerminals.resize, which must forward the
+        // browser console size through ShellSession to the
+        // process, where the native pty applies it with
+        // setWindowSize. Out of range sizes clamp at the
+        // session, never reaching the kernel raw.
+        val factory = FakeShellFactory()
+        val terminals = SessionTerminals(
+            shellFactory = factory::newSession,
+            nowMs = { 1_000L },
+            sweepIntervalMs = 3_600_000L
+        )
+        try {
+            val view = terminals.resize("s1", 37, 121)
+            assertTrue(view.running)
+            terminals.resize("s1", 1, 9_999)
+            assertEquals(1, factory.processes.size)
+            assertEquals(
+                listOf(37 to 121, 5 to 1000),
+                factory.processes[0].resizes.toList()
+            )
         } finally {
             terminals.closeAll()
         }

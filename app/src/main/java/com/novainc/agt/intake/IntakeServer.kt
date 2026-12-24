@@ -84,7 +84,19 @@ class IntakeServer(
     private val hostId: () -> String,
     val port: Int = AgtConfig.INTAKE_PORT,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
-    private val log: (String) -> Unit = {}
+    private val log: (String) -> Unit = {},
+    /**
+     * Fired once after a verified job row has actually been
+     * inserted, and never for a refused envelope or a spec.
+     * AgtRuntime wires this to JobEngine.requestPoll, so a
+     * job delivered through this door wakes the poll loop at
+     * once instead of waiting out the dark cadence (two
+     * minutes screen off) for the next scheduled poll or a
+     * Firebase doorbell ring that may never come for an
+     * intake delivered job. The doorbell road is unchanged
+     * and still rings the same requestPoll.
+     */
+    private val onVerifiedJobInserted: () -> Unit = {}
 ) {
     private val gson = Gson()
 
@@ -444,6 +456,17 @@ class IntakeServer(
             return Result(403, "signature does not verify")
         }
         val id = desk.submitJob(host, kind, payload, signature)
+        // The row stands. Wake the job engine now, so the
+        // queued job is claimed on this breath rather than
+        // at the next dark cadence poll. A wake that throws
+        // must not turn a landed insert into a 500 the caller
+        // would retry into a duplicate row, so it is guarded
+        // and the scheduled poll remains the backstop.
+        try {
+            onVerifiedJobInserted()
+        } catch (e: Exception) {
+            log("intake job wake failed: ${e.message}")
+        }
         return Result(200, JsonObject().apply { addProperty("id", id) })
     }
 

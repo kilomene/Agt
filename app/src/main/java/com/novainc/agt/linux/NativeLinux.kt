@@ -161,59 +161,8 @@ class NativeLinux(
         }
     }
 
-    /**
-     * Merge a verified bootstrap staging tree into the live
-     * prefix without deleting installed packages. Fresh install
-     * and upgrade take the same road: bootstrap files replace
-     * their own paths atomically per file, every other prefix
-     * file (catalog packages, dpkg status, pkg receipts, apt
-     * state, user tools) stays exactly where it was. Symlinks
-     * in staging replace whatever stood at their path. This is
-     * the Termux shape with AGT preservation: core bootstrap
-     * inside the APK, packages internal to the prefix, upgrade
-     * never wipes the installed catalog.
-     */
-    private fun mergeBootstrapIntoPrefix(staging: File, prefix: File) {
-        prefix.mkdirs()
-        staging.walkTopDown().forEach { src ->
-            val rel = src.relativeTo(staging).path
-            if (rel.isEmpty()) return@forEach
-            val dest = File(prefix, rel)
-            val isLink = try {
-                java.nio.file.Files.isSymbolicLink(src.toPath())
-            } catch (e: Exception) { false }
-            if (src.isDirectory && !isLink) {
-                if (dest.exists() && !dest.isDirectory) dest.delete()
-                dest.mkdirs()
-            } else {
-                dest.parentFile?.mkdirs()
-                if (dest.isDirectory) dest.deleteRecursively()
-                val tmp = File(dest.parentFile, dest.name + ".agt-new")
-                if (tmp.exists() || java.nio.file.Files.isSymbolicLink(tmp.toPath())) tmp.delete()
-                if (isLink) {
-                    val target = java.nio.file.Files.readSymbolicLink(src.toPath()).toString()
-                    Os.symlink(target, tmp.absolutePath)
-                } else {
-                    src.copyTo(tmp, overwrite = true)
-                    if (rel.startsWith("bin/") || rel.startsWith("lib/") ||
-                        rel.startsWith("libexec/")) {
-                        try { Os.chmod(tmp.absolutePath, 493) } catch (e: Exception) { }
-                    }
-                }
-                if (dest.exists() || java.nio.file.Files.isSymbolicLink(dest.toPath())) dest.delete()
-                if (!tmp.renameTo(dest)) {
-                    if (isLink) {
-                        val target = java.nio.file.Files.readSymbolicLink(tmp.toPath()).toString()
-                        Os.symlink(target, dest.absolutePath)
-                        tmp.delete()
-                    } else {
-                        tmp.copyTo(dest, overwrite = true)
-                        tmp.delete()
-                    }
-                }
-            }
-        }
-    }
+    private fun mergeBootstrapIntoPrefix(staging: File, prefix: File) =
+        Companion.mergeBootstrapIntoPrefix(staging, prefix)
 
     /** The environment every native Linux process runs with: the
      * Termux shape (HOME, PREFIX, PATH with the prefix first,
@@ -569,6 +518,213 @@ class NativeLinux(
     }
 
     companion object {
+        /**
+         * Merge a verified bootstrap staging tree into the live
+         * prefix without deleting or downgrading installed
+         * packages. Fresh install and upgrade take the same
+         * road: bootstrap files replace their own unowned paths
+         * atomically per file, and every other prefix file
+         * (catalog packages, dpkg status, pkg receipts, apt
+         * state, user tools) stays exactly where it was.
+         *
+         * A path the dpkg database owns is never touched, not
+         * even when the staging entry is a BusyBox applet
+         * symlink and not even when the owned file is missing:
+         * the catalog packages that replace BusyBox applets
+         * (GNU tar, gzip, grep, sed, coreutils and friends,
+         * each declaring Replaces: busybox) must survive every
+         * APK upgrade with their real binaries standing, and a
+         * missing owned file is pkg's to heal by reinstall,
+         * never the bootstrap's to impersonate with an applet
+         * link while dpkg still records the GNU package as
+         * installed. On a fresh prefix there is no dpkg
+         * database, nothing is owned, and every applet link
+         * lands as before.
+         *
+         * The link and chmod seams exist so the merge is unit
+         * testable off device; production rides Os.symlink and
+         * Os.chmod exactly as before.
+         */
+        internal fun mergeBootstrapIntoPrefix(
+            staging: File,
+            prefix: File,
+            createLink: (target: String, link: File) -> Unit =
+                { target, link -> Os.symlink(target, link.absolutePath) },
+            makeExecutable: (File) -> Unit = { file ->
+                try { Os.chmod(file.absolutePath, 493) } catch (e: Exception) { }
+            }
+        ) {
+            prefix.mkdirs()
+            // Ownership is read before a single staging file
+            // lands, from the live prefix's own dpkg database.
+            val owned = dpkgOwnedPaths(prefix)
+            staging.walkTopDown().forEach { src ->
+                val rel = src.relativeTo(staging).path
+                if (rel.isEmpty()) return@forEach
+                val dest = File(prefix, rel)
+                val isLink = try {
+                    java.nio.file.Files.isSymbolicLink(src.toPath())
+                } catch (e: Exception) { false }
+                if (src.isDirectory && !isLink) {
+                    if (dest.exists() && !dest.isDirectory) dest.delete()
+                    dest.mkdirs()
+                } else {
+                    // The catalog owns this path. The bootstrap
+                    // entry, applet symlink or real file alike,
+                    // does not land on it.
+                    if (rel in owned) return@forEach
+                    dest.parentFile?.mkdirs()
+                    if (dest.isDirectory &&
+                        !java.nio.file.Files.isSymbolicLink(dest.toPath())) {
+                        dest.deleteRecursively()
+                    }
+                    val tmp = File(dest.parentFile, dest.name + ".agt-new")
+                    if (tmp.exists() ||
+                        java.nio.file.Files.isSymbolicLink(tmp.toPath())) tmp.delete()
+                    if (isLink) {
+                        val target = java.nio.file.Files
+                            .readSymbolicLink(src.toPath()).toString()
+                        createLink(target, tmp)
+                    } else {
+                        src.copyTo(tmp, overwrite = true)
+                        if (rel.startsWith("bin/") || rel.startsWith("lib/") ||
+                            rel.startsWith("libexec/")) {
+                            makeExecutable(tmp)
+                        }
+                    }
+                    if (dest.exists() ||
+                        java.nio.file.Files.isSymbolicLink(dest.toPath())) dest.delete()
+                    if (!tmp.renameTo(dest)) {
+                        if (isLink) {
+                            val target = java.nio.file.Files
+                                .readSymbolicLink(tmp.toPath()).toString()
+                            createLink(target, dest)
+                            tmp.delete()
+                        } else {
+                            tmp.copyTo(dest, overwrite = true)
+                            if (rel.startsWith("bin/") ||
+                                rel.startsWith("lib/") ||
+                                rel.startsWith("libexec/")) {
+                                makeExecutable(dest)
+                            }
+                            tmp.delete()
+                        }
+                    }
+                }
+            }
+        }
+
+        /**
+         * Every prefix relative path the dpkg database at
+         * [prefix]/var/lib/dpkg records as owned by a package
+         * that stands installed (or unpacked, or half
+         * configured after an interrupted transaction: its
+         * files are on disk either way and the bootstrap must
+         * not clobber them). Ownership comes from the status
+         * stanzas naming the live packages and each package's
+         * info/<name>.list file list, the same database pkg
+         * and real dpkg both write. A removed package
+         * (deinstall, purge, config files only) owns nothing.
+         * No database, or an unreadable one, owns nothing: a
+         * fresh prefix takes the whole bootstrap.
+         *
+         * List entries are normalised to prefix relative form
+         * across the shapes the writers produce: pkg's internal
+         * engine writes "bin/tar", real dpkg writes "/bin/tar"
+         * (its instdir is the prefix's parent and the debs
+         * carry ./bin), and an absolute prefix path or a
+         * usr/ rooted path names the same file too. Both
+         * readings of an ambiguous entry are kept, so a shape
+         * this normaliser half understands still protects the
+         * file instead of exposing it.
+         */
+        internal fun dpkgOwnedPaths(prefix: File): Set<String> {
+            val dpkgDir = File(prefix, "var/lib/dpkg")
+            val statusFile = File(dpkgDir, "status")
+            if (!statusFile.isFile) return emptySet()
+            val statusText = try {
+                statusFile.readText(Charsets.UTF_8)
+            } catch (e: Exception) {
+                return emptySet()
+            }
+            val infoDir = File(dpkgDir, "info")
+            val owned = HashSet<String>()
+            for (stanza in statusText.split(Regex("\n[ \t]*\n"))) {
+                var pkg: String? = null
+                var status: String? = null
+                for (line in stanza.lines()) {
+                    when {
+                        line.startsWith("Package:") ->
+                            pkg = line.substringAfter(':').trim()
+                        line.startsWith("Status:") ->
+                            status = line.substringAfter(':').trim()
+                    }
+                }
+                val name = pkg?.takeIf { it.isNotEmpty() } ?: continue
+                val state = status ?: continue
+                val live = state.contains("installed") ||
+                    state.contains("unpacked") ||
+                    state.contains("half-configured") ||
+                    state.contains("half-installed") ||
+                    state.contains("triggers-")
+                if (!live || state.startsWith("deinstall") ||
+                    state.startsWith("purge")) continue
+                // The plain list, plus a multiarch name:arch
+                // list when dpkg wrote one.
+                val lists = mutableListOf(File(infoDir, "$name.list"))
+                infoDir.listFiles()?.forEach { candidate ->
+                    if (candidate.name.startsWith("$name:") &&
+                        candidate.name.endsWith(".list")) {
+                        lists += candidate
+                    }
+                }
+                for (list in lists) {
+                    if (!list.isFile) continue
+                    val lines = try {
+                        list.readLines(Charsets.UTF_8)
+                    } catch (e: Exception) {
+                        continue
+                    }
+                    for (raw in lines) {
+                        owned += normaliseOwnedPath(raw, prefix)
+                    }
+                }
+            }
+            return owned
+        }
+
+        /** One dpkg list entry in prefix relative form, with
+         * the usr/ stripped twin kept beside it when the entry
+         * was rooted there. Directories, blanks and escapes
+         * own nothing. */
+        private fun normaliseOwnedPath(raw: String, prefix: File): Set<String> {
+            var path = raw.trim()
+            if (path.isEmpty() || path.endsWith("/")) return emptySet()
+            val prefixPath = prefix.absolutePath.trimEnd('/')
+            if (path == prefixPath) return emptySet()
+            if (path.startsWith("$prefixPath/")) {
+                path = path.removePrefix("$prefixPath/")
+            }
+            while (path.startsWith("./")) path = path.removePrefix("./")
+            path = path.trimStart('/')
+            while (path.startsWith("./")) path = path.removePrefix("./")
+            // An absolute path into some spelling of this
+            // app's files/usr prefix names the tail after it.
+            val marker = "files/usr/"
+            val at = path.indexOf(marker)
+            if (at >= 0) path = path.substring(at + marker.length)
+            if (path.isEmpty() || path == "." || path == ".." ||
+                path.split('/').any { it.isEmpty() || it == "." || it == ".." }) {
+                return emptySet()
+            }
+            val out = HashSet<String>()
+            out += path
+            if (path.startsWith("usr/") && path.length > 4) {
+                out += path.removePrefix("usr/")
+            }
+            return out
+        }
+
         /** Parse SYMLINKS.txt: one link per line, in the Termux
          * format "target←linkpath" (the arrow is U+2190), the
          * target exactly as the link should read, the path

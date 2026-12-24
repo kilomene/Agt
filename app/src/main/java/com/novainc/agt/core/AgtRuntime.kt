@@ -1153,7 +1153,18 @@ class AgtRuntime private constructor(private val context: Context) {
         loadSettings = { store.loadSettings() },
         hostId = { deviceId() },
         port = AgtConfig.INTAKE_PORT,
-        log = { line -> HeartbeatLog.append(context.applicationContext, line) }
+        log = { line -> HeartbeatLog.append(context.applicationContext, line) },
+        // A verified job inserted through the intake door
+        // wakes the job engine at once. Without this the row
+        // sat queued until the next scheduled poll, up to
+        // the two minute dark cadence with the screen off,
+        // because an intake delivered job rings no Firebase
+        // doorbell. The lambda reads jobEngine when a job
+        // lands, long after construction, so declaring the
+        // server before the engine is safe. The doorbell
+        // road (pollJobsOnce) rings the same requestPoll and
+        // is unchanged.
+        onVerifiedJobInserted = { jobEngine.requestPoll() }
     )
     /** Desktop MacroPads (deploy platform, item 31): the
      * macro store (records in files/agt/macros.json, one run

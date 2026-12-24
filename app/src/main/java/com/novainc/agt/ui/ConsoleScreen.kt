@@ -129,6 +129,14 @@ fun ConsoleScreen() {
     var extraHostSessions by remember { mutableStateOf(0) }
     val tabCount = 1 + deployments.size + extraHostSessions
     var activeTab by remember { mutableStateOf(0) }
+    // The terminal box size last measured, in rows and cols.
+    // onSizeChanged fires when the box changes size, never
+    // when the tab changes under a box of the same size, so
+    // the size is remembered here and reapplied to the newly
+    // active tab's shell below. Without that, switching tabs
+    // left the new shell at its 40x120 birth size until the
+    // window itself happened to resize.
+    var termSize by remember { mutableStateOf(0 to 0) }
     var output by remember { mutableStateOf("") }
     // The input field's value, held empty by design: it exists
     // only to receive the keyboard's committed changes, each of
@@ -268,6 +276,18 @@ fun ConsoleScreen() {
             delay(400)
         }
     }
+    // Reapply the measured terminal size whenever the active
+    // tab changes: the box keeps its size across a tab switch,
+    // so onSizeChanged stays silent and the incoming shell
+    // would otherwise keep whatever size it was born or last
+    // left at. ShellSession.resize forwards to the pty window
+    // size and remembers it for keeper restarts.
+    LaunchedEffect(activeTab) {
+        val (rows, cols) = termSize
+        if (rows > 0 && cols > 0) {
+            sessionFor(activeTab)?.resize(rows, cols)
+        }
+    }
     val rendered = remember(output) { renderTerminal(output) }
     LaunchedEffect(output) {
         scrollState.animateScrollTo(scrollState.maxValue)
@@ -389,6 +409,7 @@ fun ConsoleScreen() {
                     // living shell session. Layout unchanged.
                     val cols = (size.width / 22).coerceIn(20, 1000)
                     val rows = (size.height / 48).coerceIn(5, 500)
+                    termSize = rows to cols
                     sessionFor(activeTab)?.resize(rows, cols)
                 }
         ) {

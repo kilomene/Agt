@@ -52,6 +52,38 @@ check("native PATH prefix before addons",
 check("bootstrap merge preserves prefix", "mergeBootstrapIntoPrefix" in native)
 check("pty resize wired", "setWindowSize" in read("app/src/main/java/com/novainc/agt/linux/NativePty.kt")
       and "fun resize" in read("app/src/main/java/com/novainc/agt/linux/ShellSession.kt"))
+check("bootstrap merge preserves dpkg owned paths",
+      "dpkgOwnedPaths" in native and "rel in owned" in native)
+
+# Intake wake: a verified job insert rings JobEngine.requestPoll
+# through the seam AgtRuntime wires, so a dark phone claims the
+# row at once instead of at the next two minute poll. The
+# Firebase doorbell road rings the same requestPoll unchanged.
+intake = read("app/src/main/java/com/novainc/agt/intake/IntakeServer.kt")
+runtime = read("app/src/main/java/com/novainc/agt/core/AgtRuntime.kt")
+check("intake verified insert wakes job engine",
+      "onVerifiedJobInserted = { jobEngine.requestPoll() }" in runtime
+      and intake.index("desk.submitJob") < intake.index("onVerifiedJobInserted()"))
+check("firebase doorbell still rings requestPoll",
+      "pollJobsOnce" in runtime and runtime.count("jobEngine.requestPoll()") >= 2)
+
+# Terminal resize on both surfaces: the app console measures
+# its box and reapplies the size on tab switch, the web page
+# posts to the resize endpoint and keeps data-running in sync
+# so a shell connected after page load still receives its
+# size, and the server forwards into the session seam.
+console = read("app/src/main/java/com/novainc/agt/ui/ConsoleScreen.kt")
+pages = read("app/src/main/java/com/novainc/agt/dashboard/DashboardPages.kt")
+server = read("app/src/main/java/com/novainc/agt/dashboard/DashboardServer.kt")
+check("app console resize wired with tab reapply",
+      "onSizeChanged" in console
+      and "sessionFor(activeTab)?.resize(rows, cols)" in console
+      and "LaunchedEffect(activeTab)" in console)
+check("web terminal resize wired and data-running synced",
+      "/api/terminal/resize" in pages
+      and "setAttribute('data-running',running?'1':'0')" in pages
+      and '"/api/terminal/resize"' in server
+      and "terminal.resize(session.tokenHash, rows, cols)" in server)
 
 print("core migration tests pass %d fail %d" % (len(PASS), len(FAIL)))
 sys.exit(1 if FAIL else 0)

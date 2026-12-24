@@ -12,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -111,17 +112,23 @@ class IntakeGateTest {
     private class Fixture {
         val desk = FakeDesk()
         val clock = AtomicLong(1_700_000_000_000L)
+        /** Verified job insert wakes, the seam AgtRuntime
+         * wires to JobEngine.requestPoll. */
+        val wakes = AtomicInteger(0)
         lateinit var server: IntakeServer
     }
 
-    private fun fixture(): Fixture {
+    private fun fixture(
+        onWake: (Fixture) -> Unit = { it.wakes.incrementAndGet() }
+    ): Fixture {
         val f = Fixture()
         f.server = IntakeServer(
             desk = f.desk,
             loadSettings = { settings },
             hostId = { hostId },
             port = 0,
-            nowMs = { f.clock.get() }
+            nowMs = { f.clock.get() },
+            onVerifiedJobInserted = { onWake(f) }
         )
         return f
     }
@@ -166,6 +173,64 @@ class IntakeGateTest {
         assertEquals(
             "echo hi", row.getAsJsonObject("payload").get("command").asString
         )
+    }
+
+    @Test
+    fun verifiedJobInsertWakesTheEngineExactlyOnce() {
+        // Dark poll regression: with the screen off the job
+        // poll cadence stretches to two minutes, and an
+        // intake delivered job rings no Firebase doorbell.
+        // The verified insert itself must wake the engine
+        // (AgtRuntime wires this seam to
+        // JobEngine.requestPoll) so the row is claimed at
+        // once instead of at the next dark poll.
+        val f = fixture()
+        val result = f.server.postJob(jobEnvelope(mainSeed))
+        assertEquals(200, result.status)
+        assertEquals(1, f.desk.jobs.size)
+        assertEquals(1, f.wakes.get())
+        val second = f.server.postJob(jobEnvelope(mainSeed))
+        assertEquals(200, second.status)
+        assertEquals(2, f.wakes.get())
+    }
+
+    @Test
+    fun refusedJobsNeverWakeTheEngine() {
+        val f = fixture()
+        assertEquals(403, f.server.postJob(jobEnvelope(otherSeed)).status)
+        assertEquals(
+            403, f.server.postJob(jobEnvelope(mainSeed, host = "agt-other99")).status
+        )
+        val unsigned = JsonObject().apply {
+            addProperty("host_id", hostId)
+            addProperty("kind", "command")
+            add("payload", JsonParser.parseString("""{"command":"echo hi"}"""))
+        }
+        assertEquals(403, f.server.postJob(unsigned.toString()).status)
+        assertEquals(400, f.server.postJob("not json").status)
+        assertTrue(f.desk.jobs.isEmpty())
+        assertEquals(0, f.wakes.get())
+    }
+
+    @Test
+    fun specInsertDoesNotWakeTheJobPoll() {
+        val f = fixture()
+        val result = f.server.postSpec(specEnvelope(mainSeed))
+        assertEquals(200, result.status)
+        assertEquals(1, f.desk.specs.size)
+        assertEquals(0, f.wakes.get())
+    }
+
+    @Test
+    fun wakeFailureDoesNotFailTheInsert() {
+        // The row stands before the wake fires. A throwing
+        // wake must still answer 200 with the row id, never a
+        // 500 the caller would retry into a duplicate job;
+        // the scheduled poll is the backstop.
+        val f = fixture { throw IllegalStateException("engine asleep") }
+        val result = f.server.postJob(jobEnvelope(mainSeed))
+        assertEquals(200, result.status)
+        assertEquals(1, f.desk.jobs.size)
     }
 
     @Test
