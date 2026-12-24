@@ -255,10 +255,10 @@ Architecture: arm64
 Maintainer: Nova Inc
 Installed-Size: 226
 Filename: pool/main/iputils_20240905_arm64.deb
-Size: 66932
-SHA256: 6372a14577ad750bb17e4d1558e7b4d455defc14aa220d1e5b7831faa45ea764
-X-Agt-Proof: tracepath -h
-X-Agt-Proof-Expect: Usage
+Size: 66928
+SHA256: 613d8f354c47fb2b1e66e975574c6fbb75cb157833a7ea3e3d4c3442e52e3bfe
+X-Agt-Proof: tracepath -V
+X-Agt-Proof-Expect: tracepath
 Description: iputils ping tracepath arping clockdiff native AGT package
 
 Package: jq

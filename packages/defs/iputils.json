@@ -3,7 +3,7 @@
   "description": "iputils ping tracepath arping clockdiff native AGT package",
   "name": "iputils",
   "payloadRoot": "../stage/iputils/usr",
-  "proof": "tracepath -h",
-  "proofExpect": "Usage",
+  "proof": "tracepath -V",
+  "proofExpect": "tracepath",
   "version": "20240905"
 }
