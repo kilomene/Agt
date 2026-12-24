@@ -1,11 +1,7 @@
 # AGT shell profile. Native context by default, distro context inside proot.
 # Sourced from home profile files by agt-shell-setup. Safe to source twice.
-if [ -n "${AGT_SHELL_PROFILE_LOADED:-}" ]; then
-  return 0 2>/dev/null || true
-fi
-AGT_SHELL_PROFILE_LOADED=1
-# Never export the guard: a child login shell must normalize
-# PATH again, especially after core migration profile updates.
+# No load guard. Idempotent, runs every login so PATH
+# always normalizes prefix first despite stale parent state.
 
 AGT_PREFIX="${AGT_PREFIX:-/data/data/com.novainc.agt/files/usr}"
 # Normalize PATH for app console and web terminal parity. Core

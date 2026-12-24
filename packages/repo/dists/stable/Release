@@ -6,4 +6,4 @@ Architectures: arm64
 Components: main
 Description: Signed AGT package index for the native prefix
 SHA256:
- 15cafc3da996f88ce81b4dca86eb6d7f416edb63a4fde13c63a403806829b645 21285 main/binary-arm64/Packages
+ 8cb7496cd8c8e9ffed3378e1a633e9ab6be475016ef11ef7dbf78a239e820c1b 21285 main/binary-arm64/Packages

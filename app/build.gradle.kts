@@ -248,7 +248,7 @@ val stageAgtNativeBinaries by tasks.registering {
         File(assetsDir, "bootstrap-aarch64.zip").writeBytes(
             pinned(
                 joined(bootstrapParts, "Linux bootstrap"),
-                "6fa1072b27852f9e85e892721172936e3f5076a3a936385a2fc9da09f2973253",
+                "b3ec7218caf34d6234879f4d493b0a4eb766f9f6e568c7f2d0b2f81689864cd4",
                 "Linux bootstrap"
             )
         )

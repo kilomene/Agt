@@ -25,16 +25,16 @@ X-Agt-Proof-Expect: agt-pkg 1.0.6
 Description: AGT core pkg signed package manager for the native prefix
 
 Package: agt-shell
-Version: 1.0.2
+Version: 1.0.3
 Architecture: arm64
 Maintainer: Nova Inc
 Depends: bash, python
 Installed-Size: 10
-Filename: pool/main/agt-shell_1.0.2_arm64.deb
-Size: 3998
-SHA256: 8ecb2ada9ecb9116eaf6c3c7bec07a4d14426e8df6999d5bd7323dddbeae5ae4
+Filename: pool/main/agt-shell_1.0.3_arm64.deb
+Size: 3968
+SHA256: 758658dcdfed25160f37aafff482128c7cce3913445ee112f563bed4ecb9db1a
 X-Agt-Proof: agt-shell-setup --version
-X-Agt-Proof-Expect: agt-shell 1.0.2
+X-Agt-Proof-Expect: agt-shell 1.0.3
 Description: AGT core shell profile completion history prompt aliases setup and login PATH parity
 
 Package: apt
