@@ -39,7 +39,7 @@ def main():
     for verb, icon in [
         ("search", "Search"), ("install", "Download"),
         ("reinstall", "Refresh"), ("remove", "Close"),
-        ("show", "File"), ("files", "Folder"),
+        ("show", "File"), ("files", "Folder"), ("request", "Upload"),
     ]:
         builder.append(copy_button(
             "Copy " + verb, icon, {"template": "pkg %s {package}" % verb}))
@@ -65,7 +65,7 @@ def main():
         {"type": "keyValue", "label": "Core status",
          "value": "Internal core, always present, not an add on"},
         {"type": "keyValue", "label": "Core commands",
-         "value": "usr/bin/pkg, apt, dpkg, pip, python, node, agt-distro"},
+         "value": "usr/bin/pkg, apt, dpkg, pip, python, node, agt-distro, apt-distro, proot-distro"},
         {"type": "keyValue", "label": "Engine home",
          "value": "usr/libexec/agt-pkg, agt-distro and agt-shell"},
         {"type": "keyValue", "label": "Channel", "value": "stable"},
@@ -109,9 +109,14 @@ def main():
             "isolated rootfs storage and explicit home bind at /home/agt. "
             "Extension copies exact commands. Terminal does install, "
             "login and package manager work inside each distro.")},
-        {"type": "copyText", "text": "command -v pkg apt dpkg pip python3 node agt-distro"},
+        {"type": "text", "text": (
+            "Forgiving names work too: apt-distro and proot-distro point "
+            "to agt-distro, and alphine is accepted for alpine.")},
+        {"type": "copyText", "text": "command -v pkg apt dpkg pip python3 node agt-distro apt-distro proot-distro"},
         {"type": "copyText", "text": "agt-shell-setup"},
-        {"type": "copyText", "text": "agt-distro list"},
+        {"type": "copyText", "text": "apt-distro list"},
+        {"type": "copyText", "text": "apt-distro login alphine"},
+        {"type": "copyText", "text": "proot-distro login alpine"},
         {"type": "copyText", "text": "agt-distro install alpine"},
         {"type": "copyText", "text": "agt-distro login alpine"},
         {"type": "copyText", "text": "agt-distro proof alpine"},
@@ -128,11 +133,11 @@ def main():
         {"type": "text", "text": (
             "Advanced bash profile gives native or distro prompt context, "
             "persistent history, aliases, color, MANPATH, editor, UTF8, "
-            "completion for pkg, apt, dpkg, pip, agt-distro and git, plus "
+            "completion for pkg, apt, dpkg, pip, agt-distro, apt-distro, proot-distro and git, plus "
             "command not found guidance. Fresh terminal loads it after setup.")},
         {"type": "copyText", "text": "agt-shell-setup && exec bash -l"},
         {"type": "copyText", "text": "hash -r; exec bash -l"},
-        {"type": "copyText", "text": "command -v pkg apt dpkg pip python3 node agt-distro; pkg version; echo $PATH"},
+        {"type": "copyText", "text": "command -v pkg apt dpkg pip python3 node agt-distro apt-distro proot-distro; pkg version; echo $PATH"},
         {"type": "copyText", "text": "type ll; alias grep; echo $PS1; echo $EDITOR; echo $MANPATH"},
         {"type": "copyText", "text": "tmux new -s agt"},
         {"type": "copyText", "text": "pkg config"},
@@ -168,14 +173,14 @@ def main():
     ]
     feature = {
         "id": "packages", "title": "Packages", "icon": "Squares",
-        "version": 4, "requires": {},
+        "version": 5, "requires": {},
         "nodes": nodes,
     }
     out = os.path.join(ROOT, "packages", "spec", "packages-feature.json")
     with open(out, "w", encoding="utf-8") as handle:
         json.dump(feature, handle, indent=1, sort_keys=True)
         handle.write("\n")
-    print("packages feature v4 catalog %d nodes %d bytes %d" % (
+    print("packages feature v5 catalog %d nodes %d bytes %d" % (
         len(catalog), len(nodes), os.path.getsize(out)))
     return 0
 

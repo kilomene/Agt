@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "Lua 5.4 interpreter and shared library native AGT package",
+  "name": "lua",
+  "payloadRoot": "../stage/lua/usr",
+  "proof": "lua -v",
+  "proofExpect": "Lua 5.4.7",
+  "version": "5.4.7"
+}

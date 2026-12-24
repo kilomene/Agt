@@ -11,6 +11,7 @@ engine and says so plainly. Either road writes the same dpkg
 status database, receipts and rollback journal.
 """
 import base64
+import difflib
 import fcntl
 import hashlib
 import io
@@ -26,7 +27,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 DEFAULT_PREFIX = "/data/data/com.novainc.agt/files/usr"
 DEFAULT_REPO = (
     "https://raw.githubusercontent.com/kilomene/Agt/"
@@ -745,7 +746,7 @@ class PackageManager:
                 )):
                     return current
                 else:
-                    raise PkgError(_not_found_message(name))
+                    raise PkgError(_not_found_message(name, self))
             stanza = None
             for candidate in found:
                 if not op or version_satisfies(
@@ -1313,13 +1314,85 @@ BUSYBOX_APPLETS = {
 }
 
 
-def _not_found_message(name):
-    return (
-        "package not found in signed native catalog: " + name
-        + ". Try pkg search " + name
-        + ", pip install " + name + " for a Python package, "
-        + "or agt-distro login alpine, ubuntu or debian and use apk or apt there."
-    )
+def _catalog_names(pm=None):
+    if pm is None:
+        return []
+    try:
+        return sorted({stanza["Package"] for stanza in pm.index()})
+    except Exception:
+        return []
+
+
+def _closest_matches(name, pm=None):
+    names = _catalog_names(pm)
+    matches = []
+    for candidate in names:
+        if name in candidate or candidate in name:
+            matches.append(candidate)
+    for candidate in difflib.get_close_matches(name, names, n=8, cutoff=0.45):
+        if candidate not in matches:
+            matches.append(candidate)
+    return matches[:8]
+
+
+def _not_found_message(name, pm=None):
+    names = _catalog_names(pm)
+    count = len(names)
+    closest = _closest_matches(name, pm)
+    if name.startswith("openssh") or name == "dropbear":
+        return "\n".join([
+            "%s is unavailable in this AGT build." % name,
+            "Catalog has %d packages on the signed stable index." % count,
+            "Use pkg search NAME for native packages, pip install NAME for Python packages, or agt-distro login alpine, ubuntu or debian for general distro packages.",
+            "Aliases also work: apt-distro login alpine, proot-distro login alpine.",
+        ])
+    lines = [
+        "%s is not in the AGT native catalog yet." % name,
+        "Catalog has %d packages on the signed stable index." % count,
+    ]
+    if closest:
+        lines.append("Closest matches: " + ", ".join(closest))
+    lines.extend([
+        "Try one of these exact roads:",
+        "  pkg search " + name,
+        "  pip install " + name + "    # if this is a Python package",
+        "  agt-distro login alpine",
+        "  apk add " + name,
+        "  agt-distro login ubuntu",
+        "  apt-get update && apt-get install -y " + name,
+        "  agt-distro login debian",
+        "  apt-get update && apt-get install -y " + name,
+        "Aliases also work: apt-distro login alpine, proot-distro login alpine.",
+        "Request a native AGT recipe: pkg request " + name,
+        "Signature detail: native packages install only from the verified AGT index, so a missing name cannot be downloaded until its recipe is built and published.",
+    ])
+    return "\n".join(lines)
+
+
+def do_request(pm, names):
+    _check_names(names)
+    path = os.path.join(pm.prefix, "var", "lib", "agt-pkg", "package-requests.jsonl")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    catalog = _catalog_names(pm)
+    with open(path, "a", encoding="utf-8") as handle:
+        for name in names:
+            handle.write(json.dumps({
+                "name": name,
+                "requestedAt": int(time.time()),
+                "catalogCount": len(catalog),
+                "channel": pm.channel(),
+                "status": "requested",
+            }, sort_keys=True) + "\n")
+    for name in names:
+        if name.startswith("openssh") or name == "dropbear":
+            print("%s is unavailable in this AGT build." % name)
+        elif name in catalog:
+            print("%s is already in the catalog. Run: pkg install %s" % (name, name))
+        else:
+            print("Native recipe requested: " + name)
+            print("Saved in " + path)
+            print("Until it is built, use pip for Python packages or agt-distro login alpine, ubuntu or debian for distro packages.")
+    return 0
 
 
 def _check_names(names):
@@ -1721,6 +1794,7 @@ Usage:
   pkg list-installed         List installed packages
   pkg show <name>            Show package detail
   pkg files <name>           List files owned by an installed package
+  pkg request <name>...      Save a native recipe request
   pkg clean                  Clear downloaded package cache
   pkg repair                 Recover interrupted work and verify index
   pkg queue                  Show the dashboard action queue
@@ -1843,7 +1917,18 @@ def main(argv):
             if as_json:
                 print_json(rows)
             elif not rows:
-                print("No packages match.")
+                if text and (text.startswith("openssh") or text == "dropbear"):
+                    print(_not_found_message(text, pm))
+                    return 0
+                print("No packages match %s in the AGT native catalog yet." % (text or "that search"))
+                if text:
+                    closest = _closest_matches(text, pm)
+                    if closest:
+                        print("Closest matches: " + ", ".join(closest))
+                    print("Try: pip install " + text + "  # Python package")
+                    print("Or: agt-distro login alpine, then apk add " + text)
+                    print("Or: agt-distro login ubuntu, then apt-get install -y " + text)
+                    print("Request native recipe: pkg request " + text)
             else:
                 for row in rows:
                     mark = "installed " + row["installed"] if row["installed"] else "not installed"
@@ -1872,7 +1957,7 @@ def main(argv):
             found = pm.candidates(names[0])
             installed = pm.status().get(names[0])
             if not found and not installed:
-                raise PkgError(_not_found_message(names[0]))
+                raise PkgError(_not_found_message(names[0], pm))
             stanza = found[0] if found else installed
             if as_json:
                 detail = dict(stanza)
@@ -1899,6 +1984,10 @@ def main(argv):
                 for entry in files:
                     print("/" + entry)
             return 0
+        if command == "request":
+            if not names:
+                raise PkgError("request needs at least one package name")
+            return do_request(pm, names)
         if command == "clean":
             return do_clean(pm)
         if command == "repair":

@@ -18,7 +18,7 @@
   {
    "label": "Core commands",
    "type": "keyValue",
-   "value": "usr/bin/pkg, apt, dpkg, pip, python, node, agt-distro"
+   "value": "usr/bin/pkg, apt, dpkg, pip, python, node, agt-distro, apt-distro, proot-distro"
   },
   {
    "label": "Engine home",
@@ -43,7 +43,7 @@
   {
    "label": "Catalog snapshot",
    "type": "keyValue",
-   "value": "24 Dec 2026, 64 packages, verify live with pkg update then pkg list"
+   "value": "24 Dec 2026, 69 packages, verify live with pkg update then pkg list"
   },
   {
    "action": {
@@ -85,6 +85,7 @@
     "apt",
     "bash",
     "busybox",
+    "bzip2",
     "ca-certificates",
     "coreutils",
     "curl",
@@ -120,12 +121,15 @@
     "libxxhash",
     "libz",
     "libzstd",
+    "lua",
     "make",
     "nano",
     "ncurses",
     "netcat-openbsd",
+    "nginx",
     "nodejs",
     "openssl",
+    "pcre2",
     "pkg-config",
     "procps",
     "proot",
@@ -141,6 +145,7 @@
     "vim",
     "wget",
     "which",
+    "xz",
     "zip",
     "zsh"
    ],
@@ -219,6 +224,17 @@
      },
      "icon": "Folder",
      "label": "Copy files",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": {
+       "template": "pkg request {package}"
+      }
+     },
+     "icon": "Upload",
+     "label": "Copy request",
      "type": "button"
     }
    ],
@@ -367,7 +383,11 @@
    "type": "text"
   },
   {
-   "text": "command -v pkg apt dpkg pip python3 node agt-distro",
+   "text": "Forgiving names work too: apt-distro and proot-distro point to agt-distro, and alphine is accepted for alpine.",
+   "type": "text"
+  },
+  {
+   "text": "command -v pkg apt dpkg pip python3 node agt-distro apt-distro proot-distro",
    "type": "copyText"
   },
   {
@@ -375,7 +395,15 @@
    "type": "copyText"
   },
   {
-   "text": "agt-distro list",
+   "text": "apt-distro list",
+   "type": "copyText"
+  },
+  {
+   "text": "apt-distro login alphine",
+   "type": "copyText"
+  },
+  {
+   "text": "proot-distro login alpine",
    "type": "copyText"
   },
   {
@@ -430,7 +458,7 @@
    "type": "section"
   },
   {
-   "text": "Advanced bash profile gives native or distro prompt context, persistent history, aliases, color, MANPATH, editor, UTF8, completion for pkg, apt, dpkg, pip, agt-distro and git, plus command not found guidance. Fresh terminal loads it after setup.",
+   "text": "Advanced bash profile gives native or distro prompt context, persistent history, aliases, color, MANPATH, editor, UTF8, completion for pkg, apt, dpkg, pip, agt-distro, apt-distro, proot-distro and git, plus command not found guidance. Fresh terminal loads it after setup.",
    "type": "text"
   },
   {
@@ -442,7 +470,7 @@
    "type": "copyText"
   },
   {
-   "text": "command -v pkg apt dpkg pip python3 node agt-distro; pkg version; echo $PATH",
+   "text": "command -v pkg apt dpkg pip python3 node agt-distro apt-distro proot-distro; pkg version; echo $PATH",
    "type": "copyText"
   },
   {
@@ -477,17 +505,17 @@
     {
      "label": "agt-distro",
      "type": "keyValue",
-     "value": "1.0.5"
+     "value": "1.0.6"
     },
     {
      "label": "agt-pkg",
      "type": "keyValue",
-     "value": "1.0.6"
+     "value": "1.0.7"
     },
     {
      "label": "agt-shell",
      "type": "keyValue",
-     "value": "1.0.1"
+     "value": "1.0.4"
     },
     {
      "label": "apt",
@@ -503,6 +531,11 @@
      "label": "busybox",
      "type": "keyValue",
      "value": "1.36.1"
+    },
+    {
+     "label": "bzip2",
+     "type": "keyValue",
+     "value": "1.0.8"
     },
     {
      "label": "ca-certificates",
@@ -680,6 +713,11 @@
      "value": "1.5.6"
     },
     {
+     "label": "lua",
+     "type": "keyValue",
+     "value": "5.4.7"
+    },
+    {
      "label": "make",
      "type": "keyValue",
      "value": "4.4.1"
@@ -700,6 +738,11 @@
      "value": "1.226"
     },
     {
+     "label": "nginx",
+     "type": "keyValue",
+     "value": "1.28.0"
+    },
+    {
      "label": "nodejs",
      "type": "keyValue",
      "value": "22.23.5"
@@ -708,6 +751,11 @@
      "label": "openssl",
      "type": "keyValue",
      "value": "3.0.15"
+    },
+    {
+     "label": "pcre2",
+     "type": "keyValue",
+     "value": "10.45"
     },
     {
      "label": "pkg-config",
@@ -785,6 +833,11 @@
      "value": "2.23"
     },
     {
+     "label": "xz",
+     "type": "keyValue",
+     "value": "5.6.3"
+    },
+    {
      "label": "zip",
      "type": "keyValue",
      "value": "3.0"
@@ -824,5 +877,5 @@
  ],
  "requires": {},
  "title": "Packages",
- "version": 4
+ "version": 5
 }

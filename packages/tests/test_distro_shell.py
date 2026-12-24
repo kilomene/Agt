@@ -30,6 +30,17 @@ class DistroShellTests(unittest.TestCase):
             self.assertNotIn("openssh", " ".join(info["proof"]).lower())
             self.assertNotIn("ssh", " ".join(info["proof"]).lower().replace("https", ""))
 
+    def test_alias_spelling_normalization(self):
+        distro = load("agt_distro_alias", os.path.join(ROOT, "packages/agt-distro"))
+        self.assertEqual(distro.normalize_distro_name("alphine"), "alpine")
+        self.assertEqual(distro.normalize_distro_name("ubantu"), "ubuntu")
+        self.assertEqual(distro.normalize_argv(["login", "alphine"]), ["login", "alpine"])
+        self.assertEqual(distro.normalize_argv(["run", "debain", "--", "id"]), ["run", "debian", "--", "id"])
+        import json
+        defn = json.load(open(os.path.join(ROOT, "packages/defs/agt-distro.json")))
+        self.assertEqual(defn["links"]["bin/apt-distro"], "agt-distro")
+        self.assertEqual(defn["links"]["bin/proot-distro"], "agt-distro")
+
     def test_home_anchored_to_owner_home(self):
         distro = load("agt_distro_home", os.path.join(ROOT, "packages/agt-distro"))
         old_home = os.environ.get("HOME")
@@ -137,7 +148,7 @@ class DistroShellTests(unittest.TestCase):
         text = open(os.path.join(ROOT, "packages/shell/agt-profile.sh"), encoding="utf-8").read()
         for needle in [
             "HISTFILE", "histappend", "checkwinsize", "alias ll", "grep --color=auto",
-            "MANPATH", "EDITOR", "C.UTF-8", "command_not_found_handle",
+            "MANPATH", "EDITOR", "C.UTF-8", "command_not_found_handle", "alias apt-distro", "alias proot-distro",
             "_agt_pkg_complete", "_agt_distro_complete", "complete -F _agt_simple_complete apt apt-get dpkg pip pip3 git",
             "[agt:$(agt_context)]",
         ]:

@@ -67,6 +67,10 @@ alias ..='cd ..'
 alias ...='cd ../..'
 alias cls='clear'
 alias distro='agt-distro'
+alias apt-distro='agt-distro'
+alias proot-distro='agt-distro'
+alias aptdistro='agt-distro'
+alias agtdistro='agt-distro'
 alias alpine='agt-distro login alpine'
 alias ubuntu='agt-distro login ubuntu'
 alias debian='agt-distro login debian'
@@ -85,6 +89,7 @@ command_not_found_handle() {
   printf '%s: command not found\n' "$1" >&2
   printf 'Try: pkg search %s\n' "$1" >&2
   printf 'Or enter a distro: agt-distro login alpine | ubuntu | debian\n' >&2
+  printf 'Aliases work too: apt-distro login alpine, proot-distro login alpine\n' >&2
   return 127
 }
 
@@ -95,7 +100,7 @@ _agt_pkg_complete() {
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   if [ "$COMP_CWORD" -eq 1 ]; then
-    words="update upgrade search install reinstall remove uninstall list list-installed show files clean repair queue channel config source-list source-add source-remove version help"
+    words="update upgrade search install reinstall remove uninstall list list-installed show files request clean repair queue channel config source-list source-add source-remove version help"
   elif [ "$prev" = "channel" ]; then
     words="stable testing"
   elif [ "$prev" = "queue" ]; then
@@ -118,13 +123,13 @@ _agt_distro_complete() {
   if [ "$COMP_CWORD" -eq 1 ]; then
     words="install login run proof list remove backup restore doctor help"
   elif [ "$prev" = "restore" ]; then
-    words="alpine ubuntu debian"
+    words="alpine alphine ubuntu ubantu debian debain"
   else
-    words="alpine ubuntu debian"
+    words="alpine alphine ubuntu ubantu debian debain"
   fi
   COMPREPLY=( $(compgen -W "$words" -- "$cur") )
 }
-complete -F _agt_distro_complete agt-distro distro 2>/dev/null || true
+complete -F _agt_distro_complete agt-distro apt-distro proot-distro aptdistro agtdistro distro 2>/dev/null || true
 
 _agt_simple_complete() {
   local cur words

@@ -1,0 +1,11 @@
+{
+  "arch": "arm64",
+  "depends": "liblzma",
+  "description": "XZ Utils compression tools native AGT package",
+  "name": "xz",
+  "payloadRoot": "../stage/xz/usr",
+  "proof": "xz --version",
+  "proofExpect": "xz (XZ Utils) 5.6.3",
+  "replaces": "busybox",
+  "version": "5.6.3"
+}

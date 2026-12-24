@@ -265,7 +265,7 @@ def main():
               not [n for n in os.listdir(cache) if n.endswith(".deb")])
 
         result = pkg("version")
-        check("version reports engine honestly", "agt-pkg 1.0.6" in result.stdout
+        check("version reports engine honestly", "agt-pkg 1.0.7" in result.stdout
               and "internal .deb engine" in result.stdout, result.stdout)
         result = pkg("config")
         check("maintainer script policy defaults prompt", "maintainer-scripts prompt" in result.stdout, result.stdout)
@@ -281,6 +281,31 @@ def main():
         check("user apt source lists", "agt-user-source:example" in result.stdout, result.stdout)
         result = pkg("source-remove", "example")
         check("user apt source removes", result.returncode == 0 and "removed" in result.stdout, result.stdout)
+        result = pkg("install", "helloo")
+        check("missing package guidance plain and exact", result.returncode == 1
+              and "helloo is not in the AGT native catalog yet" in result.stderr
+              and "Closest matches: hello" in result.stderr
+              and "pip install helloo" in result.stderr
+              and "agt-distro login alpine" in result.stderr
+              and "apk add helloo" in result.stderr
+              and "apt-distro login alpine" in result.stderr
+              and "pkg request helloo" in result.stderr, result.stderr)
+        result = pkg("search", "helloo")
+        check("search missing guidance", result.returncode == 0
+              and "Closest matches: hello" in result.stdout
+              and "pkg request helloo" in result.stdout, result.stdout)
+        result = pkg("request", "helloo")
+        request_path = os.path.join(prefix, "var", "lib", "agt-pkg", "package-requests.jsonl")
+        check("package request saved", result.returncode == 0
+              and "Native recipe requested: helloo" in result.stdout
+              and os.path.exists(request_path)
+              and '"name": "helloo"' in open(request_path).read(), result.stdout + result.stderr)
+        result = pkg("install", "openssh")
+        check("unavailable package plain line", result.returncode == 1
+              and "openssh is unavailable in this AGT build" in result.stderr
+              and "apk add openssh" not in result.stderr
+              and "apt-get install -y openssh" not in result.stderr
+              and "pkg request openssh" not in result.stderr, result.stderr)
         result = pkg("help")
         check("help lists commands", "pkg install" in result.stdout
               and "pkg repair" in result.stdout, result.stdout[:200])

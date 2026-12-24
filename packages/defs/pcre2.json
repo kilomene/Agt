@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libz, libbz2",
+  "description": "PCRE2 regular expression library and tools native AGT package",
+  "name": "pcre2",
+  "payloadRoot": "../stage/pcre2/usr",
+  "proof": "pcre2grep --version",
+  "proofExpect": "pcre2grep version 10.45",
+  "version": "10.45"
+}

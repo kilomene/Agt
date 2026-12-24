@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libssl, libcrypto, libz",
+  "description": "nginx web server with TLS and HTTP/2 native AGT package",
+  "name": "nginx",
+  "payloadRoot": "../stage/nginx/usr",
+  "proof": "nginx -v 2>&1",
+  "proofExpect": "nginx/1.28.0",
+  "version": "1.28.0"
+}

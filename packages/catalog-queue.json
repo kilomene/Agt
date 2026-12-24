@@ -1,5 +1,5 @@
 {
-  "catalogCount": 64,
+  "catalogCount": 69,
   "channel": "stable",
   "prefix": "/data/data/com.novainc.agt/files/usr",
   "queue": [
@@ -166,7 +166,7 @@
       "name": "bzip2",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "queued"
+      "status": "catalog"
     },
     {
       "depends": [],
@@ -994,7 +994,7 @@
       "name": "lua",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "queued"
+      "status": "catalog"
     },
     {
       "depends": [],
@@ -1157,6 +1157,13 @@
     },
     {
       "depends": [],
+      "name": "nginx",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
+    },
+    {
+      "depends": [],
       "name": "nikto",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
@@ -1280,6 +1287,13 @@
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
       "status": "queued"
+    },
+    {
+      "depends": [],
+      "name": "pcre2",
+      "prefix": "/data/data/com.novainc.agt/files/usr",
+      "source": "official upstream",
+      "status": "catalog"
     },
     {
       "depends": [],
@@ -1463,11 +1477,12 @@
       "status": "queued"
     },
     {
+      "blocker": "Redis 7.4.2 cross build stopped at src/config.c:661/675: bionic API 26 has no glob/globfree (introduced API 28), undeclared function errors. Earlier blocker already patched in recipe: bionic has no pthread_cancel/pthread_setcancelstate (crash paths stubbed). Next fix: weak linked glob like nginx in recipes/group-d/build.py, then relink check. No stage or def produced.",
       "depends": [],
       "name": "redis",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "queued"
+      "status": "failed"
     },
     {
       "depends": [],
@@ -1761,7 +1776,7 @@
       "name": "xz",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "queued"
+      "status": "catalog"
     },
     {
       "depends": [],
