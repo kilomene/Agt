@@ -40,6 +40,36 @@ jobs:
       - name: Check out the code
         uses: actions/checkout@v4
 
+      # Armv7 Linux bootstrap pack, published once to the
+      # agt-bootstrap-armv7-v7 release. The pack is too large
+      # for the git blob road and must never ride inside the
+      # APK. The app downloads it from the release asset
+      # named in the signed manifest at
+      # packages/packs/bootstrap-manifest.json, verifies the
+      # manifest signature and the pack sha256, and resumes
+      # with Range after any drop. This step builds and
+      # uploads only when the asset is missing, so later
+      # builds never replace bytes a signed manifest already
+      # pins. To publish a new pack, delete the release
+      # asset, run this workflow, then update the signed
+      # manifest to the printed size and sha256. The app
+      # fetches the manifest live, so that manifest update
+      # needs no new APK.
+      - name: Publish armv7 bootstrap pack once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view agt-bootstrap-armv7-v7 --json assets --jq '.assets[].name' | grep -qx 'bootstrap-armv7.zip'; then
+            echo "armv7 bootstrap pack asset already published, keeping pinned bytes"
+          else
+            python3 tools/packages/build_armv7_pack.py --out "$RUNNER_TEMP/bootstrap-armv7.zip" --cache-dir "$RUNNER_TEMP/armv7-pack-cache" --work-dir "$RUNNER_TEMP/armv7-pack-work"
+            ls -l "$RUNNER_TEMP/bootstrap-armv7.zip"
+            sha256sum "$RUNNER_TEMP/bootstrap-armv7.zip"
+            gh release upload agt-bootstrap-armv7-v7 "$RUNNER_TEMP/bootstrap-armv7.zip"
+            echo "armv7 bootstrap pack published, manifest must pin the size and sha256 printed above"
+          fi
+
       # Armv7 native payload for the universal flavor, staged
       # before Gradle and before any signing material exists
       # on this machine, same discipline as the age download
