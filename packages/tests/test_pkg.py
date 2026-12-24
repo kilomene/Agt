@@ -281,7 +281,7 @@ def main():
               not [n for n in os.listdir(cache) if n.endswith(".deb")])
 
         result = pkg("version")
-        check("version reports engine honestly", "agt-pkg 1.1.2" in result.stdout
+        check("version reports engine honestly", "agt-pkg 1.1.3" in result.stdout
               and "internal .deb engine" in result.stdout, result.stdout)
         result = pkg("config")
         check("maintainer script policy defaults prompt", "maintainer-scripts prompt" in result.stdout, result.stdout)
@@ -440,6 +440,19 @@ def main():
               and os.path.exists(native_bin), result.stdout + result.stderr)
         os.remove(native_bin)
         os.remove(fake_tool)
+        # npm style env node shebang shim names the prefix node,
+        # since Android has no /usr/bin/env to exec through.
+        local_bin = os.path.join(home, ".local", "bin")
+        os.makedirs(local_bin, exist_ok=True)
+        with open(os.path.join(local_bin, "cowsay"), "w") as handle:
+            handle.write("#!/usr/bin/env node\nconsole.log(1)\n")
+        node_shims, _notes = engine._shims_for_local_scripts(
+            pm, ["cowsay"], "cowsay")
+        shim_body = open(node_shims[0]["shim"]).read()
+        check("npm shim names prefix node interpreter",
+              os.path.join(prefix, "bin", "node") in shim_body, shim_body)
+        engine.remove_shim(node_shims[0]["shim"])
+        os.remove(os.path.join(local_bin, "cowsay"))
 
         receipts = os.listdir(os.path.join(state, "receipts"))
         check("receipts written", len(receipts) >= 4, receipts)
