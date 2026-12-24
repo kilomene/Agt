@@ -1,0 +1,12 @@
+#!/data/data/com.novainc.agt/files/usr/bin/python3.12
+"""AGT core command wrapper. Engine lives in prefix libexec."""
+import os, sys
+_here = os.path.dirname(os.path.abspath(__file__))
+_prefix = os.environ.get("AGT_PREFIX") or os.path.dirname(_here)
+_candidates = [
+    os.path.join(_prefix, "libexec", "agt-distro/engine.py"),
+    os.path.join(_here, "..", "libexec", "agt-distro/engine.py"),
+    "/data/data/com.novainc.agt/files/usr/libexec/agt-distro/engine.py",
+]
+_engine = next((c for c in _candidates if os.path.exists(c)), _candidates[0])
+os.execv(sys.executable, [sys.executable, _engine] + sys.argv[1:])

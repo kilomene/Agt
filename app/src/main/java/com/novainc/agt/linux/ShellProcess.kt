@@ -20,6 +20,11 @@ interface ShellProcess {
     /** Block until the process exits; return its exit code. */
     fun waitFor(): Int
 
+    /** Resize the terminal. Default no op for fakes; the
+     * native pty process forwards to the kernel window size
+     * so bash and full screen tools redraw at true size. */
+    fun resize(rows: Int, cols: Int) { }
+
     /** End the process. The session's keeper treats any exit,
      * including this one after close(), as final only when the
      * session itself is closed. */

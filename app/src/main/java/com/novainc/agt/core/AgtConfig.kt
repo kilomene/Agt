@@ -58,7 +58,7 @@ object AgtConfig {
     // bundle's version is recorded in the settings' rootfsVersion
     // field, whose name predates the change.
     const val BOOTSTRAP_ASSET = "bootstrap-aarch64.zip"
-    const val BOOTSTRAP_SHA256 = "b1efb4dd1277e58e068a470b1234f90507e0c921af9d45cc7356aee2e4be535e"
+    const val BOOTSTRAP_SHA256 = "fcdafc190a8c2b22d1f74cebfea0ced0108ecb468d49015816a3c49f069994d6"
     // BOOTSTRAP_VERSION must change every time the zip's contents
     // change: NativeLinux.isInstalled() trusts the recorded version
     // and skips extraction when it matches, so a new zip under an
@@ -66,7 +66,7 @@ object AgtConfig {
     // the hard way on v1.6.15: the pin moved, the version did not,
     // and python/git stayed inside the APK). The phase harness pins
     // this string together with the sha so the pair cannot drift.
-    const val BOOTSTRAP_VERSION = "agt-bootstrap-v6"
+    const val BOOTSTRAP_VERSION = "agt-bootstrap-v7"
     // The NovaBase desk ships inside the APK as one compressed
     // bundle asset: NovaBase v0.1.10 Linux ARM64 from the official
     // release, verified against the release checksums file and

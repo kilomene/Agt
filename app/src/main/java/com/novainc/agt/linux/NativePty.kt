@@ -77,6 +77,13 @@ private class NativePtyProcess(
 
     override fun waitFor(): Int = NativePty.waitFor(pid)
 
+    override fun resize(rows: Int, cols: Int) {
+        try {
+            NativePty.setWindowSize(
+                fd, rows.coerceIn(5, 500), cols.coerceIn(20, 1000))
+        } catch (e: Exception) { }
+    }
+
     override fun destroy() {
         // SIGTERM first (15), then hang up the terminal: closing
         // the master delivers SIGHUP to the slave's foreground

@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Build the Packages add on zip for the existing AddonStore road.
+"""Build the legacy Packages migration shim zip.
 
-The add on carries bin/pkg, bin/agt-distro, bin/agt-shell-setup
-plus the trusted public key. AddonStore links bin entries into
-the shared addons bin directory, which already
-stands first in the terminal PATH, so pkg works in a fresh terminal
-with no APK change. Packages themselves install into the native
-prefix through the signed index.
+Packages is internal core in the prefix. This zip is only a
+rollback and migration vehicle for older phones: its bin wrappers
+exec the prefix libexec engines and carry no engine of their own.
+Core PATH never depends on the addons bin directory.
 """
 import hashlib
 import json
@@ -21,18 +19,18 @@ def build(out_path):
     manifest = {
         "id": "packages",
         "name": "Packages",
-        "version": "1.0.7",
+        "version": "1.0.8",
         "description": (
-            "Signed AGT packages for the native prefix. "
-            "Terminal commands: pkg, agt-distro, agt-shell-setup."
+            "Legacy migration shim. Packages core lives in the AGT prefix: "
+            "pkg, agt-distro, agt-shell-setup."
         ),
         "bin": ["pkg", "agt-distro", "agt-shell-setup"],
     }
     entries = [
         ("addon.json", json.dumps(manifest, indent=2, sort_keys=True).encode(), 0o644),
-        ("bin/pkg", open(os.path.join(ROOT, "packages", "pkg"), "rb").read(), 0o755),
-        ("bin/agt-distro", open(os.path.join(ROOT, "packages", "agt-distro"), "rb").read(), 0o755),
-        ("bin/agt-shell-setup", open(os.path.join(ROOT, "packages", "shell", "agt-shell-setup"), "rb").read(), 0o755),
+        ("bin/pkg", open(os.path.join(ROOT, "packages", "bin", "pkg"), "rb").read(), 0o755),
+        ("bin/agt-distro", open(os.path.join(ROOT, "packages", "bin", "agt-distro"), "rb").read(), 0o755),
+        ("bin/agt-shell-setup", open(os.path.join(ROOT, "packages", "bin", "agt-shell-setup"), "rb").read(), 0o755),
         ("etc/agt-shell/agt-profile.sh", open(os.path.join(ROOT, "packages", "shell", "agt-profile.sh"), "rb").read(), 0o644),
         ("etc/agt-shell/etc-profile.sh", open(os.path.join(ROOT, "packages", "shell", "etc-profile.sh"), "rb").read(), 0o644),
         (

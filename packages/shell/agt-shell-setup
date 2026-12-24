@@ -11,7 +11,7 @@ HOME = os.path.abspath(os.environ.get("HOME") or os.path.join(os.path.dirname(PR
 
 def main():
     if "--version" in sys.argv:
-        print("agt-shell 1.0.0")
+        print("agt-shell 1.0.1")
         return 0
     candidates = [
         os.path.join(PREFIX, "etc/agt-shell/agt-profile.sh"),

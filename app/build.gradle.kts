@@ -26,8 +26,8 @@ android {
         // (Termux included) targets 28 for this reason.
         // compileSdk stays 34; only the target is pinned.
         targetSdk = 28
-        versionCode = 73
-        versionName = "1.7.37"
+        versionCode = 74
+        versionName = "1.7.38"
         // Client config injected at build time from CI secrets (GitHub
         // repo secrets SUPABASE_ANON_KEY and TUNNEL_TOKEN). Local builds
         // without the env vars build with empty values and the legs
@@ -248,7 +248,7 @@ val stageAgtNativeBinaries by tasks.registering {
         File(assetsDir, "bootstrap-aarch64.zip").writeBytes(
             pinned(
                 joined(bootstrapParts, "Linux bootstrap"),
-                "b1efb4dd1277e58e068a470b1234f90507e0c921af9d45cc7356aee2e4be535e",
+                "fcdafc190a8c2b22d1f74cebfea0ced0108ecb468d49015816a3c49f069994d6",
                 "Linux bootstrap"
             )
         )

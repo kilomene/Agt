@@ -1,10 +1,11 @@
 {
   "arch": "all",
   "depends": "python, ca-certificates",
-  "description": "AGT pkg signed package manager for the native prefix",
+  "description": "AGT core pkg signed package manager for the native prefix",
   "filesFrom": {
-    "bin/pkg": "packages/pkg",
-    "etc/agt-pkg/trusted.pub": "packages/repo/trusted.pub"
+    "bin/pkg": "packages/bin/pkg",
+    "etc/agt-pkg/trusted.pub": "packages/repo/trusted.pub",
+    "libexec/agt-pkg/engine.py": "packages/pkg"
   },
   "filesText": {
     "etc/agt-pkg/channel": "stable\n",
@@ -12,6 +13,6 @@
   },
   "name": "agt-pkg",
   "proof": "pkg version",
-  "proofExpect": "agt-pkg 1.0.5",
-  "version": "1.0.5"
+  "proofExpect": "agt-pkg 1.0.6",
+  "version": "1.0.6"
 }

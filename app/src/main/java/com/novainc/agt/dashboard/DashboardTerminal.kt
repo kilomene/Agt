@@ -73,6 +73,11 @@ interface DashboardTerminal {
     fun sendInput(sessionKey: String, text: String): TerminalView =
         view(sessionKey)
 
+    /** Resize one session shell to the browser console size.
+     * Default no op keeps older seam fakes compiling. */
+    fun resize(sessionKey: String, rows: Int, cols: Int): TerminalView =
+        view(sessionKey)
+
     /** The transcript past [offset] (an offset a previous
      * chunk handed back), without starting a shell: a
      * session with no live shell answers an empty chunk
@@ -315,6 +320,23 @@ class SessionTerminals(
 
     override fun isRunning(sessionKey: String): Boolean =
         entries.containsKey(sessionKey)
+
+    override fun resize(
+        sessionKey: String, rows: Int, cols: Int
+    ): TerminalView {
+        val entry = try {
+            liveEntry(sessionKey)
+        } catch (e: Exception) {
+            return startFailure(e)
+        }
+        return try {
+            entry.session.resize(rows, cols)
+            entry.lastUsedAt = nowMs()
+            render(entry, notice = null)
+        } catch (e: Exception) {
+            render(entry, notice = null)
+        }
+    }
 
     override fun closeSession(sessionKey: String) {
         val entry = entries.remove(sessionKey) ?: return

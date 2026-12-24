@@ -28,6 +28,12 @@ class ShellSession(private val starter: () -> ShellProcess) {
     @Volatile
     private var closed = false
 
+    @Volatile
+    private var rows = 40
+
+    @Volatile
+    private var cols = 120
+
     private val keeper = BoundedPump.guardedThread("agt-shell-keeper") {
         var fastDeaths = 0
         while (!closed) {
@@ -62,6 +68,7 @@ class ShellSession(private val starter: () -> ShellProcess) {
             if (closed) break
             try {
                 proc = starter()
+                proc.resize(rows, cols)
             } catch (e: Exception) {
                 append("\n[agt] the shell could not be restarted (${e.message}); retrying.\n")
                 try { Thread.sleep(2_000) } catch (ie: Exception) { }
@@ -153,6 +160,15 @@ class ShellSession(private val starter: () -> ShellProcess) {
      * completes, arrows move through history. */
     fun sendRaw(text: String) {
         writeRaw(text.toByteArray())
+    }
+
+    /** True terminal resize from app console or dashboard
+     * page: remember the size for keeper restarts and apply
+     * it to the living pty at once. */
+    fun resize(rows: Int, cols: Int) {
+        this.rows = rows.coerceIn(5, 500)
+        this.cols = cols.coerceIn(20, 1000)
+        try { proc.resize(this.rows, this.cols) } catch (e: Exception) { }
     }
 
     fun snapshot(): String = synchronized(lock) { output.toString() }

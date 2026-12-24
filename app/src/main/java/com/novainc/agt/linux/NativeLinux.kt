@@ -149,11 +149,8 @@ class NativeLinux(
             File(stagingDir, ".agt-bootstrap")
                 .writeText(AgtConfig.BOOTSTRAP_VERSION + "\n")
             onProgress(85, "Moving Linux into place")
-            prefixDir.deleteRecursively()
-            if (!stagingDir.renameTo(prefixDir)) {
-                stagingDir.copyRecursively(prefixDir, overwrite = true)
-                stagingDir.deleteRecursively()
-            }
+            mergeBootstrapIntoPrefix(stagingDir, prefixDir)
+            stagingDir.deleteRecursively()
             tmpDir.mkdirs()
             homeDir.mkdirs()
             store.updateSettings { s -> s.copy(rootfsVersion = AgtConfig.BOOTSTRAP_VERSION) }
@@ -161,6 +158,60 @@ class NativeLinux(
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Merge a verified bootstrap staging tree into the live
+     * prefix without deleting installed packages. Fresh install
+     * and upgrade take the same road: bootstrap files replace
+     * their own paths atomically per file, every other prefix
+     * file (catalog packages, dpkg status, pkg receipts, apt
+     * state, user tools) stays exactly where it was. Symlinks
+     * in staging replace whatever stood at their path. This is
+     * the Termux shape with AGT preservation: core bootstrap
+     * inside the APK, packages internal to the prefix, upgrade
+     * never wipes the installed catalog.
+     */
+    private fun mergeBootstrapIntoPrefix(staging: File, prefix: File) {
+        prefix.mkdirs()
+        staging.walkTopDown().forEach { src ->
+            val rel = src.relativeTo(staging).path
+            if (rel.isEmpty()) return@forEach
+            val dest = File(prefix, rel)
+            val isLink = try {
+                java.nio.file.Files.isSymbolicLink(src.toPath())
+            } catch (e: Exception) { false }
+            if (src.isDirectory && !isLink) {
+                if (dest.exists() && !dest.isDirectory) dest.delete()
+                dest.mkdirs()
+            } else {
+                dest.parentFile?.mkdirs()
+                if (dest.isDirectory) dest.deleteRecursively()
+                val tmp = File(dest.parentFile, dest.name + ".agt-new")
+                if (tmp.exists() || java.nio.file.Files.isSymbolicLink(tmp.toPath())) tmp.delete()
+                if (isLink) {
+                    val target = java.nio.file.Files.readSymbolicLink(src.toPath()).toString()
+                    Os.symlink(target, tmp.absolutePath)
+                } else {
+                    src.copyTo(tmp, overwrite = true)
+                    if (rel.startsWith("bin/") || rel.startsWith("lib/") ||
+                        rel.startsWith("libexec/")) {
+                        try { Os.chmod(tmp.absolutePath, 493) } catch (e: Exception) { }
+                    }
+                }
+                if (dest.exists() || java.nio.file.Files.isSymbolicLink(dest.toPath())) dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    if (isLink) {
+                        val target = java.nio.file.Files.readSymbolicLink(tmp.toPath()).toString()
+                        Os.symlink(target, dest.absolutePath)
+                        tmp.delete()
+                    } else {
+                        tmp.copyTo(dest, overwrite = true)
+                        tmp.delete()
+                    }
+                }
+            }
         }
     }
 
@@ -220,30 +271,30 @@ class NativeLinux(
         val env = linkedMapOf(
             "HOME" to homeDir.absolutePath,
             "PREFIX" to prefixDir.absolutePath,
-            // Add-on tools come first on PATH: an add-on exists
-            // to be the tool a command reaches for, and installs
-            // are admin-only, so what stands here was put here
-            // deliberately. Provisioned runtimes follow: a
-            // runtime the host provisioned on purpose is the
-            // tool its language's commands should reach, so it
-            // shadows the bootstrap's own binaries of the same
-            // name (the bootstrap's python3 stays reachable by
-            // its absolute path, which is what the add-on
-            // console tool's shebang uses). The prefix's own bin
-            // follows, then the system paths, exactly as before.
-            "PATH" to (listOf(addonsBinDir.absolutePath) + runtimeBins +
-                listOf(binDir.absolutePath, "/system/bin", "/system/xbin"))
-                .joinToString(":"),
+            // Packages is internal core: prefix bin first, so
+            // pkg, apt, dpkg, pip, python, node and agt-distro
+            // resolve from the app prefix in app console, web
+            // terminal and command jobs alike. Home local and
+            // home bin follow for user scripts, then provisioned
+            // runtimes, then add-on tools, then system paths.
+            // Add-ons remain available, never core dependency.
+            "PATH" to (listOf(
+                binDir.absolutePath,
+                File(homeDir, ".local/bin").absolutePath,
+                File(homeDir, "bin").absolutePath
+            ) + runtimeBins + listOf(
+                addonsBinDir.absolutePath, "/system/bin", "/system/xbin"
+            )).joinToString(":"),
             "TMPDIR" to tmpDir.absolutePath,
             "TERM" to "xterm-256color",
             "LANG" to "C.UTF-8",
             "SHELL" to bashPath,
             // The prefix lib keeps first place on the library
-            // path (the shell's own libncurses must never be
-            // shadowed); add-on libraries resolve after it, and
-            // provisioned runtimes' libraries after those.
-            "LD_LIBRARY_PATH" to (listOf(libDir.absolutePath, addonsLibDir.absolutePath) +
-                runtimeLibs).joinToString(":"),
+            // path (core tools and the shell's libncurses must
+            // never be shadowed); runtime libraries follow,
+            // add-on libraries last.
+            "LD_LIBRARY_PATH" to (listOf(libDir.absolutePath) +
+                runtimeLibs + listOf(addonsLibDir.absolutePath)).joinToString(":"),
             // TLS trust for every tool in the prefix points at the
             // CA bundle shipped in the bootstrap (etc/tls/cert.pem):
             // OpenSSL (Python ssl) reads SSL_CERT_FILE, libcurl

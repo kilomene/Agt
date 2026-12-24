@@ -227,10 +227,11 @@ def collect_files(definition, defs_dir, repo_root):
         blob = open(part1, "rb").read() + open(part2, "rb").read()
         archive = zipfile.ZipFile(io.BytesIO(blob))
         wanted = set()
+        explicit = {dest for dest, _kind, _data, _mode in files}
         for info in archive.infolist():
             for prefix in bootstrap_paths:
                 if info.filename == prefix or info.filename.startswith(prefix.rstrip("/") + "/"):
-                    if not info.is_dir():
+                    if not info.is_dir() and info.filename not in explicit:
                         mode = (info.external_attr >> 16) & 0o777 or 0o644
                         files.append((info.filename, "file", archive.read(info.filename), mode))
                         wanted.add(info.filename)
@@ -243,8 +244,10 @@ def collect_files(definition, defs_dir, repo_root):
                 continue
             target, link_path = line.split("\u2190", 1)
             for prefix in bootstrap_paths:
-                if link_path == prefix or link_path.startswith(prefix.rstrip("/") + "/"):
+                if (link_path == prefix or link_path.startswith(prefix.rstrip("/") + "/")) \
+                        and link_path not in explicit:
                     files.append((link_path, "link", target, 0o777))
+                    explicit.add(link_path)
     for dest, target in sorted((definition.get("links") or {}).items()):
         files.append((dest, "link", target, 0o777))
     return files

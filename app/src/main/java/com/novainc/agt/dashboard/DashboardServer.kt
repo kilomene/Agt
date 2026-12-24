@@ -1617,6 +1617,18 @@ class DashboardServer(
                     )
                 )
             }
+            "/api/terminal/resize" -> {
+                val rows = request.form["rows"]?.toIntOrNull() ?: 40
+                val cols = request.form["cols"]?.toIntOrNull() ?: 120
+                val view = terminal.resize(session.tokenHash, rows, cols)
+                json(
+                    200,
+                    DashboardJson.terminalState(
+                        view,
+                        terminal.transcriptSince(session.tokenHash, 0).nextOffset
+                    )
+                )
+            }
             "/api/terminal/connect" -> {
                 val view = terminal.view(session.tokenHash)
                 json(

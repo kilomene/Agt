@@ -1,14 +1,15 @@
 {
   "depends": "bash, python",
-  "description": "AGT shell profile completion history prompt aliases setup and login PATH parity",
+  "description": "AGT core shell profile completion history prompt aliases setup and login PATH parity",
   "filesFrom": {
-    "bin/agt-shell-setup": "packages/shell/agt-shell-setup",
+    "bin/agt-shell-setup": "packages/bin/agt-shell-setup",
     "etc/agt-shell/agt-profile.sh": "packages/shell/agt-profile.sh",
     "etc/agt-shell/etc-profile.sh": "packages/shell/etc-profile.sh",
-    "etc/profile": "packages/shell/etc-profile.sh"
+    "etc/profile": "packages/shell/etc-profile.sh",
+    "libexec/agt-shell/setup.py": "packages/shell/agt-shell-setup"
   },
   "name": "agt-shell",
   "proof": "agt-shell-setup --version",
-  "proofExpect": "agt-shell 1.0.0",
-  "version": "1.0.0"
+  "proofExpect": "agt-shell 1.0.1",
+  "version": "1.0.1"
 }

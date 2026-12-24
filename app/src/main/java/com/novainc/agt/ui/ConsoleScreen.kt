@@ -31,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -382,6 +383,14 @@ fun ConsoleScreen() {
                     keyboardController?.show()
                 }
                 .padding(14.dp)
+                .onSizeChanged { size ->
+                    // True PTY resize: monospace cell estimate
+                    // from the terminal box, forwarded to the
+                    // living shell session. Layout unchanged.
+                    val cols = (size.width / 22).coerceIn(20, 1000)
+                    val rows = (size.height / 48).coerceIn(5, 500)
+                    sessionFor(activeTab)?.resize(rows, cols)
+                }
         ) {
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f)) {

@@ -62,19 +62,12 @@ def main():
             "every package checksum, resolves dependencies, writes a "
             "receipt and rolls back on failure. No button here pretends "
             "to install by itself.")},
-        {"type": "status", "binding": {"source": "addon", "id": "packages"}},
-        {"type": "list", "id": "packages-addon-live",
-         "emptyText": "Packages add on is not installed on this phone",
-         "query": {"source": "addons",
-                   "filter": [{"field": "id", "op": "eq", "value": "packages"}],
-                   "limit": 1},
-         "itemTemplate": [
-             {"type": "heading", "level": 3, "text": {"item": "name"}},
-             {"type": "keyValue", "label": "Add on version",
-              "value": {"item": "version"}},
-             {"type": "keyValue", "label": "Installed by",
-              "value": {"item": "installedBy"}},
-             {"type": "caption", "text": {"item": "description"}}]},
+        {"type": "keyValue", "label": "Core status",
+         "value": "Internal core, always present, not an add on"},
+        {"type": "keyValue", "label": "Core commands",
+         "value": "usr/bin/pkg, apt, dpkg, pip, python, node, agt-distro"},
+        {"type": "keyValue", "label": "Engine home",
+         "value": "usr/libexec/agt-pkg, agt-distro and agt-shell"},
         {"type": "keyValue", "label": "Channel", "value": "stable"},
         {"type": "keyValue", "label": "Engine",
          "value": "pkg wraps apt and dpkg"},
@@ -116,7 +109,7 @@ def main():
             "isolated rootfs storage and explicit home bind at /home/agt. "
             "Extension copies exact commands. Terminal does install, "
             "login and package manager work inside each distro.")},
-        {"type": "copyText", "text": "pkg install proot agt-distro agt-shell"},
+        {"type": "copyText", "text": "command -v pkg apt dpkg pip python3 node agt-distro"},
         {"type": "copyText", "text": "agt-shell-setup"},
         {"type": "copyText", "text": "agt-distro list"},
         {"type": "copyText", "text": "agt-distro install alpine"},
@@ -158,7 +151,7 @@ def main():
              for name, version in catalog]},
         {"type": "section", "title": "Safety"},
         {"type": "checkList", "items": [
-            "Protected core packages cannot be removed",
+            "Protected core removal needs explicit owner override --allow-protected-core",
             "Failed transactions roll back from snapshot, journal and receipt",
             "Package payload paths stay inside the AGT prefix",
             "Package work is locked and runs at low priority",
@@ -170,19 +163,19 @@ def main():
             "Honest limit: this spec grammar has no shell action, no "
             "package action and no prefix file reader, so Extension "
             "cannot show a live package queue or log and cannot install "
-            "with one tap. It shows live add on status, opens the real "
+            "with one tap. It shows internal core status, opens the real "
             "terminal and copies exact commands.")},
     ]
     feature = {
         "id": "packages", "title": "Packages", "icon": "Squares",
-        "version": 3, "requires": {"addons": ["packages"]},
+        "version": 4, "requires": {},
         "nodes": nodes,
     }
     out = os.path.join(ROOT, "packages", "spec", "packages-feature.json")
     with open(out, "w", encoding="utf-8") as handle:
         json.dump(feature, handle, indent=1, sort_keys=True)
         handle.write("\n")
-    print("packages feature v3 catalog %d nodes %d bytes %d" % (
+    print("packages feature v4 catalog %d nodes %d bytes %d" % (
         len(catalog), len(nodes), os.path.getsize(out)))
     return 0
 

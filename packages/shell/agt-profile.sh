@@ -7,12 +7,11 @@ AGT_SHELL_PROFILE_LOADED=1
 export AGT_SHELL_PROFILE_LOADED
 
 AGT_PREFIX="${AGT_PREFIX:-/data/data/com.novainc.agt/files/usr}"
-AGT_ADDONS_BIN="/data/user/0/com.novainc.agt/files/addons/bin"
-# Normalize PATH for app console and web terminal parity. Add on
-# tools first, prefix second, user pip scripts third, home bin
-# fourth, then any runtime or system entries already present.
-# This removes stale home bin shadowing from older profile files.
-_agt_new_path="$AGT_ADDONS_BIN:$AGT_PREFIX/bin:$HOME/.local/bin:$HOME/bin"
+# Normalize PATH for app console and web terminal parity. Core
+# prefix first, user pip scripts second, home bin third, then
+# runtime, add on and system entries already present. Packages
+# is internal core, never an add on dependency.
+_agt_new_path="$AGT_PREFIX/bin:$HOME/.local/bin:$HOME/bin"
 _old_ifs="$IFS"
 IFS=:
 for _agt_entry in $PATH; do

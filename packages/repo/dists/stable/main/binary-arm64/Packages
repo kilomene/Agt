@@ -1,41 +1,41 @@
 Package: agt-distro
-Version: 1.0.4
+Version: 1.0.5
 Architecture: arm64
 Maintainer: Nova Inc
 Depends: proot, python, ca-certificates, busybox
-Installed-Size: 29
-Filename: pool/main/agt-distro_1.0.4_arm64.deb
-Size: 9082
-SHA256: 43f8ba9de95e6f33b16bd76cc1b8ba4919b85ff320176df0eccb82eb7ccd16f9
+Installed-Size: 30
+Filename: pool/main/agt-distro_1.0.5_arm64.deb
+Size: 9326
+SHA256: a1cff6da94930afa11add8543fee9a07d16de495b284724391f3742dbaace413
 X-Agt-Proof: agt-distro --version
-X-Agt-Proof-Expect: agt-distro 1.0.4
-Description: AGT distro manager for Alpine Ubuntu Debian through proot
+X-Agt-Proof-Expect: agt-distro 1.0.5
+Description: AGT core distro manager for Alpine Ubuntu Debian through proot
 
 Package: agt-pkg
-Version: 1.0.5
+Version: 1.0.6
 Architecture: all
 Maintainer: Nova Inc
 Depends: python, ca-certificates
-Installed-Size: 82
-Filename: pool/main/agt-pkg_1.0.5_all.deb
-Size: 19992
-SHA256: b1b07e282f81d85bc755c0b9ef8862e927f0c08fc28b7d6320e1e6229861c660
+Installed-Size: 83
+Filename: pool/main/agt-pkg_1.0.6_all.deb
+Size: 20204
+SHA256: 75f728e1df88df0441746a3613c74f51ae047b24716c998afdbfff198b1c471e
 X-Agt-Proof: pkg version
-X-Agt-Proof-Expect: agt-pkg 1.0.5
-Description: AGT pkg signed package manager for the native prefix
+X-Agt-Proof-Expect: agt-pkg 1.0.6
+Description: AGT core pkg signed package manager for the native prefix
 
 Package: agt-shell
-Version: 1.0.0
+Version: 1.0.1
 Architecture: arm64
 Maintainer: Nova Inc
 Depends: bash, python
-Installed-Size: 9
-Filename: pool/main/agt-shell_1.0.0_arm64.deb
-Size: 3710
-SHA256: 58588144f4e4f206b765bf2ead4958489c56d4e8fdf563bb2516fdd344ce4b07
+Installed-Size: 10
+Filename: pool/main/agt-shell_1.0.1_arm64.deb
+Size: 3858
+SHA256: a5e6a3c34ad6cc099ed5c2cbdd105afc51a468c6d6fba2f44f43b1bf8c114942
 X-Agt-Proof: agt-shell-setup --version
-X-Agt-Proof-Expect: agt-shell 1.0.0
-Description: AGT shell profile completion history prompt aliases setup and login PATH parity
+X-Agt-Proof-Expect: agt-shell 1.0.1
+Description: AGT core shell profile completion history prompt aliases setup and login PATH parity
 
 Package: apt
 Version: 3.0.4
@@ -57,8 +57,8 @@ Maintainer: Nova Inc
 Depends: libncurses
 Installed-Size: 1185
 Filename: pool/main/bash_5.2.37_arm64.deb
-Size: 542344
-SHA256: 6c836de1a47fa3023f53f231d609fc04b93a3adbfa232eefe5051ba55499fe90
+Size: 542348
+SHA256: 222f7d10e46b5c381f638f37b93bc612ada5ffac4b4a07ca235d5f374c6154d4
 X-Agt-Proof: bash --version
 X-Agt-Proof-Expect: 5.2.37
 Description: GNU Bash shell built for AGT prefix
@@ -69,8 +69,8 @@ Architecture: arm64
 Maintainer: Nova Inc
 Installed-Size: 1573
 Filename: pool/main/busybox_1.36.1_arm64.deb
-Size: 685598
-SHA256: fa1fc3d9b6706921611d96b957cbc239328c7076cd0fee4e468fe193bb9b481a
+Size: 685600
+SHA256: 0e3375e4b5905d1dacbbc61f2975fc5854d4c7ece6208f1bf49f0693fefd3191
 X-Agt-Proof: busybox
 X-Agt-Proof-Expect: BusyBox v1.36.1
 Description: BusyBox multi call binary for AGT prefix, applet links remain available and real packages may replace them
@@ -82,7 +82,7 @@ Maintainer: Nova Inc
 Installed-Size: 177
 Filename: pool/main/ca-certificates_2025.1_all.deb
 Size: 106988
-SHA256: a8a8b8bcd9c7543a4e66d2f1bde3b0918059ff11076deef133040d47193874e0
+SHA256: bd55ce90f7f843e29595a1cf9addb2cde2e90814d7a08529ede9f8e241dab7c1
 Description: CA certificate bundle for TLS verification
 
 Package: coreutils
@@ -105,8 +105,8 @@ Maintainer: Nova Inc
 Depends: libcurl, ca-certificates
 Installed-Size: 200
 Filename: pool/main/curl_8.14.1_arm64.deb
-Size: 86590
-SHA256: 212de1912c5a173c600ba67635ff44921a0c8b5b5b227ac40a6d3f12261e51c3
+Size: 86594
+SHA256: 2e2d4103919a059efa0405f512debea3a1773c2f2463242309937389dd072112
 X-Agt-Proof: curl --version
 X-Agt-Proof-Expect: curl 8.14.1
 Description: Command line transfer tool with HTTPS
@@ -192,8 +192,8 @@ Maintainer: Nova Inc
 Depends: libcurl, libexpat, libiconv, libz, ca-certificates
 Installed-Size: 22036
 Filename: pool/main/git_2.51.0_arm64.deb
-Size: 11157100
-SHA256: 02eb0a2f64d1e4f7ee6b37960679630cc69109eb8e208c35c08447621d00823e
+Size: 11157088
+SHA256: a774692532482edd59ecfeefaebd1abe75cc8d52b34715b12ea446f9dcce116f
 X-Agt-Proof: git --version
 X-Agt-Proof-Expect: git version 2.51.0
 Description: Git version control built for AGT prefix
@@ -303,8 +303,8 @@ Architecture: arm64
 Maintainer: Nova Inc
 Installed-Size: 3987
 Filename: pool/main/libcrypto_3.0.15_arm64.deb
-Size: 1618376
-SHA256: 0f9e6c486ddbd9fab394cfb81e1cb68f4c13b208d0ca34958b136835f58a61a7
+Size: 1618378
+SHA256: d12a45d2940618977d83c01c85cff7212977ede13cd4b1ae95c01204b705443a
 Description: OpenSSL crypto library for the AGT prefix
 
 Package: libcurl
@@ -314,8 +314,8 @@ Maintainer: Nova Inc
 Depends: libssl, libz, ca-certificates
 Installed-Size: 808
 Filename: pool/main/libcurl_8.14.1_arm64.deb
-Size: 361780
-SHA256: f63dbc39fbf5bbd2f2718e530799170374d0156040a6e2fd07c6292e9e0f7fe5
+Size: 361786
+SHA256: c9eeab4731022304398854b8d04a74289f234c0566063e5143adc70c6d019349
 Description: curl transfer library
 
 Package: libevent
@@ -337,8 +337,8 @@ Architecture: arm64
 Maintainer: Nova Inc
 Installed-Size: 152
 Filename: pool/main/libexpat_2.6.4_arm64.deb
-Size: 64936
-SHA256: 8badf224c40e0243d16fab9fda26bc0b941c2d1d7b9547d1e903aa202b91dc7f
+Size: 64938
+SHA256: 1c19938f10d2c87cb86a82e0eba7ba86aac2e6872e54438d13b28795f24e9c3d
 Description: Expat XML parser library
 
 Package: libffi
@@ -347,8 +347,8 @@ Architecture: arm64
 Maintainer: Nova Inc
 Installed-Size: 83
 Filename: pool/main/libffi_3.4.6_arm64.deb
-Size: 17718
-SHA256: fb440cc1d64473d6a202fc64ece8229484481a5fb653f077f0f29f4d534a62f9
+Size: 17726
+SHA256: de12edd57f0ab129535c26fd62df92d51a93a495a534bbccae8ee6180b566a43
 Description: Foreign function interface library
 
 Package: libiconv
@@ -357,8 +357,8 @@ Architecture: arm64
 Maintainer: Nova Inc
 Installed-Size: 902
 Filename: pool/main/libiconv_1.17_arm64.deb
-Size: 661258
-SHA256: 7a760af0500034f0eae263ab9e5cfe5e3f078b41fc00c7a72027e28185299561
+Size: 661260
+SHA256: 693d03879fe7895220b50b1edf7b22b40d3275553a0d0fbb9dcc4e83be17acf9
 Description: Character encoding conversion library
 
 Package: libjq
@@ -408,8 +408,8 @@ Architecture: arm64
 Maintainer: Nova Inc
 Installed-Size: 388
 Filename: pool/main/libncurses_6.4_arm64.deb
-Size: 159342
-SHA256: cb69ec16d2c7ed81107ff6d7c074344a6ade17c66eb9baa3037d98ca124b09ad
+Size: 159344
+SHA256: ca0ac1120860e58e1f891a1a2425b4016d95ea2bcb82087ea24a3a7c96fc9fa9
 Description: ncurses terminal library
 
 Package: libonig
@@ -428,8 +428,8 @@ Architecture: arm64
 Maintainer: Nova Inc
 Installed-Size: 1538
 Filename: pool/main/libsqlite3_3.46.1_arm64.deb
-Size: 805418
-SHA256: adddb2d33cae15227fb79620c0381b678dd4517ee0509f1079789c79ec16a060
+Size: 805424
+SHA256: 91363c93fd9f97aadebb01bcf6912ba2130ab5cfa12f3e37a4664707373e11b2
 Description: SQLite database library
 
 Package: libssl
@@ -439,8 +439,8 @@ Maintainer: Nova Inc
 Depends: libcrypto
 Installed-Size: 644
 Filename: pool/main/libssl_3.0.15_arm64.deb
-Size: 253856
-SHA256: ad2f5d3866d723331ea8c3a6db60c3d4133bacae59761bfbf9217595550da545
+Size: 253860
+SHA256: 6a56477d9f0a5258b53ea6f1e0fbaca6cd84a48329c1b3865db40f533aee1f90
 Description: OpenSSL TLS library for the AGT prefix
 
 Package: libxxhash
@@ -459,8 +459,8 @@ Architecture: arm64
 Maintainer: Nova Inc
 Installed-Size: 96
 Filename: pool/main/libz_1.3.1_arm64.deb
-Size: 53360
-SHA256: f9aa0ec9be874fb8f5d5a10e29523a7df83578e6c36a3577dcfde388e6212596
+Size: 53362
+SHA256: c3f7f08c95cc52984a46cc37e865cfe008de57b12f6e98e4e6dbbecd8f5f86f2
 Description: zlib compression library
 
 Package: libzstd
@@ -529,8 +529,8 @@ Maintainer: Nova Inc
 Depends: libz, ca-certificates
 Installed-Size: 70252
 Filename: pool/main/nodejs_22.23.5_arm64.deb
-Size: 21621390
-SHA256: 8f094d44afd3687411b9b239355b8158fc6d661f58156993668e08ee4b4ad72e
+Size: 21621322
+SHA256: a13abb54a79d29e0c92078186e0c519109997bb088c508cab704d6ef504af702
 X-Agt-Proof: node --version
 X-Agt-Proof-Expect: v22.23.5
 Description: Node.js runtime with corepack built for AGT prefix
@@ -593,8 +593,8 @@ Maintainer: Nova Inc
 Depends: libffi, libsqlite3, libssl, libncurses, libexpat, libz, ca-certificates
 Installed-Size: 23367
 Filename: pool/main/python_3.12.10_arm64.deb
-Size: 7702088
-SHA256: 55e9a29dd9e6f778230af980467314497642565040cf04bc67b54161c5274b38
+Size: 7702030
+SHA256: 3cdfbcc6ebcaabe9d9f4c9370eed76b9df7de10098bd38dc3b17adb83df5cf26
 X-Agt-Proof: python3 -m pip --version
 X-Agt-Proof-Expect: pip 25.0.1
 X-Agt-Maintainer-Scripts: postinst

@@ -1,20 +1,34 @@
 # AGT Packages
 
 Signed packages for the AGT native prefix at
-`/data/data/com.novainc.agt/files/usr`, delivered without an APK
-change: the engine ships as the Packages add on through the
-existing AddonStore road, and the surface ships as a signed
-FeatureHost spec section inside the APK Extension screen, after
-Library and before Display in the current Extension shape. Terminal does the real package
-work. No APK layout change, no dashboard Packages section, no
-mobile redesign, no new mobile navigation.
+`/data/data/com.novainc.agt/files/usr`. Packages is internal
+core wired into AGT, Termux shape: bootstrap archive inside the
+APK extracts into the app prefix in the Android sandbox, shell
+is inbuilt native bash, home and usr are wired together, and
+repository packages install into that same prefix. Not an add
+on, not a deployment, not on and off. The surface ships as a
+signed FeatureHost spec section inside the APK Extension
+screen, after Library and before Display. Extension is entry
+point only. Terminal does the real package work. Alpine,
+Ubuntu and Debian run through proot inside app storage, proot
+interception only in the distro layer, native layer has no
+fake anything. No APK layout change, no dashboard Packages
+section, no mobile redesign, no new mobile navigation.
 
 ## Roads
 
-* Engine: `packages/pkg`, installed by the add on into the shared
-  addons bin directory that already stands first in terminal PATH,
-  and also published as the `agt-pkg` package into the prefix.
-  The add on also carries `agt-distro` and `agt-shell-setup`.
+* Engine: `packages/pkg` in `usr/libexec/agt-pkg/engine.py`,
+  reached through core wrapper `usr/bin/pkg`. Same shape for
+  `agt-distro` and `agt-shell-setup`: wrapper in prefix bin,
+  engine in prefix libexec. Bootstrap v7 inside the APK carries
+  pkg, apt, dpkg, pip entry, python, node, proot, agt-distro,
+  shell profile, trusted key, channel and sources for fresh
+  installs. Bootstrap upgrade merges into the live prefix and
+  preserves installed packages, dpkg status, home, deployments,
+  settings and deliberate stops. The old Packages add on zip is
+  now only a legacy migration shim whose wrappers exec the
+  prefix engines. Core PATH is prefix bin first in app console,
+  web terminal and command jobs.
 * Distro layer: `packages/agt-distro` installs Alpine, Ubuntu and
   Debian arm64 rootfs archives from pinned official or image
   sources with sha256 refusal, isolated storage under AGT home,
@@ -39,8 +53,8 @@ mobile redesign, no new mobile navigation.
   OpenSSH is unavailable in this build.
 * Index: `packages/repo`, signed Release plus Packages index,
   stable channel, served from the GitHub branch raw road at zero
-  dollar cost. The trusted public key ships in the add on and in
-  the `agt-pkg` package. The signing seed lives outside the repo
+  dollar cost. The trusted public key ships in bootstrap and in
+  the `agt-pkg` package at `etc/agt-pkg/trusted.pub`. The signing seed lives outside the repo
   in a mode 600 file and belongs in repo secrets for CI signing.
 * Spec: `packages/spec/packages-feature.json`, generated from the
   package defs by `tools/packages/build_feature.py` and placed by
@@ -48,16 +62,17 @@ mobile redesign, no new mobile navigation.
   inside the existing Extension screen, plus the same nodes as the
   packages feature. Tabs, other screens, existing Extension nodes
   and older features stay identical and in order. The section shows
-  live add on status and add on row, opens the terminal or dashboard
+  internal core status, opens the terminal or dashboard
   terminal, builds exact copy commands from a catalog picker, copies
-  whole index and Python commands, and labels the base catalog as an
+  whole index and Python commands
+  with no add on requirement, and labels the base catalog as an
   index snapshot with the terminal command to verify live. Rollback
   is a higher spec version carrying the older body, or the same body
   with the packages feature disabled and the Extension section
   removed by the builder road.
 * Builder: `tools/packages/build_repo.py` builds deterministic
   `.deb` files, the Packages index and the signed Release.
-  `tools/packages/build_addon.py` builds the add on zip.
+  `tools/packages/build_bootstrap.py` rebuilds bootstrap v7 with internal core. `tools/packages/build_addon.py` builds only the legacy migration shim zip.
 
 ## Safety shape
 
@@ -100,14 +115,15 @@ mobile redesign, no new mobile navigation.
   sessions close on disconnect or idle, so a stale app session can
   keep old PATH and command hash after web terminal is fresh.
   Fix: `agt-shell` package installs a new prefix `etc/profile`
-  that preserves spawn entries and normalizes PATH as addons bin,
-  prefix bin, home local bin, home bin, then existing runtime and
-  system entries. Home shell profile does the same normalization
-  and clears command hash. Parity reset inside an already open
+  that preserves spawn entries and normalizes PATH as prefix
+  bin, home local bin, home bin, then runtime, add on and
+  system entries. NativeLinux spawn environment uses the same
+  order. Home shell profile does the same normalization and
+  clears command hash. Parity reset inside an already open
   app console is `hash -r; exec bash -l`.
-  PTY size is fixed at spawn in current APK code and resize is
-  not wired from app UI or dashboard page, so true resize proof
-  needs a minimal APK terminal change with owner approval.
+  PTY resize is wired from app console size changes and the
+  dashboard terminal page through ShellSession to the native
+  pty window size, remembered across keeper restarts.
 * One lock serializes package work and the engine lowers its own
   priority, so installs cannot starve the supervisor, tunnel,
   dashboard or NovaBase.
@@ -181,8 +197,7 @@ action, no package action and no web dashboard section action.
 The files data source roots are downloads, deployment and agent
 only, so it cannot read the prefix. The Extension section therefore
 cannot honestly show a live package queue or log and cannot install
-with one tap. It can show live add on status and the live add on
-row from the addons data source, open the terminal, open the
+with one tap. It can show internal core status, open the terminal, open the
 dashboard terminal, pick a catalog package and copy exact commands.
 That is the richest honest section the grammar allows without an
 APK change.
@@ -192,12 +207,15 @@ APK change.
     python3 tools/packages/build_repo.py keygen --seed PATH
     python3 tools/packages/build_repo.py build \
       --defs packages/defs --repo packages/repo --seed PATH
+    python3 tools/packages/build_bootstrap.py
     python3 tools/packages/build_addon.py packages/packages-addon.zip
     python3 tools/packages/build_feature.py
     python3 tools/packages/build_spec.py --base BASE.json \
       --out NEXT.json --device agt-xxxxxxxx
     python3 packages/tests/test_pkg.py
     python3 packages/tests/test_distro_shell.py
+    python3 packages/tests/test_core_migration.py
+    python3 packages/tests/test_bootstrap_core.py
     python3 tools/packages/catalog_queue.py
 
 Run the repo build twice on first setup so the `agt-pkg`
