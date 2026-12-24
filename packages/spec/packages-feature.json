@@ -80,7 +80,7 @@
   {
    "label": "Catalog snapshot",
    "type": "keyValue",
-   "value": "24 Dec 2026, 61 packages, verify live with pkg update then pkg list"
+   "value": "24 Dec 2026, 64 packages, verify live with pkg update then pkg list"
   },
   {
    "action": {
@@ -129,12 +129,14 @@
     "dpkg",
     "file",
     "findutils",
+    "fish",
     "gawk",
     "git",
     "grep",
     "gzip",
     "htop",
     "iconv",
+    "iputils",
     "jq",
     "less",
     "libbz2",
@@ -166,6 +168,7 @@
     "proot",
     "python",
     "rsync",
+    "ruby",
     "sed",
     "sqlite",
     "tar",
@@ -511,7 +514,7 @@
     {
      "label": "agt-distro",
      "type": "keyValue",
-     "value": "1.0.2"
+     "value": "1.0.3"
     },
     {
      "label": "agt-pkg",
@@ -574,6 +577,11 @@
      "value": "4.10.0"
     },
     {
+     "label": "fish",
+     "type": "keyValue",
+     "value": "4.0.2"
+    },
+    {
      "label": "gawk",
      "type": "keyValue",
      "value": "5.3.2"
@@ -602,6 +610,11 @@
      "label": "iconv",
      "type": "keyValue",
      "value": "1.17"
+    },
+    {
+     "label": "iputils",
+     "type": "keyValue",
+     "value": "20240905"
     },
     {
      "label": "jq",
@@ -757,6 +770,11 @@
      "label": "rsync",
      "type": "keyValue",
      "value": "3.3.0"
+    },
+    {
+     "label": "ruby",
+     "type": "keyValue",
+     "value": "3.4.5"
     },
     {
      "label": "sed",

@@ -21,6 +21,11 @@ mobile redesign, no new mobile navigation.
   proot fake root, explicit `/home/agt` bind, DNS, backup,
   restore, remove and proof commands. Native AGT remains the
   Termux style layer. Distro package managers run inside proot.
+  Proot payload is Termux fork 5.1.107.95 with Homedroid Android
+  patches, because upstream proot 5.3.0 killed Ubuntu and Debian
+  glibc guests with signal 31 and Alpine apk returned Operation
+  not permitted on this phone. Seccomp acceleration stays enabled:
+  PROOT_NO_SECCOMP made guest external commands exit 255 here.
 * Shell layer: `packages/shell/agt-profile.sh` plus
   `agt-shell-setup` wire persistent history, native or distro
   prompt context, aliases, color, PATH, MANPATH, editor, UTF8,
@@ -112,10 +117,11 @@ mobile redesign, no new mobile navigation.
 
 ## Catalog snapshot 24 Dec 2026
 
-61 signed native packages. Batch 1 added tree, less, nano, grep,
+64 signed native packages. Batch 1 added tree, less, nano, grep,
 sed, gawk, diffutils, findutils, which, tar, gzip, make, wget,
 libevent, tmux, htop, rsync, zsh, zip, unzip, file, pkg-config,
-procps, netcat-openbsd, coreutils and vim to the earlier base:
+procps, netcat-openbsd, coreutils, vim, ruby, fish and iputils
+to the earlier base:
 agt-pkg, agt-distro, agt-shell, proot, bash, busybox, git,
 nodejs, openssl, sqlite, ncurses, iconv, ca-certificates,
 python 3.12.10 with pip and venv, curl 8.14.1, jq 1.7.1,
@@ -132,20 +138,28 @@ only sh and ash links, real packages replace applet paths, and
 removing a real tool restores the BusyBox applet link when
 BusyBox remains.
 
-Queue ledger holds 268 names: 61 catalog, 203 queued, 4 failed
-in batch 1. Failed exact blockers: perl and ruby not attempted
-in the timebox, fish needs pcre2 and gettext first, iputils
-needs meson and ninja host tools or a manual ping subset build.
+Queue ledger holds 268 names: 64 catalog, 203 queued, 1 failed
+in batch 1. Failed exact blocker: perl Configure cross mode
+requires running target executables through a target execution
+channel, host has no qemu aarch64, exact failure was Exec format
+error in Configure try plus C compiler C99 check failure. Next
+fix is canned config.sh plus Makefile perl cross method, or a
+qemu aarch64 host tool, then verify module paths.
 That is a scale road, not full Termux parity. Hundreds of recipes
 still need automated build cache, dependency closure and phone
 proof per package before parity can be claimed.
 
-When real apt and dpkg stand in the prefix, pkg delegates
-download to apt against the verified local mirror and says which
-engine ran. Before they land, the internal `.deb` engine runs
-and says so plainly. Apt mirror setup creates preferences,
-sources, trusted, lists, cache, log and prefix tmp directories
-with explicit Dir config, and signed direct fallback remains.
+Real apt and dpkg stand in the prefix and dpkg status is kept
+current. Pkg verifies the signed index itself, seeds apt lists
+from the verified Packages file so apt-cache policy parses
+cleanly, and downloads .deb files through the signed direct road
+with size and sha256 checks for the https index. Apt download is
+used only when a local file mirror pool exists. Android apt
+cannot create /tmp clearsigned temp files, so no Release list
+file is seeded and gpgv is not asked to reverify a mirror pkg
+already verified with Ed25519. Apt mirror setup creates
+preferences, sources, trusted, lists, cache, log and prefix tmp
+directories with explicit Dir config.
 
 ## Known limits of the spec road
 

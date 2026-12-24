@@ -1,0 +1,9 @@
+{
+  "arch": "arm64",
+  "description": "iputils ping tracepath arping clockdiff native AGT package",
+  "name": "iputils",
+  "payloadRoot": "../stage/iputils/usr",
+  "proof": "tracepath -h",
+  "proofExpect": "Usage",
+  "version": "20240905"
+}

@@ -62,6 +62,20 @@ class DistroShellTests(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(root, "etc/resolv.conf")))
             self.assertIn("v3.25", open(os.path.join(root, "etc/apk/repositories")).read())
 
+    def test_configure_one_apt_source_shape(self):
+        distro = load("agt_distro_src", os.path.join(ROOT, "packages/agt-distro"))
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, dup in (("ubuntu", "ubuntu.sources"), ("debian", "debian.sources")):
+                root = os.path.join(tmp, name)
+                sources_d = os.path.join(root, "etc/apt/sources.list.d")
+                os.makedirs(sources_d)
+                open(os.path.join(sources_d, dup), "w").write("Types: deb\n")
+                open(os.path.join(sources_d, "user-added.list"), "w").write("deb https://example.invalid stable main\n")
+                distro.configure(name, root)
+                self.assertFalse(os.path.exists(os.path.join(sources_d, dup)))
+                self.assertTrue(os.path.exists(os.path.join(sources_d, "user-added.list")))
+                self.assertIn("deb http", open(os.path.join(root, "etc/apt/sources.list")).read())
+
     def test_xz_extract_external_decompressor(self):
         if not (shutil.which("xz") or shutil.which("unxz") or shutil.which("busybox")):
             self.skipTest("no xz decompressor on host")

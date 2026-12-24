@@ -1,0 +1,9 @@
+{
+  "arch": "arm64",
+  "description": "fish shell 4.0.2 native AGT package",
+  "name": "fish",
+  "payloadRoot": "../stage/fish/usr",
+  "proof": "fish --version",
+  "proofExpect": "fish, version 4.0.2",
+  "version": "4.0.2"
+}

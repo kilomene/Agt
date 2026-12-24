@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libffi, libssl, libcrypto, libz, ca-certificates",
+  "description": "Ruby 3.4.5 native AGT package, no psych readline gmp or YJIT",
+  "name": "ruby",
+  "payloadRoot": "../stage/ruby/usr",
+  "proof": "ruby --version",
+  "proofExpect": "ruby 3.4.5",
+  "version": "3.4.5"
+}

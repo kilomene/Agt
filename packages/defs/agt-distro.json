@@ -6,6 +6,6 @@
   },
   "name": "agt-distro",
   "proof": "agt-distro --version",
-  "proofExpect": "agt-distro 1.0.2",
-  "version": "1.0.2"
+  "proofExpect": "agt-distro 1.0.3",
+  "version": "1.0.3"
 }

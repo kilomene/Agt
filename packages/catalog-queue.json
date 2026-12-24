@@ -1,5 +1,5 @@
 {
-  "catalogCount": 61,
+  "catalogCount": 64,
   "channel": "stable",
   "prefix": "/data/data/com.novainc.agt/files/usr",
   "queue": [
@@ -396,12 +396,11 @@
       "status": "catalog"
     },
     {
-      "blocker": "not attempted; fish requires PCRE2 and gettext, neither in stage libs. Next fix build pcre2 and gettext first, then fish.",
       "depends": [],
       "name": "fish",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "failed"
+      "status": "catalog"
     },
     {
       "depends": [],
@@ -654,12 +653,11 @@
       "status": "queued"
     },
     {
-      "blocker": "not attempted; iputils builds with meson and host has no meson or ninja. Next fix host build tools or manual compile ping subset for bionic.",
       "depends": [],
       "name": "iputils",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "failed"
+      "status": "catalog"
     },
     {
       "depends": [],
@@ -1291,7 +1289,7 @@
       "status": "queued"
     },
     {
-      "blocker": "not attempted in batch 1 timebox. Next fix cross build Perl for bionic aarch64 and verify module paths.",
+      "blocker": "Perl 5.40.2 Configure cross mode requires running target executables through a target execution channel. Host has no qemu aarch64. Exact failure: Configure target try gave Exec format error three times and C compiler C99 check failed. Next fix canned config.sh plus Makefile perl cross method, or qemu aarch64 host tool, then verify module paths.",
       "depends": [],
       "name": "perl",
       "prefix": "/data/data/com.novainc.agt/files/usr",
@@ -1486,12 +1484,11 @@
       "status": "catalog"
     },
     {
-      "blocker": "not attempted in batch 1 timebox. Next fix cross build Ruby for bionic aarch64 and verify gem paths.",
       "depends": [],
       "name": "ruby",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "failed"
+      "status": "catalog"
     },
     {
       "depends": [],

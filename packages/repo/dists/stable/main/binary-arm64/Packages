@@ -1,14 +1,14 @@
 Package: agt-distro
-Version: 1.0.2
+Version: 1.0.3
 Architecture: arm64
 Maintainer: Nova Inc
 Depends: proot, python, ca-certificates, busybox
-Installed-Size: 28
-Filename: pool/main/agt-distro_1.0.2_arm64.deb
-Size: 8680
-SHA256: 68c2007640526310244352659fba9b3ec865a31d4219527ca5abba381eba82d7
+Installed-Size: 29
+Filename: pool/main/agt-distro_1.0.3_arm64.deb
+Size: 8910
+SHA256: 8801143742952037708057cccd028d8c0b43f1979d93c91636cf3f2e47042dfb
 X-Agt-Proof: agt-distro --version
-X-Agt-Proof-Expect: agt-distro 1.0.2
+X-Agt-Proof-Expect: agt-distro 1.0.3
 Description: AGT distro manager for Alpine Ubuntu Debian through proot
 
 Package: agt-pkg
@@ -161,6 +161,18 @@ X-Agt-Proof: find --version
 X-Agt-Proof-Expect: find
 Description: findutils native AGT package
 
+Package: fish
+Version: 4.0.2
+Architecture: arm64
+Maintainer: Nova Inc
+Installed-Size: 21198
+Filename: pool/main/fish_4.0.2_arm64.deb
+Size: 6210702
+SHA256: f4ea5b8247a7d31afa0e8c51dfb69c24f7b1fccc2167268396cc78b1b04cdc22
+X-Agt-Proof: fish --version
+X-Agt-Proof-Expect: fish, version 4.0.2
+Description: fish shell 4.0.2 native AGT package
+
 Package: gawk
 Version: 5.3.2
 Architecture: arm64
@@ -236,6 +248,18 @@ SHA256: 61daf73df2dbd1c9560066287b42e142b991ca4944f34a3a7066d17984edd3d7
 X-Agt-Proof: iconv --version
 X-Agt-Proof-Expect: iconv (GNU libiconv 1.17)
 Description: GNU iconv character encoding converter
+
+Package: iputils
+Version: 20240905
+Architecture: arm64
+Maintainer: Nova Inc
+Installed-Size: 226
+Filename: pool/main/iputils_20240905_arm64.deb
+Size: 66932
+SHA256: 6372a14577ad750bb17e4d1558e7b4d455defc14aa220d1e5b7831faa45ea764
+X-Agt-Proof: tracepath -h
+X-Agt-Proof-Expect: Usage
+Description: iputils ping tracepath arping clockdiff native AGT package
 
 Package: jq
 Version: 1.7.1
@@ -588,6 +612,19 @@ SHA256: 78a91c993f5ab5c7fead52fa8c6afa435f9f414825c18b5f43d720c268008780
 X-Agt-Proof: rsync --version
 X-Agt-Proof-Expect: rsync
 Description: rsync native AGT package
+
+Package: ruby
+Version: 3.4.5
+Architecture: arm64
+Maintainer: Nova Inc
+Depends: libffi, libssl, libcrypto, libz, ca-certificates
+Installed-Size: 33892
+Filename: pool/main/ruby_3.4.5_arm64.deb
+Size: 11450466
+SHA256: a13b190cce87774440a5c306e3bb26ebadfb7d69add30d01cfab08ed9a77de3d
+X-Agt-Proof: ruby --version
+X-Agt-Proof-Expect: ruby 3.4.5
+Description: Ruby 3.4.5 native AGT package, no psych readline gmp or YJIT
 
 Package: sed
 Version: 4.9
