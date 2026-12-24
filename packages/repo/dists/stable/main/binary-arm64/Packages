@@ -554,9 +554,9 @@ Maintainer: Nova Inc
 Depends: libssl, libcrypto, libz
 Installed-Size: 1467
 Filename: pool/main/nginx_1.28.0_arm64.deb
-Size: 621100
-SHA256: 376695af9a7439c70f82db08a57e3452e3af236cc6561f66ccc52532742b78f1
-X-Agt-Proof: nginx -v 2>&1
+Size: 621094
+SHA256: 6d00d1f028cd3368073c99d91de84164c0b03b470d84625e29b914221afe8e71
+X-Agt-Proof: nginx -v
 X-Agt-Proof-Expect: nginx/1.28.0
 Description: nginx web server with TLS and HTTP/2 native AGT package
 
