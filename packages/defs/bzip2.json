@@ -4,7 +4,7 @@
   "description": "bzip2 block sorting compressor native AGT package",
   "name": "bzip2",
   "payloadRoot": "../stage/bzip2/usr",
-  "proof": "bzip2 --version",
+  "proof": "bzip2 --help",
   "proofExpect": "bzip2, a block-sorting file compressor.  Version 1.0.8",
   "replaces": "busybox",
   "version": "1.0.8"

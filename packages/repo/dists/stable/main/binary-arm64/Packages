@@ -12,16 +12,16 @@ X-Agt-Proof-Expect: agt-distro 1.0.6
 Description: AGT core distro manager for Alpine Ubuntu Debian through proot, apt-distro and proot-distro aliases included
 
 Package: agt-pkg
-Version: 1.0.8
+Version: 1.0.9
 Architecture: all
 Maintainer: Nova Inc
 Depends: python, ca-certificates
 Installed-Size: 87
-Filename: pool/main/agt-pkg_1.0.8_all.deb
-Size: 21092
-SHA256: aea56c8a3df74dafdf529041ea1a12780089330ab1d54a0741a18725d15bf689
+Filename: pool/main/agt-pkg_1.0.9_all.deb
+Size: 21096
+SHA256: 6b58dd031f0a575ec9683d8a49fb395e27d7b4a3cb65c902aa9375478fddbe1e
 X-Agt-Proof: pkg version
-X-Agt-Proof-Expect: agt-pkg 1.0.8
+X-Agt-Proof-Expect: agt-pkg 1.0.9
 Description: AGT core pkg signed package manager for the native prefix
 
 Package: agt-shell
@@ -83,8 +83,8 @@ Depends: libbz2
 Installed-Size: 82
 Filename: pool/main/bzip2_1.0.8_arm64.deb
 Size: 34078
-SHA256: d7729e177c1973a3b5e47ff037c986d156a24a9e75b2c27e8440c1cf9f6a09cb
-X-Agt-Proof: bzip2 --version
+SHA256: 08b18a0fd291d03f21b70b21d736572dbc63cffdcea972eeb7b29c865c70ef68
+X-Agt-Proof: bzip2 --help
 X-Agt-Proof-Expect: bzip2, a block-sorting file compressor.  Version 1.0.8
 Description: bzip2 block sorting compressor native AGT package
 
