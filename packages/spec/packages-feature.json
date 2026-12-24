@@ -1,1 +1,517 @@
-{"icon":"Squares","id":"packages","nodes":[{"title":"Signed packages for the native prefix","type":"section"},{"text":"pkg installs signed AGT packages into the native prefix with dependency resolution, checksum and signature verification, receipts and rollback. Protected core packages cannot be removed. Package work is locked and runs at low priority so deployments, the tunnel and NovaBase keep their share.","type":"text"},{"binding":{"id":"packages","source":"addon"},"type":"status"},{"type":"divider"},{"action":{"type":"nav.console"},"icon":"Console","label":"Open terminal","type":"button"},{"action":{"type":"url.open","url":"https://agt.novamail.store/terminal"},"icon":"Globe","label":"Open dashboard terminal","type":"button"},{"type":"divider"},{"title":"Commands, tap to copy","type":"section"},{"action":{"type":"clipboard.copy","value":"pkg update"},"icon":"Refresh","label":"Copy pkg update","type":"button"},{"action":{"type":"clipboard.copy","value":"pkg search jq"},"icon":"Search","label":"Copy pkg search jq","type":"button"},{"action":{"type":"clipboard.copy","value":"pkg install jq"},"icon":"Layers","label":"Copy pkg install jq","type":"button"},{"action":{"type":"clipboard.copy","value":"pkg list-installed"},"icon":"File","label":"Copy pkg list-installed","type":"button"},{"action":{"type":"clipboard.copy","value":"pkg upgrade"},"icon":"Refresh","label":"Copy pkg upgrade","type":"button"},{"action":{"type":"clipboard.copy","value":"pkg repair"},"icon":"Pulse","label":"Copy pkg repair","type":"button"},{"type":"divider"},{"text":"Full command set in the terminal: update, upgrade, search, install, reinstall, remove, list, list-installed, show, files, clean, repair, queue, channel, version, help. Channel is stable. Testing stays reserved for Developer Options later.","type":"text"}],"requires":{"addons":["packages"]},"title":"Packages","version":1}
+{
+ "icon": "Squares",
+ "id": "packages",
+ "nodes": [
+  {
+   "title": "Signed packages for the native prefix",
+   "type": "section"
+  },
+  {
+   "text": "Extension prepares the exact command. Terminal does the real work: pkg wraps apt and dpkg, verifies the signed index and every package checksum, resolves dependencies, writes a receipt and rolls back on failure. No button here pretends to install by itself.",
+   "type": "text"
+  },
+  {
+   "binding": {
+    "id": "packages",
+    "source": "addon"
+   },
+   "type": "status"
+  },
+  {
+   "emptyText": "Packages add on is not installed on this phone",
+   "id": "packages-addon-live",
+   "itemTemplate": [
+    {
+     "level": 3,
+     "text": {
+      "item": "name"
+     },
+     "type": "heading"
+    },
+    {
+     "label": "Add on version",
+     "type": "keyValue",
+     "value": {
+      "item": "version"
+     }
+    },
+    {
+     "label": "Installed by",
+     "type": "keyValue",
+     "value": {
+      "item": "installedBy"
+     }
+    },
+    {
+     "text": {
+      "item": "description"
+     },
+     "type": "caption"
+    }
+   ],
+   "query": {
+    "filter": [
+     {
+      "field": "id",
+      "op": "eq",
+      "value": "packages"
+     }
+    ],
+    "limit": 1,
+    "source": "addons"
+   },
+   "type": "list"
+  },
+  {
+   "label": "Channel",
+   "type": "keyValue",
+   "value": "stable"
+  },
+  {
+   "label": "Engine",
+   "type": "keyValue",
+   "value": "pkg wraps apt and dpkg"
+  },
+  {
+   "label": "Prefix",
+   "type": "keyValue",
+   "value": "/data/data/com.novainc.agt/files/usr"
+  },
+  {
+   "label": "Catalog snapshot",
+   "type": "keyValue",
+   "value": "23 Dec 2026, verify live with pkg update then pkg list"
+  },
+  {
+   "action": {
+    "type": "nav.console"
+   },
+   "icon": "Console",
+   "label": "Open terminal",
+   "type": "button"
+  },
+  {
+   "action": {
+    "type": "url.open",
+    "url": "https://agt.novamail.store/terminal"
+   },
+   "icon": "Globe",
+   "label": "Open dashboard terminal",
+   "type": "button"
+  },
+  {
+   "type": "divider"
+  },
+  {
+   "title": "Package command builder",
+   "type": "section"
+  },
+  {
+   "text": "Pick a package from the signed base catalog snapshot. Each button copies the exact terminal command for that package. Paste it in the terminal to run it.",
+   "type": "text"
+  },
+  {
+   "id": "package",
+   "initial": "jq",
+   "kind": "select",
+   "label": "Package from index snapshot",
+   "options": [
+    "agt-pkg",
+    "apt",
+    "ca-certificates",
+    "curl",
+    "dpkg",
+    "jq",
+    "libbz2",
+    "libcrypto",
+    "libcurl",
+    "libexpat",
+    "libffi",
+    "libiconv",
+    "libjq",
+    "liblz4",
+    "liblzma",
+    "libmd",
+    "libncurses",
+    "libonig",
+    "libsqlite3",
+    "libssl",
+    "libxxhash",
+    "libz",
+    "libzstd",
+    "python"
+   ],
+   "required": true,
+   "type": "field"
+  },
+  {
+   "text": {
+    "template": "Selected: {package}    Example: pkg install {package}"
+   },
+   "type": "monoText"
+  },
+  {
+   "children": [
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": {
+       "template": "pkg search {package}"
+      }
+     },
+     "icon": "Search",
+     "label": "Copy search",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": {
+       "template": "pkg install {package}"
+      }
+     },
+     "icon": "Download",
+     "label": "Copy install",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": {
+       "template": "pkg reinstall {package}"
+      }
+     },
+     "icon": "Refresh",
+     "label": "Copy reinstall",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": {
+       "template": "pkg remove {package}"
+      }
+     },
+     "icon": "Close",
+     "label": "Copy remove",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": {
+       "template": "pkg show {package}"
+      }
+     },
+     "icon": "File",
+     "label": "Copy show",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": {
+       "template": "pkg files {package}"
+      }
+     },
+     "icon": "Folder",
+     "label": "Copy files",
+     "type": "button"
+    }
+   ],
+   "columns": 2,
+   "type": "grid"
+  },
+  {
+   "type": "divider"
+  },
+  {
+   "title": "Whole index commands, tap to copy",
+   "type": "section"
+  },
+  {
+   "children": [
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": "pkg update"
+     },
+     "icon": "Refresh",
+     "label": "Copy update",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": "pkg upgrade"
+     },
+     "icon": "Upload",
+     "label": "Copy upgrade",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": "pkg list"
+     },
+     "icon": "Layers",
+     "label": "Copy list",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": "pkg list-installed"
+     },
+     "icon": "Check",
+     "label": "Copy list-installed",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": "pkg clean"
+     },
+     "icon": "Storage",
+     "label": "Copy clean",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": "pkg repair"
+     },
+     "icon": "Pulse",
+     "label": "Copy repair",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": "pkg queue"
+     },
+     "icon": "Clock",
+     "label": "Copy queue",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": "pkg channel"
+     },
+     "icon": "Branch",
+     "label": "Copy channel",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": "pkg version"
+     },
+     "icon": "File",
+     "label": "Copy version",
+     "type": "button"
+    },
+    {
+     "action": {
+      "type": "clipboard.copy",
+      "value": "pkg help"
+     },
+     "icon": "Search",
+     "label": "Copy help",
+     "type": "button"
+    }
+   ],
+   "columns": 2,
+   "type": "grid"
+  },
+  {
+   "type": "divider"
+  },
+  {
+   "title": "Python commands, tap to copy",
+   "type": "section"
+  },
+  {
+   "text": "pip --version",
+   "type": "copyText"
+  },
+  {
+   "text": "python3 -m pip --version",
+   "type": "copyText"
+  },
+  {
+   "text": "python3 -m venv ~/myvenv",
+   "type": "copyText"
+  },
+  {
+   "text": "~/myvenv/bin/python -m pip install requests",
+   "type": "copyText"
+  },
+  {
+   "text": "~/myvenv/bin/python your_script.py",
+   "type": "copyText"
+  },
+  {
+   "type": "divider"
+  },
+  {
+   "children": [
+    {
+     "text": "Snapshot only, not a live claim. Verify live in the terminal with pkg update, then pkg list and pkg list-installed.",
+     "type": "text"
+    },
+    {
+     "label": "agt-pkg",
+     "type": "keyValue",
+     "value": "1.0.3"
+    },
+    {
+     "label": "apt",
+     "type": "keyValue",
+     "value": "3.0.4"
+    },
+    {
+     "label": "ca-certificates",
+     "type": "keyValue",
+     "value": "2025.1"
+    },
+    {
+     "label": "curl",
+     "type": "keyValue",
+     "value": "8.14.1"
+    },
+    {
+     "label": "dpkg",
+     "type": "keyValue",
+     "value": "1.22.22"
+    },
+    {
+     "label": "jq",
+     "type": "keyValue",
+     "value": "1.7.1"
+    },
+    {
+     "label": "libbz2",
+     "type": "keyValue",
+     "value": "1.0.8"
+    },
+    {
+     "label": "libcrypto",
+     "type": "keyValue",
+     "value": "3.0.15"
+    },
+    {
+     "label": "libcurl",
+     "type": "keyValue",
+     "value": "8.14.1"
+    },
+    {
+     "label": "libexpat",
+     "type": "keyValue",
+     "value": "2.6.4"
+    },
+    {
+     "label": "libffi",
+     "type": "keyValue",
+     "value": "3.4.6"
+    },
+    {
+     "label": "libiconv",
+     "type": "keyValue",
+     "value": "1.17"
+    },
+    {
+     "label": "libjq",
+     "type": "keyValue",
+     "value": "1.7.1"
+    },
+    {
+     "label": "liblz4",
+     "type": "keyValue",
+     "value": "1.10.0"
+    },
+    {
+     "label": "liblzma",
+     "type": "keyValue",
+     "value": "5.6.3"
+    },
+    {
+     "label": "libmd",
+     "type": "keyValue",
+     "value": "1.1.0"
+    },
+    {
+     "label": "libncurses",
+     "type": "keyValue",
+     "value": "6.4"
+    },
+    {
+     "label": "libonig",
+     "type": "keyValue",
+     "value": "6.9.9"
+    },
+    {
+     "label": "libsqlite3",
+     "type": "keyValue",
+     "value": "3.46.1"
+    },
+    {
+     "label": "libssl",
+     "type": "keyValue",
+     "value": "3.0.15"
+    },
+    {
+     "label": "libxxhash",
+     "type": "keyValue",
+     "value": "0.8.3"
+    },
+    {
+     "label": "libz",
+     "type": "keyValue",
+     "value": "1.3.1"
+    },
+    {
+     "label": "libzstd",
+     "type": "keyValue",
+     "value": "1.5.6"
+    },
+    {
+     "label": "python",
+     "type": "keyValue",
+     "value": "3.12.10"
+    }
+   ],
+   "open": false,
+   "title": "Base catalog, index snapshot 23 Dec 2026",
+   "type": "collapsible"
+  },
+  {
+   "title": "Safety",
+   "type": "section"
+  },
+  {
+   "items": [
+    "Protected core packages cannot be removed",
+    "Failed transactions roll back from snapshot, journal and receipt",
+    "Package payload paths stay inside the AGT prefix",
+    "Package work is locked and runs at low priority",
+    "Deployments, NovaBase, dashboard state and deliberate stops are not touched",
+    "Stable channel only here. Testing stays reserved for Developer Options later"
+   ],
+   "type": "checkList"
+  },
+  {
+   "kind": "info",
+   "text": "Honest limit: this spec grammar has no shell action, no package action and no prefix file reader, so Extension cannot show a live package queue or log and cannot install with one tap. It shows live add on status, opens the real terminal and copies exact commands.",
+   "type": "banner"
+  }
+ ],
+ "requires": {
+  "addons": [
+   "packages"
+  ]
+ },
+ "title": "Packages",
+ "version": 2
+}

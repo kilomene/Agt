@@ -4,8 +4,10 @@ Signed packages for the AGT native prefix at
 `/data/data/com.novainc.agt/files/usr`, delivered without an APK
 change: the engine ships as the Packages add on through the
 existing AddonStore road, and the surface ships as a signed
-FeatureHost spec feature. Terminal first, dashboard terminal
-second, no mobile redesign, no new mobile navigation.
+FeatureHost spec section inside the APK Extension screen, between
+Services and Server experience. Terminal does the real package
+work. No APK layout change, no dashboard Packages section, no
+mobile redesign, no new mobile navigation.
 
 ## Roads
 
@@ -17,11 +19,19 @@ second, no mobile redesign, no new mobile navigation.
   dollar cost. The trusted public key ships in the add on and in
   the `agt-pkg` package. The signing seed lives outside the repo
   in a mode 600 file and belongs in repo secrets for CI signing.
-* Spec: `packages/spec/packages-feature.json`, added to the live
-  spec body by `tools/packages/build_spec.py`. The shell, tabs,
-  screens and older features stay byte identical. Rollback is a
-  new spec version carrying the older body, or the same body with
-  the packages feature disabled.
+* Spec: `packages/spec/packages-feature.json`, generated from the
+  package defs by `tools/packages/build_feature.py` and placed by
+  `tools/packages/build_spec.py` as one open Packages collapsible
+  inside the existing Extension screen, plus the same nodes as the
+  packages feature. Tabs, other screens, existing Extension nodes
+  and older features stay identical and in order. The section shows
+  live add on status and add on row, opens the terminal or dashboard
+  terminal, builds exact copy commands from a catalog picker, copies
+  whole index and Python commands, and labels the base catalog as an
+  index snapshot with the terminal command to verify live. Rollback
+  is a higher spec version carrying the older body, or the same body
+  with the packages feature disabled and the Extension section
+  removed by the builder road.
 * Builder: `tools/packages/build_repo.py` builds deterministic
   `.deb` files, the Packages index and the signed Release.
   `tools/packages/build_addon.py` builds the add on zip.
@@ -68,15 +78,15 @@ engine runs and says so plainly.
 
 FeatureHost grammar is closed. Capabilities are watch link, XFCE
 link and exit info only. There is no shell action, no file write
-action, no package action and no web dashboard section action,
-and the files data source cannot read the prefix. So the spec
-feature can show add on status, open the terminal, open the
-dashboard terminal and copy commands, but it cannot render the
-approved dashboard Packages section inside the dashboard shell
-after Add ons, and it cannot show the live queue or log. That
-section needs one core dashboard piece in the APK, which needs
-separate owner approval. Everything else in this build avoids
-the APK entirely.
+action, no package action and no web dashboard section action.
+The files data source roots are downloads, deployment and agent
+only, so it cannot read the prefix. The Extension section therefore
+cannot honestly show a live package queue or log and cannot install
+with one tap. It can show live add on status and the live add on
+row from the addons data source, open the terminal, open the
+dashboard terminal, pick a catalog package and copy exact commands.
+That is the richest honest section the grammar allows without an
+APK change.
 
 ## Build and test
 
@@ -84,6 +94,9 @@ the APK entirely.
     python3 tools/packages/build_repo.py build \
       --defs packages/defs --repo packages/repo --seed PATH
     python3 tools/packages/build_addon.py packages/packages-addon.zip
+    python3 tools/packages/build_feature.py
+    python3 tools/packages/build_spec.py --base BASE.json \
+      --out NEXT.json --device agt-xxxxxxxx
     python3 packages/tests/test_pkg.py
 
 Run the repo build twice on first setup so the `agt-pkg`
