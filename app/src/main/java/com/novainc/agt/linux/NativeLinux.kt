@@ -107,7 +107,10 @@ class NativeLinux(
         context,
         overrideWord = store.loadSettings().deviceProfileOverride,
         downloadPublished =
-            AgtConfig.BOOTSTRAP_MANIFEST_URL.isNotBlank()
+            AgtConfig.BOOTSTRAP_MANIFEST_URL.isNotBlank(),
+        forceFullProfile =
+            com.novainc.agt.BuildConfig.FLAVOR_NAME ==
+                com.novainc.agt.core.BuildGuard.FLAVOR_REDMI10C
     )
 
     /**

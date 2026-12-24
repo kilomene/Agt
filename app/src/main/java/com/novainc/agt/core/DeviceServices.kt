@@ -546,7 +546,10 @@ class DeviceServices(
             DeviceDetection.detect(
                 appContext,
                 overrideWord = store.loadSettings()
-                    .deviceProfileOverride
+                    .deviceProfileOverride,
+                forceFullProfile =
+                    com.novainc.agt.BuildConfig.FLAVOR_NAME ==
+                        BuildGuard.FLAVOR_REDMI10C
             ).caps.pressureThresholdPercent
         } catch (e: Exception) {
             stored.pressureThresholdPercent

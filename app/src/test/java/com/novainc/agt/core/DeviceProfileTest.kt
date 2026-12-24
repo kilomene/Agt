@@ -76,6 +76,34 @@ class DeviceProfileTest {
     }
 
     @Test
+    fun ownerBuildForcesFullProfileOnAnyRamVariant() {
+        val forced = DeviceProfile.detect(
+            model = "220333QAG",
+            androidRelease = "13",
+            sdkInt = 33,
+            supportedAbis = listOf("arm64-v8a"),
+            totalRamBytes = 2_800_000_000L,
+            freeStorageBytes = 5_000_000_000L,
+            forceFullProfile = true
+        )
+        assertEquals(RamTier.FULL, forced.tier)
+        assertFalse(forced.tierOverridden)
+        assertEquals(50, forced.caps.maxTotalDeployments)
+
+        val ownerOverrideWins = DeviceProfile.detect(
+            model = "220333QAG",
+            androidRelease = "13",
+            sdkInt = 33,
+            supportedAbis = listOf("arm64-v8a"),
+            totalRamBytes = 2_800_000_000L,
+            freeStorageBytes = 5_000_000_000L,
+            overrideWord = "small",
+            forceFullProfile = true
+        )
+        assertEquals(RamTier.SMALL, ownerOverrideWins.tier)
+    }
+
+    @Test
     fun arm64BootstrapReadyBundledAndStorageGateBlocks() {
         assertEquals(
             BootstrapGate.READY_BUNDLED, detect().bootstrapGate

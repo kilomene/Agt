@@ -21,7 +21,8 @@ object DeviceDetection {
         context: Context,
         overrideWord: String? = null,
         bootstrapPackBytes: Long = 0L,
-        downloadPublished: Boolean = false
+        downloadPublished: Boolean = false,
+        forceFullProfile: Boolean = false
     ): DetectedDevice {
         val app = context.applicationContext
         val totalRam = try {
@@ -57,7 +58,8 @@ object DeviceDetection {
             freeStorageBytes = freeStorage,
             overrideWord = overrideWord,
             bootstrapPackBytes = bootstrapPackBytes,
-            downloadPublished = downloadPublished
+            downloadPublished = downloadPublished,
+            forceFullProfile = forceFullProfile
         )
     }
 }

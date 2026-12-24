@@ -221,11 +221,20 @@ object DeviceProfile {
         freeStorageBytes: Long,
         overrideWord: String? = null,
         bootstrapPackBytes: Long = 0L,
-        downloadPublished: Boolean = false
+        downloadPublished: Boolean = false,
+        forceFullProfile: Boolean = false
     ): DetectedDevice {
         val arch = DeviceArch.select(supportedAbis)
         val override = RamTier.fromOverride(overrideWord)
-        val tier = override ?: RamTier.forTotalRamBytes(totalRamBytes)
+        // The redmi10c owner build is full profile by
+        // definition, whatever RAM variant the owner unit
+        // carries. An explicit owner override in Settings
+        // still wins over the force.
+        val tier = override ?: if (forceFullProfile) {
+            RamTier.FULL
+        } else {
+            RamTier.forTotalRamBytes(totalRamBytes)
+        }
         val storageOk = freeStorageBytes >=
             requiredFreeBytes(bootstrapPackBytes)
         val gate: BootstrapGate
