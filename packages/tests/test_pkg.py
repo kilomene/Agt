@@ -281,7 +281,7 @@ def main():
               not [n for n in os.listdir(cache) if n.endswith(".deb")])
 
         result = pkg("version")
-        check("version reports engine honestly", "agt-pkg 1.1.1" in result.stdout
+        check("version reports engine honestly", "agt-pkg 1.1.2" in result.stdout
               and "internal .deb engine" in result.stdout, result.stdout)
         result = pkg("config")
         check("maintainer script policy defaults prompt", "maintainer-scripts prompt" in result.stdout, result.stdout)
@@ -407,8 +407,8 @@ def main():
         check("shim passes args", "distro figlet hello" in out.stdout, out.stdout)
         # Receipt list, doctor and remove logic with a fake distro rootfs.
         rootfs = engine.distro_rootfs(pm, "alpine")
-        os.makedirs(os.path.join(rootfs, "var/lib/apk"), exist_ok=True)
-        with open(os.path.join(rootfs, "var/lib/apk/installed"), "w") as handle:
+        os.makedirs(os.path.join(rootfs, "lib/apk/db"), exist_ok=True)
+        with open(os.path.join(rootfs, "lib/apk/db/installed"), "w") as handle:
             handle.write("P:figlet\nV:2.2.5-r3\n\n")
         receipt = {
             "name": "figlet", "road": "alpine", "distro": "alpine",

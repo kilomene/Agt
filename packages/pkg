@@ -31,7 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 DEFAULT_PREFIX = "/data/data/com.novainc.agt/files/usr"
 DEFAULT_REPO = (
     "https://raw.githubusercontent.com/kilomene/Agt/"
@@ -2235,14 +2235,42 @@ def distro_binaries(pm, distro, name):
     return sorted(set(binaries))
 
 
+def _apk_installed_records(pm):
+    """Alpine installed db lives at lib/apk/db/installed in the
+    rootfs. Parse P and V fields block by block."""
+    root = distro_rootfs(pm, "alpine")
+    records = {}
+    for rel in ("lib/apk/db/installed", "var/lib/apk/installed"):
+        try:
+            text = open(os.path.join(root, rel), encoding="utf-8",
+                        errors="replace").read()
+        except OSError:
+            continue
+        current = {}
+        for line in text.splitlines() + [""]:
+            if not line.strip():
+                if current.get("P"):
+                    records[current["P"]] = current.get("V", "")
+                current = {}
+            elif len(line) > 2 and line[1] == ":":
+                current[line[0]] = line[2:]
+        if records:
+            break
+    return records
+
+
 def distro_version(pm, distro, name):
     if distro == "alpine":
+        version = _apk_installed_records(pm).get(name, "")
+        if version:
+            return version
         code, output = distro_capture(
-            pm, distro, "apk info -v " + shlex.quote(name)
+            pm, distro, "apk list --installed " + shlex.quote(name)
         )
         text = output.strip().splitlines()[0].strip() if output.strip() else ""
+        first = text.split()[0] if text else ""
         prefix = name + "-"
-        return text[len(prefix):] if text.startswith(prefix) else text
+        return first[len(prefix):] if first.startswith(prefix) else ""
     code, output = distro_capture(
         pm, distro,
         "dpkg-query -W -f='${Version}' " + shlex.quote(name),
@@ -2253,12 +2281,7 @@ def distro_version(pm, distro, name):
 def distro_package_present(pm, distro, name):
     root = distro_rootfs(pm, distro)
     if distro == "alpine":
-        path = os.path.join(root, "var/lib/apk/installed")
-        try:
-            text = open(path, encoding="utf-8", errors="replace").read()
-        except OSError:
-            return False
-        return ("\nP:" + name + "\n") in ("\n" + text)
+        return name in _apk_installed_records(pm)
     path = os.path.join(root, "var/lib/dpkg/status")
     try:
         text = open(path, encoding="utf-8", errors="replace").read()
