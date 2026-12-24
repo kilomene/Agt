@@ -11,7 +11,7 @@ HOME = os.path.abspath(os.environ.get("HOME") or os.path.join(os.path.dirname(PR
 
 def main():
     if "--version" in sys.argv:
-        print("agt-shell 1.0.1")
+        print("agt-shell 1.0.2")
         return 0
     candidates = [
         os.path.join(PREFIX, "etc/agt-shell/agt-profile.sh"),
@@ -33,7 +33,19 @@ def main():
         text = ""
         if os.path.exists(path):
             text = open(path, encoding="utf-8", errors="replace").read()
-        lines = [line for line in text.splitlines() if MARKER not in line]
+        lines = []
+        skip_next_path = False
+        for line in text.splitlines():
+            if MARKER in line:
+                continue
+            if "AGT_INSTALL_PATH" in line:
+                skip_next_path = True
+                continue
+            if skip_next_path and "addons/bin" in line and "export PATH" in line:
+                skip_next_path = False
+                continue
+            skip_next_path = False
+            lines.append(line)
         lines.append(LINE)
         new_text = "\n".join(lines).rstrip() + "\n"
         if new_text != text:

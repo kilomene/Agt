@@ -58,7 +58,7 @@ object AgtConfig {
     // bundle's version is recorded in the settings' rootfsVersion
     // field, whose name predates the change.
     const val BOOTSTRAP_ASSET = "bootstrap-aarch64.zip"
-    const val BOOTSTRAP_SHA256 = "fcdafc190a8c2b22d1f74cebfea0ced0108ecb468d49015816a3c49f069994d6"
+    const val BOOTSTRAP_SHA256 = "6fa1072b27852f9e85e892721172936e3f5076a3a936385a2fc9da09f2973253"
     // BOOTSTRAP_VERSION must change every time the zip's contents
     // change: NativeLinux.isInstalled() trusts the recorded version
     // and skips extraction when it matches, so a new zip under an

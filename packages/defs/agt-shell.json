@@ -10,6 +10,6 @@
   },
   "name": "agt-shell",
   "proof": "agt-shell-setup --version",
-  "proofExpect": "agt-shell 1.0.1",
-  "version": "1.0.1"
+  "proofExpect": "agt-shell 1.0.2",
+  "version": "1.0.2"
 }

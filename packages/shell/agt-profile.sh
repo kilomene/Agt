@@ -4,7 +4,8 @@ if [ -n "${AGT_SHELL_PROFILE_LOADED:-}" ]; then
   return 0 2>/dev/null || true
 fi
 AGT_SHELL_PROFILE_LOADED=1
-export AGT_SHELL_PROFILE_LOADED
+# Never export the guard: a child login shell must normalize
+# PATH again, especially after core migration profile updates.
 
 AGT_PREFIX="${AGT_PREFIX:-/data/data/com.novainc.agt/files/usr}"
 # Normalize PATH for app console and web terminal parity. Core
