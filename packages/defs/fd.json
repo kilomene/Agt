@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "fd fast file finder native AGT package",
+  "name": "fd",
+  "payloadRoot": "../stage/fd/usr",
+  "proof": "fd --version",
+  "proofExpect": "fd 10.2.0",
+  "version": "10.2.0"
+}

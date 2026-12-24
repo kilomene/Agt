@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libz, libbz2",
+  "description": "Perl 5 interpreter and core modules native AGT package",
+  "name": "perl",
+  "payloadRoot": "../stage/perl/usr",
+  "proof": "perl -v",
+  "proofExpect": "This is perl 5, version 42, subversion 3",
+  "version": "5.42.3"
+}

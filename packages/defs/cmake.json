@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libz, libexpat, libbz2, liblzma, libzstd, libssl, libcrypto",
+  "description": "CMake build system generator native AGT package",
+  "name": "cmake",
+  "payloadRoot": "../stage/cmake/usr",
+  "proof": "cmake --version",
+  "proofExpect": "cmake version 3.31.12",
+  "version": "3.31.12"
+}

@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libssl, libcrypto",
+  "description": "BIND dig host nslookup delv DNS tools native AGT package",
+  "name": "bind-tools",
+  "payloadRoot": "../stage/bind-tools/usr",
+  "proof": "dig -v",
+  "proofExpect": "DiG 9.20.32",
+  "version": "9.20.32"
+}

@@ -1,5 +1,5 @@
 {
-  "catalogCount": 69,
+  "catalogCount": 78,
   "channel": "stable",
   "prefix": "/data/data/com.novainc.agt/files/usr",
   "queue": [
@@ -112,14 +112,14 @@
       "name": "bat",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "queued"
+      "status": "catalog"
     },
     {
       "depends": [],
       "name": "bind-tools",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "queued"
+      "status": "catalog"
     },
     {
       "depends": [],
@@ -209,18 +209,19 @@
       "status": "queued"
     },
     {
+      "blocker": "LLVM 23.1.8 clang plus lld cross build not feasible in this batch: 4903 C++ source files across llvm, clang and lld against about 700 for cmake, which took roughly 18 minutes effective on this VM at 1.5 shared CPUs and 6 GB shared memory, projecting well over two hours plus libLLVM and libclang-cpp link memory, and the catalog has no libc sysroot headers package so a staged clang could not compile a hello program with stdio.h on the phone. NDK clang binaries are x86_64 host tools and no Termux deb is lifted. Recipe builder is in packages/recipes/group-d/build.py for a future batch with a sysroot package.",
       "depends": [],
       "name": "clang",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "queued"
+      "status": "failed"
     },
     {
       "depends": [],
       "name": "cmake",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "queued"
+      "status": "catalog"
     },
     {
       "depends": [],
@@ -351,14 +352,14 @@
       "name": "eza",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "queued"
+      "status": "catalog"
     },
     {
       "depends": [],
       "name": "fd",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "queued"
+      "status": "catalog"
     },
     {
       "depends": [],
@@ -519,7 +520,7 @@
       "name": "golang",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "queued"
+      "status": "catalog"
     },
     {
       "depends": [],
@@ -1303,12 +1304,11 @@
       "status": "queued"
     },
     {
-      "blocker": "Perl 5.40.2 Configure cross mode requires running target executables through a target execution channel. Host has no qemu aarch64. Exact failure: Configure target try gave Exec format error three times and C compiler C99 check failed. Next fix canned config.sh plus Makefile perl cross method, or qemu aarch64 host tool, then verify module paths.",
       "depends": [],
       "name": "perl",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "failed"
+      "status": "catalog"
     },
     {
       "depends": [],
@@ -1477,19 +1477,18 @@
       "status": "queued"
     },
     {
-      "blocker": "Redis 7.4.2 cross build stopped at src/config.c:661/675: bionic API 26 has no glob/globfree (introduced API 28), undeclared function errors. Earlier blocker already patched in recipe: bionic has no pthread_cancel/pthread_setcancelstate (crash paths stubbed). Next fix: weak linked glob like nginx in recipes/group-d/build.py, then relink check. No stage or def produced.",
       "depends": [],
       "name": "redis",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "failed"
+      "status": "catalog"
     },
     {
       "depends": [],
       "name": "ripgrep",
       "prefix": "/data/data/com.novainc.agt/files/usr",
       "source": "official upstream",
-      "status": "queued"
+      "status": "catalog"
     },
     {
       "depends": [],

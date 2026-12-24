@@ -133,7 +133,16 @@ section, no mobile redesign, no new mobile navigation.
 
 ## Catalog snapshot 24 Dec 2026
 
-64 signed native packages. Batch 1 added tree, less, nano, grep,
+78 signed native packages. The 24 Dec batch added ripgrep
+14.1.1, fd 10.2.0, bat 0.27.0, eza 0.23.5 without git support
+because libgit2 is not in the catalog, redis 7.4.2 with a weak
+glob fallback for bionic API 26, bind-tools 9.20.32 with dig,
+host, nslookup, delv and nsupdate and no named server, cmake
+3.31.12, golang 1.27.5 with test fixtures, api check files and
+the optional vet, fix, cover and preprofile tool binaries
+trimmed for phone size, and perl
+5.42.3 built through a canned config.sh cross method with core
+XS modules. Batch 1 added tree, less, nano, grep,
 sed, gawk, diffutils, findutils, which, tar, gzip, make, wget,
 libevent, tmux, htop, rsync, zsh, zip, unzip, file, pkg-config,
 procps, netcat-openbsd, coreutils, vim, ruby, fish and iputils
@@ -166,13 +175,19 @@ back to native bash. Extension spec v28 activated on phone,
 v30 published through Supabase, Firebase pointer and intake
 with catalog 64 snapshot, activation by phone poll.
 
-Queue ledger holds 268 names: 64 catalog, 203 queued, 1 failed
-in batch 1. Failed exact blocker: perl Configure cross mode
-requires running target executables through a target execution
-channel, host has no qemu aarch64, exact failure was Exec format
-error in Configure try plus C compiler C99 check failure. Next
-fix is canned config.sh plus Makefile perl cross method, or a
-qemu aarch64 host tool, then verify module paths.
+Queue ledger holds 270 names: 78 catalog, 191 queued, 1 failed.
+Failed exact blocker: clang. LLVM 23.1.8 clang plus lld is 4903
+C++ source files across llvm, clang and lld against about 700
+for cmake, which took roughly 18 minutes effective on the build
+VM at 1.5 shared CPUs and 6 GB shared memory, projecting well
+over two hours plus libLLVM and libclang-cpp link memory, and
+the catalog has no libc sysroot headers package so a staged
+clang could not compile a hello program with stdio.h on the
+phone. NDK clang binaries are x86_64 host tools and no Termux
+deb is lifted. The recipe builder stays in
+packages/recipes/group-d/build.py for a future batch with a
+sysroot package. dnsutils stays queued because bind-tools was
+the DNS tools choice for this batch.
 That is a scale road, not full Termux parity. Hundreds of recipes
 still need automated build cache, dependency closure and phone
 proof per package before parity can be claimed.

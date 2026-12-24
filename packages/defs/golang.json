@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "Go toolchain native AGT package",
+  "name": "golang",
+  "payloadRoot": "../stage/golang/usr",
+  "proof": "go version",
+  "proofExpect": "go version go1.27.5 android/arm64",
+  "version": "1.27.5"
+}

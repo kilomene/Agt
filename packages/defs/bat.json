@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "bat cat clone with syntax highlighting native AGT package",
+  "name": "bat",
+  "payloadRoot": "../stage/bat/usr",
+  "proof": "bat --version",
+  "proofExpect": "bat 0.27.0",
+  "version": "0.27.0"
+}

@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "libssl, libcrypto",
+  "description": "Redis in memory data store server and CLI native AGT package",
+  "name": "redis",
+  "payloadRoot": "../stage/redis/usr",
+  "proof": "redis-server --version",
+  "proofExpect": "Redis server v=7.4.2",
+  "version": "7.4.2"
+}

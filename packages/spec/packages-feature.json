@@ -43,7 +43,7 @@
   {
    "label": "Catalog snapshot",
    "type": "keyValue",
-   "value": "24 Dec 2026, 69 packages, verify live with pkg update then pkg list"
+   "value": "24 Dec 2026, 78 packages, verify live with pkg update then pkg list"
   },
   {
    "action": {
@@ -84,18 +84,24 @@
     "agt-shell",
     "apt",
     "bash",
+    "bat",
+    "bind-tools",
     "busybox",
     "bzip2",
     "ca-certificates",
+    "cmake",
     "coreutils",
     "curl",
     "diffutils",
     "dpkg",
+    "eza",
+    "fd",
     "file",
     "findutils",
     "fish",
     "gawk",
     "git",
+    "golang",
     "grep",
     "gzip",
     "htop",
@@ -130,10 +136,13 @@
     "nodejs",
     "openssl",
     "pcre2",
+    "perl",
     "pkg-config",
     "procps",
     "proot",
     "python",
+    "redis",
+    "ripgrep",
     "rsync",
     "ruby",
     "sed",
@@ -528,6 +537,16 @@
      "value": "5.2.37"
     },
     {
+     "label": "bat",
+     "type": "keyValue",
+     "value": "0.27.0"
+    },
+    {
+     "label": "bind-tools",
+     "type": "keyValue",
+     "value": "9.20.32"
+    },
+    {
      "label": "busybox",
      "type": "keyValue",
      "value": "1.36.1"
@@ -541,6 +560,11 @@
      "label": "ca-certificates",
      "type": "keyValue",
      "value": "2025.1"
+    },
+    {
+     "label": "cmake",
+     "type": "keyValue",
+     "value": "3.31.12"
     },
     {
      "label": "coreutils",
@@ -561,6 +585,16 @@
      "label": "dpkg",
      "type": "keyValue",
      "value": "1.22.22"
+    },
+    {
+     "label": "eza",
+     "type": "keyValue",
+     "value": "0.23.5"
+    },
+    {
+     "label": "fd",
+     "type": "keyValue",
+     "value": "10.2.0"
     },
     {
      "label": "file",
@@ -586,6 +620,11 @@
      "label": "git",
      "type": "keyValue",
      "value": "2.51.0"
+    },
+    {
+     "label": "golang",
+     "type": "keyValue",
+     "value": "1.27.5"
     },
     {
      "label": "grep",
@@ -758,6 +797,11 @@
      "value": "10.45"
     },
     {
+     "label": "perl",
+     "type": "keyValue",
+     "value": "5.42.3"
+    },
+    {
      "label": "pkg-config",
      "type": "keyValue",
      "value": "0.29.2"
@@ -776,6 +820,16 @@
      "label": "python",
      "type": "keyValue",
      "value": "3.12.10"
+    },
+    {
+     "label": "redis",
+     "type": "keyValue",
+     "value": "7.4.2"
+    },
+    {
+     "label": "ripgrep",
+     "type": "keyValue",
+     "value": "14.1.1"
     },
     {
      "label": "rsync",

@@ -1,0 +1,10 @@
+{
+  "arch": "arm64",
+  "depends": "",
+  "description": "ripgrep recursive regex search native AGT package",
+  "name": "ripgrep",
+  "payloadRoot": "../stage/ripgrep/usr",
+  "proof": "rg --version",
+  "proofExpect": "ripgrep 14.1.1",
+  "version": "14.1.1"
+}

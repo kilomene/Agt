@@ -63,6 +63,31 @@ X-Agt-Proof: bash --version
 X-Agt-Proof-Expect: 5.2.37
 Description: GNU Bash shell built for AGT prefix
 
+Package: bat
+Version: 0.27.0
+Architecture: arm64
+Maintainer: Nova Inc
+Installed-Size: 7014
+Filename: pool/main/bat_0.27.0_arm64.deb
+Size: 3733762
+SHA256: d5ac59582818393fcf10791a92bcb658d11f1ae25e1b6ceb5d9dcafe81773c14
+X-Agt-Proof: bat --version
+X-Agt-Proof-Expect: bat 0.27.0
+Description: bat cat clone with syntax highlighting native AGT package
+
+Package: bind-tools
+Version: 9.20.32
+Architecture: arm64
+Maintainer: Nova Inc
+Depends: libssl, libcrypto
+Installed-Size: 4186
+Filename: pool/main/bind-tools_9.20.32_arm64.deb
+Size: 1743398
+SHA256: 1b0e5a5dec2c0cf56f754a5fc23a73fd62c41e36ba143ae5ca00526998472a49
+X-Agt-Proof: dig -v
+X-Agt-Proof-Expect: DiG 9.20.32
+Description: BIND dig host nslookup delv DNS tools native AGT package
+
 Package: busybox
 Version: 1.36.1
 Architecture: arm64
@@ -97,6 +122,19 @@ Filename: pool/main/ca-certificates_2025.1_all.deb
 Size: 106988
 SHA256: bd55ce90f7f843e29595a1cf9addb2cde2e90814d7a08529ede9f8e241dab7c1
 Description: CA certificate bundle for TLS verification
+
+Package: cmake
+Version: 3.31.12
+Architecture: arm64
+Maintainer: Nova Inc
+Depends: libz, libexpat, libbz2, liblzma, libzstd, libssl, libcrypto
+Installed-Size: 46373
+Filename: pool/main/cmake_3.31.12_arm64.deb
+Size: 17229368
+SHA256: 0760ebb641593154e6da424e44f21002e3b66f2d7538fcb07503c924c3cf5254
+X-Agt-Proof: cmake --version
+X-Agt-Proof-Expect: cmake version 3.31.12
+Description: CMake build system generator native AGT package
 
 Package: coreutils
 Version: 9.7
@@ -148,6 +186,30 @@ SHA256: 651511e62e28a8d289b4192660f11f707f1bed57e9f9e80c155bba7988df7383
 X-Agt-Proof: dpkg --version
 X-Agt-Proof-Expect: 1.22.22
 Description: Debian package manager built for the AGT prefix
+
+Package: eza
+Version: 0.23.5
+Architecture: arm64
+Maintainer: Nova Inc
+Installed-Size: 1562
+Filename: pool/main/eza_0.23.5_arm64.deb
+Size: 761320
+SHA256: 04f21e4ca31c0bf54d3b7de9b6bd81a924d028850e89d1398cfb0d8fa71a49c6
+X-Agt-Proof: eza --version
+X-Agt-Proof-Expect: eza v0.23.5
+Description: eza modern ls replacement native AGT package
+
+Package: fd
+Version: 10.2.0
+Architecture: arm64
+Maintainer: Nova Inc
+Installed-Size: 2866
+Filename: pool/main/fd_10.2.0_arm64.deb
+Size: 1245592
+SHA256: c64c9aee09d344495456f1480d51e926d292e43d99789c53fdf426a4d5088468
+X-Agt-Proof: fd --version
+X-Agt-Proof-Expect: fd 10.2.0
+Description: fd fast file finder native AGT package
 
 Package: file
 Version: 5.46
@@ -210,6 +272,18 @@ SHA256: a774692532482edd59ecfeefaebd1abe75cc8d52b34715b12ea446f9dcce116f
 X-Agt-Proof: git --version
 X-Agt-Proof-Expect: git version 2.51.0
 Description: Git version control built for AGT prefix
+
+Package: golang
+Version: 1.27.5
+Architecture: arm64
+Maintainer: Nova Inc
+Installed-Size: 144223
+Filename: pool/main/golang_1.27.5_arm64.deb
+Size: 39538442
+SHA256: 1560615823aa10e8191c8bce069746c396816f93fd2372d79505d150d8913716
+X-Agt-Proof: go version
+X-Agt-Proof-Expect: go version go1.27.5 android/arm64
+Description: Go toolchain native AGT package
 
 Package: grep
 Version: 3.11
@@ -599,6 +673,19 @@ X-Agt-Proof: pcre2grep --version
 X-Agt-Proof-Expect: pcre2grep version 10.45
 Description: PCRE2 regular expression library and tools native AGT package
 
+Package: perl
+Version: 5.42.3
+Architecture: arm64
+Maintainer: Nova Inc
+Depends: libz, libbz2
+Installed-Size: 75041
+Filename: pool/main/perl_5.42.3_arm64.deb
+Size: 20012270
+SHA256: a2da23c06871adc437d0a1165daee2563883cce1de2e2ce021365893a22c2a7c
+X-Agt-Proof: perl -v
+X-Agt-Proof-Expect: This is perl 5, version 42, subversion 3
+Description: Perl 5 interpreter and core modules native AGT package
+
 Package: pkg-config
 Version: 0.29.2
 Architecture: arm64
@@ -650,6 +737,31 @@ X-Agt-Proof: python3 -m pip --version
 X-Agt-Proof-Expect: pip 25.0.1
 X-Agt-Maintainer-Scripts: postinst
 Description: Python 3.12 with pip and venv fixed at source
+
+Package: redis
+Version: 7.4.2
+Architecture: arm64
+Maintainer: Nova Inc
+Depends: libssl, libcrypto
+Installed-Size: 4083
+Filename: pool/main/redis_7.4.2_arm64.deb
+Size: 1651808
+SHA256: a93d9bb70762a43ffd673cc61e3fde62bed595496810db912a342ce3ed16dffc
+X-Agt-Proof: redis-server --version
+X-Agt-Proof-Expect: Redis server v=7.4.2
+Description: Redis in memory data store server and CLI native AGT package
+
+Package: ripgrep
+Version: 14.1.1
+Architecture: arm64
+Maintainer: Nova Inc
+Installed-Size: 4787
+Filename: pool/main/ripgrep_14.1.1_arm64.deb
+Size: 1801140
+SHA256: 94827d2c3259d500d4e022d4622e027ce6084d3c0ceabe131096aff898367aed
+X-Agt-Proof: rg --version
+X-Agt-Proof-Expect: ripgrep 14.1.1
+Description: ripgrep recursive regex search native AGT package
 
 Package: rsync
 Version: 3.3.0
