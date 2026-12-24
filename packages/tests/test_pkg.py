@@ -274,7 +274,7 @@ def main():
               not [n for n in os.listdir(cache) if n.endswith(".deb")])
 
         result = pkg("version")
-        check("version reports engine honestly", "agt-pkg 1.0.9" in result.stdout
+        check("version reports engine honestly", "agt-pkg 1.0.10" in result.stdout
               and "internal .deb engine" in result.stdout, result.stdout)
         result = pkg("config")
         check("maintainer script policy defaults prompt", "maintainer-scripts prompt" in result.stdout, result.stdout)

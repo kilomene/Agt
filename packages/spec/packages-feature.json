@@ -510,7 +510,7 @@
     {
      "label": "agt-pkg",
      "type": "keyValue",
-     "value": "1.0.9"
+     "value": "1.0.10"
     },
     {
      "label": "agt-shell",

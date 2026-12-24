@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.9"
+VERSION = "1.0.10"
 DEFAULT_PREFIX = "/data/data/com.novainc.agt/files/usr"
 DEFAULT_REPO = (
     "https://raw.githubusercontent.com/kilomene/Agt/"
@@ -1292,7 +1292,12 @@ class PackageManager:
         result = self.run_tool([command] + argv[1:], timeout=30)
         output = result.stdout or ""
         if result.returncode != 0:
-            raise PkgError("command proof failed for " + stanza["Package"])
+            detail = (output or "").strip().splitlines()
+            raise PkgError(
+                "command proof failed for %s with exit %d%s"
+                % (stanza["Package"], result.returncode,
+                   (": " + detail[-1][:200]) if detail else "")
+            )
         if expect and expect not in output:
             raise PkgError(
                 "command proof output mismatch for %s, expected %s"

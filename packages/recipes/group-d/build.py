@@ -29,7 +29,7 @@ PKGS = {
  "bzip2": dict(ver="1.0.8", file="bzip2-1.0.8.tar.gz",
    url="https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
    sha256="ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
-   depends="libbz2", proof="bzip2 --version", expect="bzip2, a block-sorting file compressor.  Version 1.0.8",
+   depends="libbz2", proof="bzip2 --help", expect="bzip2, a block-sorting file compressor.  Version 1.0.8",
    desc="bzip2 block sorting compressor native AGT package"),
  "xz": dict(ver="5.6.3", file="xz-5.6.3.tar.gz",
    url="https://github.com/tukaani-project/xz/releases/download/v5.6.3/xz-5.6.3.tar.gz",
@@ -49,7 +49,7 @@ PKGS = {
  "nginx": dict(ver="1.28.0", file="nginx-1.28.0.tar.gz",
    url="https://nginx.org/download/nginx-1.28.0.tar.gz",
    sha256="c6b5c6b086c0df9d3ca3ff5e084c1d0ef909e6038279c71c1c3e985f576ff76a",
-   depends="libssl, libcrypto, libz", proof="nginx -v 2>&1", expect="nginx/1.28.0",
+   depends="libssl, libcrypto, libz", proof="nginx -v", expect="nginx/1.28.0",
    desc="nginx web server with TLS and HTTP/2 native AGT package"),
  "redis": dict(ver="7.4.2", file="redis-7.4.2.tar.gz",
    url="https://download.redis.io/releases/redis-7.4.2.tar.gz",
@@ -272,7 +272,10 @@ def autotools(name, args, cache=None):
     return src, install_tree(name, destdir)
 
 def build_xz():
+    # Sandbox must stay off: Landlock syscalls are killed by the
+    # Android app seccomp filter, so xz --version died silently.
     src, root = autotools("xz", ["--disable-nls", "--disable-doc",
+                                 "--enable-sandbox=no",
                                  "--enable-shared", "--disable-static"])
     # liblzma itself is the existing catalog package; keep tools, headers, pc.
     for f in os.listdir(f"{root}/lib"):

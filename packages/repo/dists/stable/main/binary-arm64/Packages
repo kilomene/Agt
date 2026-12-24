@@ -12,16 +12,16 @@ X-Agt-Proof-Expect: agt-distro 1.0.6
 Description: AGT core distro manager for Alpine Ubuntu Debian through proot, apt-distro and proot-distro aliases included
 
 Package: agt-pkg
-Version: 1.0.9
+Version: 1.0.10
 Architecture: all
 Maintainer: Nova Inc
 Depends: python, ca-certificates
 Installed-Size: 87
-Filename: pool/main/agt-pkg_1.0.9_all.deb
-Size: 21096
-SHA256: 6b58dd031f0a575ec9683d8a49fb395e27d7b4a3cb65c902aa9375478fddbe1e
+Filename: pool/main/agt-pkg_1.0.10_all.deb
+Size: 21140
+SHA256: 6485acb59a2b0414578a33ec17a23a39cdc9a81e412abd2bca3fe8873f2490dc
 X-Agt-Proof: pkg version
-X-Agt-Proof-Expect: agt-pkg 1.0.9
+X-Agt-Proof-Expect: agt-pkg 1.0.10
 Description: AGT core pkg signed package manager for the native prefix
 
 Package: agt-shell
@@ -796,10 +796,10 @@ Version: 5.6.3
 Architecture: arm64
 Maintainer: Nova Inc
 Depends: liblzma
-Installed-Size: 449
+Installed-Size: 447
 Filename: pool/main/xz_5.6.3_arm64.deb
-Size: 136944
-SHA256: f6eeedf4cbe54419036a4bda2accb61e91bbc9f5f857aae0c32cdafbdb3ea856
+Size: 136032
+SHA256: 7a2137a329da3f730ebdb5fa121998a682559b76a34c6ce9650d13e945474f1e
 X-Agt-Proof: xz --version
 X-Agt-Proof-Expect: xz (XZ Utils) 5.6.3
 Description: XZ Utils compression tools native AGT package
