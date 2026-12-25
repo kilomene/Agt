@@ -19,9 +19,9 @@ package com.novainc.agt.linux
  * Process, and nothing else about the keeper contract changed.
  */
 class ShellSession(
-    private val starter: () -> ShellProcess,
     private val maxFastDeaths: Int = 5,
-    private val backoffBaseMs: Long = 1_000L
+    private val backoffBaseMs: Long = 1_000L,
+    private val starter: () -> ShellProcess
 ) {
     private val output = StringBuilder()
     private val lock = Any()
