@@ -120,6 +120,11 @@ object FleetEnrollment {
             "This phone already stands in the fleet with its own " +
                 "address, so it does not need an enrollment code. " +
                 "Nothing changed."
+        ),
+        STORAGE_FAILED(
+            "Enrollment could not be stored on this phone, so " +
+                "nothing joined. Close and reopen AGT, then " +
+                "scan a fresh code from the mother phone."
         )
     }
 

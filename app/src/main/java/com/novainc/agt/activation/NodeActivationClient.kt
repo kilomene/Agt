@@ -1183,7 +1183,30 @@ class NodeActivationClient(
             }
         } catch (e: Exception) {
             return FleetEnrollment.Result.Refused(
-                FleetEnrollment.Refusal.BAD_SHAPE
+                FleetEnrollment.Refusal.STORAGE_FAILED
+            )
+        }
+        val stored = try {
+            store.loadSettings()
+        } catch (e: Exception) {
+            return FleetEnrollment.Result.Refused(
+                FleetEnrollment.Refusal.STORAGE_FAILED
+            )
+        }
+        if (!JoinFleetFlow.enrollmentStoredReadback(
+                expectedInvite = code.inviteJson,
+                expectedMotherFingerprint =
+                    code.motherFingerprint,
+                storedInvite = stored.activationInvite,
+                storedMotherFingerprint =
+                    stored.activationMotherFingerprint,
+                storedState = stored.activationState,
+                storedJobId = stored.fleetProvisionJobId,
+                storedNonce = stored.fleetProvisionNonce
+            )
+        ) {
+            return FleetEnrollment.Result.Refused(
+                FleetEnrollment.Refusal.STORAGE_FAILED
             )
         }
         setProgress(

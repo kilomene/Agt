@@ -68,6 +68,7 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import com.google.zxing.qrcode.QRCodeWriter
 import com.novainc.agt.activation.FleetEnrollment
+import com.novainc.agt.activation.JoinFleetFlow
 import com.novainc.agt.activation.NodeActivation
 import com.novainc.agt.activation.ProvisioningProgress
 import com.novainc.agt.core.AgtRuntime
@@ -122,7 +123,8 @@ private sealed class PairingStep {
         val trust: MeshTrustLevel,
         val message: String,
         val saved: Boolean,
-        val enrollmentCode: String? = null
+        val enrollmentCode: String? = null,
+        val liveProgress: Boolean = false
     ) : PairingStep()
 }
 
@@ -258,20 +260,22 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
                         peerName = peer.nodeName,
                         trust = MeshTrustLevel.FAMILY,
                         message = if (enrollment != null) {
-                            "Step two is ready. Show the fresh " +
-                                "enrollment code below to " +
-                                peer.nodeName + " now. On that " +
-                                "phone open Join fleet, tap Step " +
-                                "two scan enrollment code, scan " +
-                                "this code and confirm this " +
-                                "mother fingerprint. Cloudflare " +
-                                "and Firebase stay Waiting until " +
-                                "that scan is confirmed. Then " +
-                                "provisioning runs automatically " +
-                                "and that phone gets its own " +
-                                "tunnel, address and Firebase " +
-                                "key. The code works once, only " +
-                                "for that phone, for ten minutes."
+                            "2 Show this code to fleet phone " +
+                                "now. On " + peer.nodeName +
+                                " open Join fleet and tap 2 Scan " +
+                                "enrollment code from mother, " +
+                                "scan this code and confirm this " +
+                                "mother fingerprint. The code " +
+                                "works once, only for that phone, " +
+                                "for ten minutes. Cloudflare and " +
+                                "Firebase stay Waiting on that " +
+                                "phone until the scan confirms. " +
+                                "Then that phone asks out through " +
+                                "normal internet, Phoenix creates " +
+                                "its own tunnel, DNS record and " +
+                                "Firebase key sealed to that " +
+                                "phone alone, and its tunnel " +
+                                "opens after joining."
                         } else {
                             "A fresh enrollment code could not " +
                                 "be made here because this phone " +
@@ -283,19 +287,28 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
                     )
                 }
             )
-            is PairingStep.Show -> PairingShow(port = port)
+            is PairingStep.Show -> PairingShow(
+                port = port,
+                motherFlavor = motherFlavor,
+                ownHostnamePresent = ownHostname != null,
+                onScanEnroll = { step = PairingStep.ScanEnroll }
+            )
             is PairingStep.Scan -> PairingScan(
                 onCode = { judge(it) }
             )
             is PairingStep.ScanEnroll -> PairingScan(
                 onCode = { judgeEnroll(it) },
-                title = "Scan the enrollment code",
-                body = "Point the camera at the enrollment code " +
-                    "on the mother phone, or paste it below. It " +
-                    "works once, only for this phone, for ten " +
+                title = "2 Scan enrollment code from mother",
+                body = "Mother scanned your code and confirmed " +
+                    "Family trust, then mother shows an " +
+                    "enrollment code made only for this phone. " +
+                    "Point the camera at that code on the " +
+                    "mother phone, or paste it below. It works " +
+                    "once, only for this phone, for ten " +
                     "minutes. Nothing joins until you compare " +
-                    "the mother fingerprint and confirm.",
-                fieldLabel = "ENROLLMENT CODE"
+                    "the mother fingerprint and confirm. No " +
+                    "tunnel is needed for this scan.",
+                fieldLabel = "ENROLLMENT CODE FROM MOTHER"
             )
             is PairingStep.ConfirmEnroll -> PairingConfirmEnroll(
                 code = current.code,
@@ -312,25 +325,29 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
                                 peerName = "This phone",
                                 trust = MeshTrustLevel.FAMILY,
                                 message =
-                                    "Enrollment accepted. " +
+                                    "Enrollment accepted and " +
+                                        "stored, read back from " +
+                                        "this phone storage. " +
                                         "Automatic provisioning " +
-                                        "is running: Phoenix " +
-                                        "links this phone own " +
+                                        "now asks out through " +
+                                        "normal internet. Phoenix " +
+                                        "creates this phone own " +
                                         "Cloudflare tunnel and " +
                                         "DNS record and its own " +
                                         "Firebase key, sealed to " +
                                         "this phone alone. Its " +
                                         "own address will be " +
                                         expectedHostname + ". " +
-                                        "NovaBase stays live " +
-                                        "inside the app. That " +
-                                        "scan and approval was " +
-                                        "the only step. No " +
-                                        "secrets to enter, and " +
-                                        "this phone never uses " +
-                                        "the mother phone " +
-                                        "address.",
-                                saved = true
+                                        "Watch the live stage " +
+                                        "below. Tunnel opens " +
+                                        "after joining. NovaBase " +
+                                        "stays live inside the " +
+                                        "app. No secrets to " +
+                                        "enter, and this phone " +
+                                        "never uses the mother " +
+                                        "phone tunnel or address.",
+                                saved = true,
+                                liveProgress = true
                             )
                         }
                         is FleetEnrollment.Result.Refused ->
@@ -361,21 +378,24 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
                         trust = trust,
                         message = outcome.message + when {
                             enrollment != null ->
-                                " Show the enrollment code below " +
-                                    "to that phone now. It works " +
+                                " 2 Show this code to fleet " +
+                                    "phone now. On that phone " +
+                                    "open Join fleet and tap 2 " +
+                                    "Scan enrollment code from " +
+                                    "mother. The code works " +
                                     "once, only for that phone, " +
                                     "for ten minutes. That phone " +
                                     "scans it, confirms this " +
-                                    "mother fingerprint, and " +
-                                    "provisioning then runs " +
-                                    "automatically: its own " +
-                                    "Cloudflare tunnel and DNS " +
-                                    "record, its own address " +
-                                    "and its own Firebase key, " +
-                                    "sealed to that phone " +
-                                    "alone. Scan and approve " +
-                                    "is the only step. No " +
-                                    "secrets are entered on " +
+                                    "mother fingerprint, then " +
+                                    "asks out through normal " +
+                                    "internet. Phoenix creates " +
+                                    "its own Cloudflare tunnel " +
+                                    "and DNS record, its own " +
+                                    "address and its own " +
+                                    "Firebase key, sealed to " +
+                                    "that phone alone, and its " +
+                                    "tunnel opens after joining. " +
+                                    "No secrets are entered on " +
                                     "either phone, and it " +
                                     "never shares this phone " +
                                     "address."
@@ -400,6 +420,7 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
             )
             is PairingStep.Refused -> PairingRefused(
                 message = current.message,
+                enrollRetry = current.enrollRetry,
                 onScanAgain = {
                     step = if (current.enrollRetry) {
                         PairingStep.ScanEnroll
@@ -411,6 +432,7 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
             )
             is PairingStep.Done -> PairingDone(
                 done = current,
+                runtime = runtime,
                 onHome = { step = PairingStep.Home }
             )
         }
@@ -443,92 +465,29 @@ private fun PairingHome(
             activationProgress
         )
     }
-    AgtCard {
-        Text(
-            "Choose how this phone stands",
-            color = AgtColors.TextPrimary,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Create my fleet: this phone becomes the mother " +
-                "for your own fleet. The mother gate stands " +
-                "ready and adding a phone is scan and approve " +
-                "only. Provisioning then runs automatically " +
-                "through Phoenix: each fleet phone gets its " +
-                "own Cloudflare tunnel and its own DNS " +
-                "record, Cloudflare carrying Tunnel and DNS " +
-                "only, plus its own Firebase key sealed to " +
-                "that phone alone. NovaBase stays live inside " +
-                "the app. Nobody enters a secret on any " +
-                "phone, and no mother token, address or " +
-                "secret rides inside the Universal app.\n\n" +
-                "Join existing fleet: scan the mother phone " +
-                "invite and confirm the mother fingerprint. " +
-                "That approval is the whole step. This phone " +
-                "then receives its own agt address, tunnel " +
-                "token and Firebase key automatically, " +
-                "Phoenix signed and sealed to this phone. " +
-                "The invite code works once and expires. It " +
-                "is never the permanent address.\n\n" +
-                "Standalone this phone only: shell, desk and " +
-                "deployments work on this phone and local " +
-                "network or poll roads. No public subdomain " +
-                "exists until this phone joins a fleet.\n\n" +
-                "Mother is a role the owner chooses, usually " +
-                "the strongest phone. It is not locked to one " +
-                "hardware model. One Universal app serves " +
-                "every fleet phone, with no rebuild per " +
-                "phone. Owning a fleet under your own " +
-                "accounts comes later with a one time sign " +
-                "in. You will never be asked to paste " +
-                "secrets.",
-            color = AgtColors.TextDim,
-            fontSize = 13.sp
-        )
-    }
-    Spacer(Modifier.height(14.dp))
-    AgtCard {
-        SectionTitle("AUTOMATIC PROVISIONING")
-        Spacer(Modifier.height(8.dp))
-        Text(
-            activationStatus,
-            color = AgtColors.TextPrimary,
-            fontSize = 13.sp
-        )
-        if (!motherFlavor && ownHostname == null &&
-            (enrolled ||
-                activationState == NodeActivation.State.ERROR ||
-                activationProgress.jobId != null)
-        ) {
-            Spacer(Modifier.height(12.dp))
-            GhostButton(
-                "Retry provisioning now",
-                onClick = { runtime.activation.retryNow() },
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Retry resumes the same filed job when " +
-                    "one is already saved. It does not file " +
-                    "a duplicate and no secret is entered.",
-                color = AgtColors.TextDim,
-                fontSize = 12.sp
-            )
+    val plan = JoinFleetFlow.homePlan(
+        motherFlavor = motherFlavor,
+        enrolled = enrolled,
+        ownHostnamePresent = ownHostname != null,
+        hasFamilyPeer = peers.any {
+            it.trust == MeshTrustLevel.FAMILY
+        }
+    )
+    fun runAction(action: JoinFleetFlow.Action) {
+        when (action) {
+            JoinFleetFlow.Action.SHOW_MY_CODE_TO_MOTHER ->
+                onShow()
+            JoinFleetFlow.Action.SCAN_ENROLLMENT_FROM_MOTHER ->
+                onScanEnroll()
+            JoinFleetFlow.Action.SCAN_FLEET_PHONE_CODE ->
+                onScan()
+            JoinFleetFlow.Action.SHOW_MY_CODE -> onShow()
+            JoinFleetFlow.Action.SCAN_PEER_CODE -> onScan()
         }
     }
-    Spacer(Modifier.height(14.dp))
     AgtCard {
         Text(
-            when {
-                ownHostname != null -> "This phone is in the fleet"
-                motherFlavor -> "Mother phone"
-                enrolled -> "Enrollment stored on this phone"
-                peers.any { it.trust == MeshTrustLevel.FAMILY } ->
-                    "Step two: scan enrollment code"
-                else -> "Join this phone to the fleet"
-            },
+            plan.title,
             color = AgtColors.TextPrimary,
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold
@@ -543,80 +502,81 @@ private fun PairingHome(
                         "and DNS linked. Firebase linked " +
                         "and renews itself automatically. " +
                         "NovaBase live. Add another phone " +
-                        "by scanning the code it shows in " +
-                        "Join fleet, then show it the " +
-                        "enrollment code made here. Scan " +
-                        "and approve only."
+                        "in order: 1 Scan fleet phone code " +
+                        "here and confirm Family trust. " +
+                        "2 Show enrollment code to that " +
+                        "phone. That phone taps 2 Scan " +
+                        "enrollment code from mother. " +
+                        "Then it asks out, Phoenix creates " +
+                        "its own tunnel, DNS record and " +
+                        "Firebase key, and its tunnel " +
+                        "opens after joining."
                 motherFlavor ->
                     "Mother gate ready. This mother phone " +
                         "stands separate with its own " +
                         "tunnel and address. It never " +
                         "shares them. Cloudflare Tunnel " +
                         "and DNS linked. Firebase linked. " +
-                        "NovaBase live. To add a fleet " +
-                        "phone, open Join fleet on that " +
-                        "phone, scan the code it shows " +
-                        "here, confirm family trust, then " +
-                        "show that phone the one time " +
-                        "enrollment code made here. " +
-                        "Provisioning then runs " +
-                        "automatically and that phone " +
-                        "gets its own tunnel, address " +
-                        "and Firebase key. No secrets " +
+                        "NovaBase live. Add a fleet phone " +
+                        "in order: on that phone tap 1 " +
+                        "Show my code to mother. Here tap " +
+                        "1 Scan fleet phone code, scan it " +
+                        "and confirm Family trust. Then " +
+                        "2 Show this code to fleet phone " +
+                        "now. That phone taps 2 Scan " +
+                        "enrollment code from mother and " +
+                        "confirms this mother fingerprint. " +
+                        "Only then it asks out through " +
+                        "normal internet, Phoenix creates " +
+                        "its own tunnel, DNS record and " +
+                        "Firebase key sealed to that " +
+                        "phone alone, and its tunnel " +
+                        "opens after joining. No secrets " +
                         "to enter on either phone."
                 enrolled ->
                     "Enrollment from the mother phone is " +
                         "stored here and automatic " +
-                        "provisioning is running. Phoenix " +
-                        "is linking this phone own " +
-                        "Cloudflare tunnel and DNS record " +
-                        "and its own Firebase key, sealed " +
-                        "to this phone alone. Its own " +
-                        "address will be " +
-                        expectedHostname + ". NovaBase " +
-                        "stays live inside the app. If " +
-                        "the fleet service cannot be " +
-                        "reached, this phone keeps " +
-                        "retrying on its own. If the code " +
-                        "life passes before provisioning " +
-                        "answers, scan a fresh code from " +
-                        "the mother phone. It never uses " +
-                        "the mother phone tunnel or " +
+                        "provisioning is running outbound " +
+                        "from this phone through normal " +
+                        "internet. Phoenix is creating " +
+                        "this phone own Cloudflare tunnel " +
+                        "and DNS record and its own " +
+                        "Firebase key, sealed to this " +
+                        "phone alone. Its own address " +
+                        "will be " + expectedHostname +
+                        ". Tunnel opens after joining. " +
+                        "NovaBase stays live inside the " +
+                        "app. Watch stage below. If the " +
+                        "code life passes before " +
+                        "provisioning answers, mother " +
+                        "shows a fresh code and this " +
+                        "phone taps 2 Scan enrollment " +
+                        "code from mother again. It never " +
+                        "uses the mother phone tunnel or " +
                         "address, and no secret needs to " +
                         "be entered."
-                peers.any { it.trust == MeshTrustLevel.FAMILY } ->
-                    "Family pairing is done, but Cloudflare " +
-                        "and Firebase stay Waiting until step " +
-                        "two lands. On the mother phone open " +
-                        "Join fleet, find this phone under " +
-                        "Confirmed on this phone, and tap Show " +
-                        "fresh enrollment code. Then tap Step " +
-                        "two here, scan that code and confirm " +
-                        "the mother fingerprint. Provisioning " +
-                        "then runs automatically and this " +
-                        "phone gets its own Cloudflare tunnel, " +
-                        "DNS record, address " +
-                        expectedHostname + " and Firebase " +
-                        "key, sealed to this phone alone. " +
-                        "NovaBase stays live. No secret is " +
-                        "entered."
                 else ->
-                    "Step one: tap Show my code and show this " +
-                        "phone code " +
-                        "to the mother phone. The mother " +
-                        "phone scans it, confirms family " +
-                        "trust, and shows back a one time " +
-                        "enrollment code made only for " +
-                        "this phone. Scan that code here " +
-                        "and confirm the mother " +
-                        "fingerprint. Provisioning then " +
-                        "runs automatically: this phone " +
-                        "gets its own Cloudflare tunnel " +
+                    "Two scans in order, face to face. " +
+                        "No tunnel is needed to scan. " +
+                        "1 Show my code to mother. " +
+                        "Mother scans it here in Join " +
+                        "fleet and confirms Family trust. " +
+                        "Mother then shows an enrollment " +
+                        "code made only for this phone. " +
+                        "2 Scan enrollment code from " +
+                        "mother here and confirm the " +
+                        "mother fingerprint. Only after " +
+                        "enrollment is stored does this " +
+                        "phone ask out through normal " +
+                        "internet. Phoenix then creates " +
+                        "this phone own Cloudflare tunnel " +
                         "and DNS record, its own address " +
                         expectedHostname + " and its own " +
                         "Firebase key, sealed to this " +
-                        "phone alone. NovaBase stays " +
-                        "live inside the app. Scan and " +
+                        "phone alone. Tunnel opens after " +
+                        "joining. It is the result, not " +
+                        "the road needed to ask. " +
+                        "NovaBase stays live. Scan and " +
                         "approve only. No secrets to " +
                         "enter, and it never uses the " +
                         "mother phone tunnel or address."
@@ -625,61 +585,35 @@ private fun PairingHome(
             fontSize = 13.sp
         )
         Spacer(Modifier.height(16.dp))
-        if (motherFlavor || ownHostname != null) {
-            GoldIconButton(
-                IconKind.Shield,
-                "Add a phone to the fleet",
-                onClick = onScan,
-                modifier = Modifier.fillMaxWidth()
-            )
+        GoldIconButton(
+            IconKind.Shield,
+            plan.primaryLabel,
+            onClick = { runAction(plan.primaryAction) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(10.dp))
+        GhostButton(
+            plan.secondaryLabel,
+            onClick = { runAction(plan.secondaryAction) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        val tertiaryAction = plan.tertiaryAction
+        val tertiaryLabel = plan.tertiaryLabel
+        if (tertiaryAction != null && tertiaryLabel != null) {
             Spacer(Modifier.height(10.dp))
             GhostButton(
-                "Show my code",
-                onClick = onShow,
-                modifier = Modifier.fillMaxWidth()
-            )
-        } else {
-            GoldIconButton(
-                IconKind.Shield,
-                if (peers.any {
-                        it.trust == MeshTrustLevel.FAMILY
-                    }) {
-                    "Step two: scan enrollment code"
-                } else {
-                    "Step one: show my code to mother"
-                },
-                onClick = if (peers.any {
-                        it.trust == MeshTrustLevel.FAMILY
-                    }) onScanEnroll else onShow,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(10.dp))
-            GhostButton(
-                if (peers.any {
-                        it.trust == MeshTrustLevel.FAMILY
-                    }) {
-                    "Show my code again"
-                } else {
-                    "Step two: scan enrollment code"
-                },
-                onClick = if (peers.any {
-                        it.trust == MeshTrustLevel.FAMILY
-                    }) onShow else onScanEnroll,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(10.dp))
-            GhostButton(
-                "Scan a peer code",
-                onClick = onScan,
+                tertiaryLabel,
+                onClick = { runAction(tertiaryAction) },
                 modifier = Modifier.fillMaxWidth()
             )
         }
         if (!gateReady && ownHostname == null && !motherFlavor) {
             Spacer(Modifier.height(12.dp))
             Text(
-                "Waiting on scan and approve only: scan an " +
-                    "enrollment code from the mother phone " +
-                    "and confirm the mother fingerprint. " +
+                "Waiting on two scans in order: 1 Show " +
+                    "my code to mother, then 2 Scan " +
+                    "enrollment code from mother and " +
+                    "confirm the mother fingerprint. " +
                     "Current stage: " +
                     activationProgress.stage.label +
                     ". Provisioning then runs automatically " +
@@ -761,16 +695,17 @@ private fun PairingHome(
                     Text(
                         "Family pairing alone does not turn " +
                             "Cloudflare or Firebase live on " +
-                            "that phone. Show it a fresh " +
-                            "enrollment code and let it scan " +
-                            "and confirm step two.",
+                            "that phone. 2 Show this code " +
+                            "to fleet phone now. That phone " +
+                            "taps 2 Scan enrollment code " +
+                            "from mother and confirms.",
                         color = AgtColors.TextDim,
                         fontSize = 12.sp
                     )
                     Spacer(Modifier.height(10.dp))
                     GoldIconButton(
                         IconKind.Shield,
-                        "Show fresh enrollment code",
+                        "2 Show fresh enrollment code",
                         onClick = { onShowEnrollment(peer) },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -778,6 +713,82 @@ private fun PairingHome(
             }
             Spacer(Modifier.height(10.dp))
         }
+    }
+    Spacer(Modifier.height(14.dp))
+    AgtCard {
+        SectionTitle("AUTOMATIC PROVISIONING")
+        Spacer(Modifier.height(8.dp))
+        Text(
+            activationStatus,
+            color = AgtColors.TextPrimary,
+            fontSize = 13.sp
+        )
+        if (!motherFlavor && ownHostname == null &&
+            (enrolled ||
+                activationState == NodeActivation.State.ERROR ||
+                activationProgress.jobId != null)
+        ) {
+            Spacer(Modifier.height(12.dp))
+            GhostButton(
+                "Retry provisioning now",
+                onClick = { runtime.activation.retryNow() },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Retry resumes the same filed job when " +
+                    "one is already saved. It does not file " +
+                    "a duplicate and no secret is entered.",
+                color = AgtColors.TextDim,
+                fontSize = 12.sp
+            )
+        }
+    }
+    Spacer(Modifier.height(14.dp))
+    AgtCard {
+        Text(
+            "Choose how this phone stands",
+            color = AgtColors.TextPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Create my fleet: this phone becomes the mother " +
+                "for your own fleet. The mother gate stands " +
+                "ready and adding a phone is scan and approve " +
+                "only. Provisioning then runs automatically " +
+                "through Phoenix: each fleet phone gets its " +
+                "own Cloudflare tunnel and its own DNS " +
+                "record, Cloudflare carrying Tunnel and DNS " +
+                "only, plus its own Firebase key sealed to " +
+                "that phone alone. NovaBase stays live inside " +
+                "the app. Nobody enters a secret on any " +
+                "phone, and no mother token, address or " +
+                "secret rides inside the Universal app.\n\n" +
+                "Join existing fleet: scan the mother phone " +
+                "invite and confirm the mother fingerprint. " +
+                "That approval is the whole step. This phone " +
+                "then receives its own agt address, tunnel " +
+                "token and Firebase key automatically, " +
+                "Phoenix signed and sealed to this phone. " +
+                "The invite code works once and expires. It " +
+                "is never the permanent address.\n\n" +
+                "Standalone this phone only: shell, desk and " +
+                "deployments work on this phone and local " +
+                "network or poll roads. No public subdomain " +
+                "exists until this phone joins a fleet.\n\n" +
+                "Mother is a role the owner chooses, usually " +
+                "the strongest phone. It is not locked to one " +
+                "hardware model. One Universal app serves " +
+                "every fleet phone, with no rebuild per " +
+                "phone. Owning a fleet under your own " +
+                "accounts comes later with a one time sign " +
+                "in. You will never be asked to paste " +
+                "secrets.",
+            color = AgtColors.TextDim,
+            fontSize = 13.sp
+        )
     }
 }
 
@@ -863,7 +874,12 @@ private fun SafetyLine(text: String) {
 }
 
 @Composable
-private fun PairingShow(port: MeshPairingPort) {
+private fun PairingShow(
+    port: MeshPairingPort,
+    motherFlavor: Boolean,
+    ownHostnamePresent: Boolean,
+    onScanEnroll: () -> Unit
+) {
     val context = LocalContext.current
     var refresh by remember { mutableStateOf(0) }
     var copied by remember { mutableStateOf(false) }
@@ -903,6 +919,10 @@ private fun PairingShow(port: MeshPairingPort) {
     val left = (madeAt + MeshPairingPayload.MAX_LIFE_SECONDS - now)
         .coerceAtLeast(0)
     val bitmap = remember(code) { qrBitmap(code, 720) }
+    val showNext = JoinFleetFlow.showNextAction(
+        motherFlavor = motherFlavor,
+        ownHostnamePresent = ownHostnamePresent
+    )
 
     AgtCard {
         Text(
@@ -913,11 +933,18 @@ private fun PairingShow(port: MeshPairingPort) {
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            if (own.familyId.isEmpty()) {
+            if (showNext != null) {
+                "1 Show this code to mother. Mother taps " +
+                    "1 Scan fleet phone code, scans this " +
+                    "code and confirms Family trust. Mother " +
+                    "then shows back an enrollment code " +
+                    "made only for this phone. Then tap " +
+                    "the gold button below and scan mother " +
+                    "code. No tunnel is needed for either " +
+                    "scan."
+            } else if (own.familyId.isEmpty()) {
                 "Join fleet code for this phone. Let the " +
-                    "mother phone scan it in Join fleet. The " +
-                    "mother phone then shows back a one time " +
-                    "enrollment code made only for this phone."
+                    "other phone scan it in Join fleet."
             } else {
                 "Bound to your fleet family. Only a device " +
                     "in the same family can accept this code."
@@ -981,7 +1008,24 @@ private fun PairingShow(port: MeshPairingPort) {
             color = AgtColors.TextDim,
             fontSize = 12.sp
         )
-        if (own.familyId.isNotEmpty()) {
+        if (showNext != null) {
+            Spacer(Modifier.height(16.dp))
+            GoldIconButton(
+                IconKind.Shield,
+                JoinFleetFlow.SHOW_NEXT_LABEL,
+                onClick = onScanEnroll,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Tap that only after mother scanned this " +
+                    "code, confirmed Family trust and now " +
+                    "shows enrollment code for this phone.",
+                color = AgtColors.TextDim,
+                fontSize = 12.sp
+            )
+        }
+        if (motherFlavor || ownHostnamePresent) {
             Spacer(Modifier.height(14.dp))
             SectionTitle("MOTHER FINGERPRINT")
             Spacer(Modifier.height(6.dp))
@@ -1365,6 +1409,7 @@ private fun PairingConfirm(
 @Composable
 private fun PairingRefused(
     message: String,
+    enrollRetry: Boolean = false,
     onScanAgain: () -> Unit,
     onHome: () -> Unit
 ) {
@@ -1379,7 +1424,7 @@ private fun PairingRefused(
         Spacer(Modifier.height(16.dp))
         GoldIconButton(
             IconKind.Refresh,
-            "Scan again",
+            JoinFleetFlow.refusedRetryLabel(enrollRetry),
             onClick = onScanAgain,
             modifier = Modifier.fillMaxWidth()
         )
@@ -1395,11 +1440,16 @@ private fun PairingRefused(
 @Composable
 private fun PairingDone(
     done: PairingStep.Done,
+    runtime: AgtRuntime,
     onHome: () -> Unit
 ) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     val enrollment = done.enrollmentCode
+    val activationState by runtime.activation.state
+        .collectAsState()
+    val activationProgress by runtime.activation.progress
+        .collectAsState()
     val bitmap = remember(enrollment) {
         enrollment?.let { qrBitmap(it, 720) }
     }
@@ -1423,7 +1473,7 @@ private fun PairingDone(
         )
         if (enrollment != null) {
             Spacer(Modifier.height(16.dp))
-            SectionTitle("ENROLLMENT CODE FOR THAT PHONE")
+            SectionTitle("2 SHOW THIS CODE TO FLEET PHONE NOW")
             Spacer(Modifier.height(10.dp))
             Box(
                 Modifier.fillMaxWidth(),
@@ -1453,10 +1503,14 @@ private fun PairingDone(
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                "On that phone, open Join fleet and tap Scan " +
-                    "enrollment code from mother phone. This " +
-                    "code works once, only for that phone, " +
-                    "for ten minutes.",
+                "On fleet phone, open Join fleet and tap " +
+                    "2 Scan enrollment code from mother. " +
+                    "This code works once, only for that " +
+                    "phone, for ten minutes. Fleet phone " +
+                    "confirms this mother fingerprint, " +
+                    "then asks out through normal " +
+                    "internet and its tunnel opens after " +
+                    "joining.",
                 color = AgtColors.TextDim,
                 fontSize = 12.sp
             )
@@ -1478,10 +1532,49 @@ private fun PairingDone(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+        if (done.liveProgress) {
+            Spacer(Modifier.height(16.dp))
+            SectionTitle("LIVE PROVISIONING")
+            Spacer(Modifier.height(8.dp))
+            Text(
+                ProvisioningProgress.statusText(
+                    activationState.name,
+                    activationProgress
+                ),
+                color = AgtColors.TextPrimary,
+                fontSize = 13.sp
+            )
+            val enrolledNow = !runtime.store.loadSettings()
+                .activationInvite.isNullOrBlank()
+            if (JoinFleetFlow.shouldShowRetry(
+                    enrolled = enrolledNow,
+                    stateName = activationState.name,
+                    jobId = activationProgress.jobId
+                )
+            ) {
+                Spacer(Modifier.height(12.dp))
+                GhostButton(
+                    "Retry provisioning now",
+                    onClick = {
+                        runtime.activation.retryNow()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Retry resumes the same filed job when " +
+                        "one is already saved. It does not " +
+                        "file a duplicate and no secret " +
+                        "is entered.",
+                    color = AgtColors.TextDim,
+                    fontSize = 12.sp
+                )
+            }
+        }
         Spacer(Modifier.height(16.dp))
         GoldIconButton(
             IconKind.Check,
-            "Done",
+            "Back to Join fleet",
             onClick = onHome,
             modifier = Modifier.fillMaxWidth()
         )
