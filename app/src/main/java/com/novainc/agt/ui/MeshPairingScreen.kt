@@ -42,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +69,7 @@ import com.google.zxing.qrcode.QRCodeReader
 import com.google.zxing.qrcode.QRCodeWriter
 import com.novainc.agt.activation.FleetEnrollment
 import com.novainc.agt.activation.NodeActivation
+import com.novainc.agt.activation.ProvisioningProgress
 import com.novainc.agt.core.AgtRuntime
 import com.novainc.agt.mesh.JoinedPeer
 import com.novainc.agt.mesh.CoreMeshPairingPort
@@ -429,6 +431,18 @@ private fun PairingHome(
     onScanEnroll: () -> Unit,
     onShowEnrollment: (JoinedPeer) -> Unit
 ) {
+    val activationState by runtime.activation.state
+        .collectAsState()
+    val activationProgress by runtime.activation.progress
+        .collectAsState()
+    val activationStatus = if (motherFlavor) {
+        runtime.automaticProvisioningStatus()
+    } else {
+        ProvisioningProgress.statusText(
+            activationState.name,
+            activationProgress
+        )
+    }
     AgtCard {
         Text(
             "Choose how this phone stands",
@@ -479,10 +493,30 @@ private fun PairingHome(
         SectionTitle("AUTOMATIC PROVISIONING")
         Spacer(Modifier.height(8.dp))
         Text(
-            runtime.automaticProvisioningStatus(),
+            activationStatus,
             color = AgtColors.TextPrimary,
             fontSize = 13.sp
         )
+        if (!motherFlavor && ownHostname == null &&
+            (enrolled ||
+                activationState == NodeActivation.State.ERROR ||
+                activationProgress.jobId != null)
+        ) {
+            Spacer(Modifier.height(12.dp))
+            GhostButton(
+                "Retry provisioning now",
+                onClick = { runtime.activation.retryNow() },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Retry resumes the same filed job when " +
+                    "one is already saved. It does not file " +
+                    "a duplicate and no secret is entered.",
+                color = AgtColors.TextDim,
+                fontSize = 12.sp
+            )
+        }
     }
     Spacer(Modifier.height(14.dp))
     AgtCard {
@@ -646,10 +680,12 @@ private fun PairingHome(
                 "Waiting on scan and approve only: scan an " +
                     "enrollment code from the mother phone " +
                     "and confirm the mother fingerprint. " +
-                    "Provisioning then runs automatically. " +
-                    "Mother gate ready, Cloudflare Tunnel " +
-                    "and DNS linked, Firebase linked, " +
-                    "NovaBase live. No secrets to enter.",
+                    "Current stage: " +
+                    activationProgress.stage.label +
+                    ". Provisioning then runs automatically " +
+                    "for this phone own Cloudflare tunnel, " +
+                    "DNS record and Firebase key. No " +
+                    "secrets to enter.",
                 color = AgtColors.Amber,
                 fontSize = 12.sp
             )

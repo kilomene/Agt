@@ -13,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +52,10 @@ fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val runtime = remember { AgtRuntime.get(context) }
+    val activationState by runtime.activation.state
+        .collectAsState()
+    val activationProgress by runtime.activation.progress
+        .collectAsState()
     var settings by remember { mutableStateOf(runtime.store.loadSettings()) }
     // The dashboard's first run state (dashboard setup
     // build): whether a dashboard password exists yet, and
@@ -123,22 +128,39 @@ fun SettingsScreen(onBack: () -> Unit) {
         AgtCard {
             Text("CONNECTION CONFIG", color = AgtColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
+            val ownerFlavor = BuildConfig.FLAVOR_NAME ==
+                com.novainc.agt.core.BuildGuard.FLAVOR_REDMI10C
             Text(
-                "Mother gate ready. Cloudflare Tunnel and " +
-                    "DNS linked. Firebase linked. NovaBase " +
-                    "live. The mother phone stands separate " +
-                    "with its own tunnel and never shares " +
-                    "it. Every fleet phone joins by scan " +
-                    "and approve in Join fleet, then " +
-                    "provisioning runs automatically " +
-                    "through Phoenix: its own tunnel, " +
-                    "address and Firebase key, Phoenix " +
-                    "signed and sealed to that phone " +
-                    "alone. It never uses the mother " +
-                    "phone tunnel or address. No secrets " +
-                    "are entered on any phone. The " +
-                    "NovaBase desk inside the app makes " +
-                    "its own key on this phone.",
+                if (ownerFlavor) {
+                    "Mother gate ready. Cloudflare Tunnel and " +
+                        "DNS linked. Firebase linked. NovaBase " +
+                        "live. The mother phone stands separate " +
+                        "with its own tunnel and never shares " +
+                        "it. Every fleet phone joins by scan " +
+                        "and approve in Join fleet, then " +
+                        "provisioning runs automatically " +
+                        "through Phoenix: its own tunnel, " +
+                        "address and Firebase key, Phoenix " +
+                        "signed and sealed to that phone " +
+                        "alone. It never uses the mother " +
+                        "phone tunnel or address. No secrets " +
+                        "are entered on any phone. The " +
+                        "NovaBase desk inside the app makes " +
+                        "its own key on this phone."
+                } else {
+                    "Fleet provisioning is live below. " +
+                        "Current stage: " +
+                        activationProgress.stage.label +
+                        ". This phone joins by scan and " +
+                        "approve in Join fleet, then Phoenix " +
+                        "creates this phone own Cloudflare " +
+                        "tunnel and DNS record and mints its " +
+                        "own Firebase key, sealed to this " +
+                        "phone alone. It never shares the " +
+                        "mother tunnel, address or Firebase " +
+                        "key. No secrets are entered on " +
+                        "this phone."
+                },
                 color = AgtColors.TextPrimary, fontSize = 13.sp
             )
             Spacer(Modifier.height(10.dp))
@@ -147,8 +169,6 @@ fun SettingsScreen(onBack: () -> Unit) {
             // flavor only, else waiting for activation. A
             // Universal phone never reads the baked shared
             // token as its own.
-            val ownerFlavor = BuildConfig.FLAVOR_NAME ==
-                com.novainc.agt.core.BuildGuard.FLAVOR_REDMI10C
             StatusRow(
                 "Cloudflare tunnel token",
                 when {
@@ -239,6 +259,13 @@ fun SettingsScreen(onBack: () -> Unit) {
                             "deployments already running " +
                             "on fleet phones keep running " +
                             "through their own tunnels."
+                    activationState ==
+                        com.novainc.agt.activation
+                            .NodeActivation.State.ERROR ->
+                        activationProgress.detail +
+                            " Open Join fleet and tap Retry " +
+                            "provisioning now after checking " +
+                            "the stage and last error there."
                     !settings.activationInvite.isNullOrBlank() ->
                         "Enrollment from the mother phone " +
                             "is stored here and automatic " +
@@ -295,31 +322,30 @@ fun SettingsScreen(onBack: () -> Unit) {
                     AgtColors.Amber
                 }
             )
-            val canMintHere = motherFlavor ||
-                !settings.nodeFamilyId.isNullOrBlank()
-            val gateReadyHere = remember(settings) {
-                runtime.activation.gateReady()
-            }
             StatusRow(
                 "Automatic provisioning",
-                when {
-                    canMintHere ->
-                        "Mother gate ready. Cloudflare " +
-                            "Tunnel and DNS linked. " +
-                            "Firebase linked. NovaBase " +
-                            "live. Scan and approve only"
-                    gateReadyHere ->
-                        "Enrollment stored. Provisioning " +
-                            "runs automatically. No " +
-                            "secrets to enter"
-                    else ->
-                        "Scan an enrollment code from " +
-                            "the mother phone in Join " +
-                            "fleet. Scan and approve only"
+                if (motherFlavor) {
+                    "Mother gate ready. Cloudflare " +
+                        "Tunnel and DNS linked. " +
+                        "Firebase linked. NovaBase " +
+                        "live. Scan and approve only"
+                } else {
+                    com.novainc.agt.activation
+                        .ProvisioningProgress.statusText(
+                            activationState.name,
+                            activationProgress
+                        )
                 },
                 when {
-                    canMintHere -> AgtColors.Emerald
-                    gateReadyHere -> AgtColors.Emerald
+                    motherFlavor -> AgtColors.Emerald
+                    activationState ==
+                        com.novainc.agt.activation
+                            .NodeActivation.State.ACTIVE ->
+                        AgtColors.Emerald
+                    activationState ==
+                        com.novainc.agt.activation
+                            .NodeActivation.State.ERROR ->
+                        AgtColors.Danger
                     else -> AgtColors.Amber
                 }
             )

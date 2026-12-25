@@ -157,13 +157,24 @@ class AgtRuntime private constructor(private val context: Context) {
      * enter on any phone, and nothing here reads a stored
      * credential value. */
     fun automaticProvisioningStatus(): String =
-        "Mother gate ready.\n" +
-            "Cloudflare Tunnel and DNS linked.\n" +
-            "Firebase linked.\n" +
-            "NovaBase live.\n" +
-            "Scan and approve a fleet phone to add it. " +
-            "Provisioning then runs automatically, and no " +
-            "secrets are entered on any phone."
+        if (
+            com.novainc.agt.BuildConfig.FLAVOR_NAME ==
+            com.novainc.agt.core.BuildGuard.FLAVOR_REDMI10C
+        ) {
+            "Mother gate ready.\n" +
+                "Cloudflare Tunnel and DNS linked.\n" +
+                "Firebase linked.\n" +
+                "NovaBase live.\n" +
+                "Scan and approve a fleet phone to add it. " +
+                "Provisioning then runs automatically, and no " +
+                "secrets are entered on any phone."
+        } else {
+            com.novainc.agt.activation.ProvisioningProgress
+                .statusText(
+                    activation.state.value.name,
+                    activation.progress.value
+                )
+        }
 
     /** Store one verified provisioning bundle and light the
      * legs with it in the same moment. The invite, the legacy
@@ -1962,6 +1973,22 @@ class AgtRuntime private constructor(private val context: Context) {
             addProperty("firebaseKeySet", firebase.hasUsableKey(settings))
             addProperty("activationState", activation.state.value.name)
             addProperty("activationDetail", activation.detail.value.take(160))
+            addProperty(
+                "activationStage",
+                activation.progress.value.stage.label
+            )
+            addProperty(
+                "activationLastError",
+                activation.progress.value.lastError ?: ""
+            )
+            addProperty(
+                "activationJob",
+                activation.progress.value.shortJobId ?: ""
+            )
+            addProperty(
+                "activationPollingStatus",
+                activation.progress.value.pollingStatus ?: ""
+            )
             addProperty("nodeHostname", nodeHostname(settings))
             addProperty("nodeFingerprint", activation.fingerprint())
             addProperty("tunnelState", tunnel.state.value.name)

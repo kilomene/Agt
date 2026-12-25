@@ -77,6 +77,12 @@ class NodeActivationClient(
     private val _detail = MutableStateFlow(DORMANT_DETAIL)
     val detail: StateFlow<String> = _detail
 
+    private val _progress = MutableStateFlow(
+        ProvisioningProgress.Snapshot(detail = DORMANT_DETAIL)
+    )
+    val progress: StateFlow<ProvisioningProgress.Snapshot> =
+        _progress
+
     private var loop: Job? = null
     private var loopScope: CoroutineScope? = null
 
@@ -134,6 +140,135 @@ class NodeActivationClient(
     fun fingerprint(): String =
         NodeActivation.fingerprint(identity.publicKeyBytes())
 
+    private fun setProgress(
+        stage: ProvisioningProgress.Stage,
+        detail: String,
+        state: NodeActivation.State? = null,
+        lastError: String? = _progress.value.lastError,
+        jobId: String? = _progress.value.jobId,
+        pollingStatus: String? = _progress.value.pollingStatus
+    ) {
+        if (state != null) _state.value = state
+        _detail.value = detail
+        _progress.value = ProvisioningProgress.Snapshot(
+            stage = stage,
+            detail = detail,
+            lastError = lastError,
+            jobId = jobId,
+            pollingStatus = pollingStatus
+        )
+    }
+
+    private fun failProgress(
+        stage: ProvisioningProgress.Stage,
+        detail: String,
+        lastError: String,
+        jobId: String? = _progress.value.jobId,
+        pollingStatus: String? = _progress.value.pollingStatus
+    ) {
+        setProgress(
+            stage = stage,
+            detail = detail,
+            state = NodeActivation.State.ERROR,
+            lastError = lastError,
+            jobId = jobId,
+            pollingStatus = pollingStatus
+        )
+    }
+
+    /**
+     * Owner retry from Join fleet. A pending pointer resumes
+     * the same job. A live registering or polling round is
+     * left alone, so retry cannot cancel an insert whose job
+     * pointer has not landed yet and cannot file a duplicate.
+     */
+    fun retryNow(): Boolean {
+        val settings = store.loadSettings()
+        val pendingJobId = settings.fleetProvisionJobId
+            ?.takeIf { it.isNotBlank() }
+        val pendingNonce = settings.fleetProvisionNonce
+            ?.takeIf { it.isNotBlank() }
+        val hasEnrollment =
+            !settings.activationInvite.isNullOrBlank() ||
+                settings.activationState == "enrolled" ||
+                settings.activationState == "pending"
+        val scopeActive = loopScope?.let { scope ->
+            scope.coroutineContext[Job]?.isActive ?: true
+        } ?: false
+        val action = ProvisioningProgress.retryAction(
+            hasEnrollment = hasEnrollment,
+            pendingJobId = pendingJobId,
+            pendingNonce = pendingNonce,
+            loopStarted = scopeActive,
+            loopActive = loop?.isActive == true,
+            stateName = _state.value.name
+        )
+        return when (action) {
+            ProvisioningProgress.RetryAction.ALREADY_RUNNING -> true
+            ProvisioningProgress.RetryAction.LOOP_NOT_STARTED -> {
+                failProgress(
+                    stage = if (hasEnrollment) {
+                        ProvisioningProgress.Stage.ENROLLMENT_STORED
+                    } else {
+                        ProvisioningProgress.Stage
+                            .DORMANT_NO_ENROLLMENT
+                    },
+                    detail = "Retry could not start because " +
+                        "the provisioning loop is not running " +
+                        "in this app process. Close and reopen " +
+                        "AGT, then open Join fleet again. No " +
+                        "secret needs to be entered.",
+                    lastError = ProvisioningProgress.namedError(
+                        ProvisioningProgress.Stage.ENROLLMENT_STORED,
+                        "LoopNotStarted"
+                    ),
+                    jobId = pendingJobId,
+                    pollingStatus = null
+                )
+                false
+            }
+            ProvisioningProgress.RetryAction.NO_ENROLLMENT -> {
+                setProgress(
+                    stage = ProvisioningProgress.Stage
+                        .DORMANT_NO_ENROLLMENT,
+                    detail = DORMANT_DETAIL,
+                    state = NodeActivation.State.DORMANT,
+                    jobId = null,
+                    pollingStatus = null
+                )
+                false
+            }
+            ProvisioningProgress.RetryAction.RESUME_PENDING_JOB -> {
+                setProgress(
+                    stage = ProvisioningProgress.Stage.POLLING,
+                    detail = "Retry requested. This phone " +
+                        "will resume the same provisioning " +
+                        "job and will not file a duplicate.",
+                    state = NodeActivation.State.PENDING,
+                    jobId = pendingJobId,
+                    pollingStatus = "checking"
+                )
+                loopScope?.let { start(it) }
+                true
+            }
+            ProvisioningProgress.RetryAction.FILE_NEW_REQUEST -> {
+                setProgress(
+                    stage = ProvisioningProgress.Stage
+                        .ENROLLMENT_STORED,
+                    detail = "Retry requested. Enrollment " +
+                        "is stored and automatic provisioning " +
+                        "is starting again. No secret needs " +
+                        "to be entered.",
+                    state = NodeActivation.State.REGISTERING,
+                    jobId = null,
+                    pollingStatus = null
+                )
+                loopScope?.let { start(it) }
+                true
+            }
+        }
+    }
+
     /** Start the loop. It always starts: dormant with a plain
      * scan an enrollment code detail until enrollment is
      * stored, retrying plainly while the fleet service is
@@ -150,15 +285,29 @@ class NodeActivationClient(
                     failureMs = NodeActivation.FAILURE_FIRST_MS
                     outcome
                 } catch (e: Exception) {
-                    _state.value = NodeActivation.State.ERROR
-                    _detail.value =
-                        "Automatic provisioning could not reach " +
-                            "the fleet service just now. This " +
-                            "phone keeps retrying on its own, " +
-                            "and deployments already running " +
-                            "here keep running through its own " +
-                            "tunnel. No secret needs to be " +
-                            "entered."
+                    val failedStage = when (
+                        _progress.value.stage
+                    ) {
+                        ProvisioningProgress.Stage.CREDENTIAL_KEY ->
+                            ProvisioningProgress.Stage
+                                .CREDENTIAL_KEY_FAILED
+                        else -> _progress.value.stage
+                    }
+                    val safeError = ProvisioningProgress
+                        .safeError(failedStage, e)
+                    failProgress(
+                        stage = failedStage,
+                        detail = "Automatic provisioning " +
+                            "stopped at ${failedStage.label}. " +
+                            "$safeError This phone keeps " +
+                            "retrying on its own, and " +
+                            "deployments already running here " +
+                            "keep running through its own " +
+                            "tunnel. Tap Retry provisioning " +
+                            "now in Join fleet to try at once. " +
+                            "No secret needs to be entered.",
+                        lastError = safeError
+                    )
                     val wait = failureMs
                     failureMs = NodeActivation.nextFailureMs(failureMs)
                     wait
@@ -191,8 +340,14 @@ class NodeActivationClient(
             settings.nodeTunnelToken, settings.nodeTunnelHostname
         )
         if (alreadyActive && !needKey && !needTunnel) {
-            _state.value = NodeActivation.State.ACTIVE
-            _detail.value = activeDetail(settings.nodeTunnelHostname)
+            setProgress(
+                stage = ProvisioningProgress.Stage.ACTIVE,
+                detail = activeDetail(settings.nodeTunnelHostname),
+                state = NodeActivation.State.ACTIVE,
+                lastError = null,
+                jobId = null,
+                pollingStatus = null
+            )
             val expiresAtSec = (expiryMs ?: nowMs) / 1000
             return NodeActivation.activeSleepMs(expiresAtSec, nowMs)
         }
@@ -204,8 +359,14 @@ class NodeActivationClient(
             // Phoenix provisioner does the rest automatically.
             // The loop stays awake on a slow check so a
             // settings change is picked up without a restart.
-            _state.value = NodeActivation.State.ACTIVE
-            _detail.value = MOTHER_READY_DETAIL
+            setProgress(
+                stage = ProvisioningProgress.Stage.MOTHER_READY,
+                detail = MOTHER_READY_DETAIL,
+                state = NodeActivation.State.ACTIVE,
+                lastError = null,
+                jobId = null,
+                pollingStatus = null
+            )
             return NodeActivation.PENDING_POLL_MS
         }
 
@@ -222,25 +383,85 @@ class NodeActivationClient(
             // Nothing enrolled yet, so there is nothing the
             // provisioner may issue to this phone. Stay dormant
             // and name the one owner step. Nothing is sent.
-            _state.value = NodeActivation.State.DORMANT
-            _detail.value = DORMANT_DETAIL
+            setProgress(
+                stage = ProvisioningProgress.Stage
+                    .DORMANT_NO_ENROLLMENT,
+                detail = DORMANT_DETAIL,
+                state = NodeActivation.State.DORMANT,
+                jobId = null,
+                pollingStatus = null
+            )
             return NodeActivation.PENDING_POLL_MS
         }
+
+        setProgress(
+            stage = ProvisioningProgress.Stage.ENROLLMENT_STORED,
+            detail = "Enrollment is stored on this phone. " +
+                "Automatic provisioning is starting. This " +
+                "phone will get its own Cloudflare tunnel " +
+                "and DNS record and its own Firebase key, " +
+                "sealed to this phone alone. No secret " +
+                "needs to be entered.",
+            state = NodeActivation.State.REGISTERING,
+            jobId = pendingJobId,
+            pollingStatus = null
+        )
 
         if (AgtConfig.SUPABASE_ANON_KEY.isBlank()) {
-            _state.value = NodeActivation.State.ERROR
-            _detail.value =
-                "Automatic provisioning is not configured in " +
-                    "this build, so this phone cannot reach the " +
-                    "fleet service. Deployments already running " +
-                    "here keep running. No secret needs to be " +
-                    "entered."
+            val stage = ProvisioningProgress.Stage
+                .BUILD_CONFIGURATION
+            val safeError = ProvisioningProgress.namedError(
+                stage,
+                "MissingIntakeKey"
+            )
+            failProgress(
+                stage = stage,
+                detail = "Automatic provisioning stopped " +
+                    "at ${stage.label}. $safeError This " +
+                    "build cannot reach the fleet service. " +
+                    "Deployments already running here keep " +
+                    "running. No secret needs to be entered.",
+                lastError = safeError,
+                jobId = pendingJobId,
+                pollingStatus = null
+            )
             return NodeActivation.PENDING_POLL_MS
         }
 
+        setProgress(
+            stage = ProvisioningProgress.Stage.CREDENTIAL_KEY,
+            detail = "Enrollment is stored. This phone is " +
+                "preparing its own credential key so the " +
+                "provisioning answer can be sealed to this " +
+                "phone alone.",
+            state = NodeActivation.State.REGISTERING,
+            jobId = pendingJobId,
+            pollingStatus = null
+        )
         val credential = ensureCredentialKey(settings)
+        setProgress(
+            stage = ProvisioningProgress.Stage
+                .CREDENTIAL_KEY_READY,
+            detail = "Credential key is ready on this " +
+                "phone. Automatic provisioning can now " +
+                "sign its request and open the sealed " +
+                "answer. No secret needs to be entered.",
+            state = NodeActivation.State.REGISTERING,
+            jobId = pendingJobId,
+            pollingStatus = null
+        )
 
         if (pendingJobId != null && pendingNonce != null) {
+            setProgress(
+                stage = ProvisioningProgress.Stage.POLLING,
+                detail = "A provisioning job is already " +
+                    "filed for this phone. This phone will " +
+                    "resume that same job and will not file " +
+                    "a duplicate.",
+                state = NodeActivation.State.PENDING,
+                jobId = pendingJobId,
+                pollingStatus = "checking"
+            )
             // Resume the same job. A restart, a network gap or
             // a long provisioner queue never files a duplicate
             // request while this pointer stands.
@@ -254,6 +475,17 @@ class NodeActivationClient(
             )
         }
 
+        setProgress(
+            stage = ProvisioningProgress.Stage.SIGNING_REQUEST,
+            detail = "Credential key is ready. This phone " +
+                "is signing its own provisioning request. " +
+                "The request asks Phoenix for this phone " +
+                "own Cloudflare tunnel and DNS record and " +
+                "its own Firebase key.",
+            state = NodeActivation.State.REGISTERING,
+            jobId = null,
+            pollingStatus = null
+        )
         val nonce = freshNonce()
         val request = FleetProvisioning.Request(
             kind = if (alreadyActive) "renew" else "activate",
@@ -273,11 +505,20 @@ class NodeActivationClient(
         val signature = identity.sign(
             request.canonical().toByteArray(Charsets.UTF_8)
         )
-        _state.value = NodeActivation.State.REGISTERING
-        _detail.value = PROVISIONING_DETAIL
         val jobId = insertProvisionJob(
             request,
             NodeActivation.encode64(signature)
+        )
+        setProgress(
+            stage = ProvisioningProgress.Stage.JOB_FILED,
+            detail = "Provisioning job filed. This phone " +
+                "is saving the job pointer before polling, " +
+                "so a restart resumes this same job and " +
+                "does not file a duplicate.",
+            state = NodeActivation.State.PENDING,
+            lastError = null,
+            jobId = jobId,
+            pollingStatus = "checking"
         )
         // Persist the pending pointer before polling, so any
         // death from here resumes this exact job and nonce.
@@ -287,6 +528,17 @@ class NodeActivationClient(
                 fleetProvisionNonce = nonce
             )
         }
+        setProgress(
+            stage = ProvisioningProgress.Stage.POLLING,
+            detail = "Provisioning job filed and saved. " +
+                "This phone is polling Phoenix for its own " +
+                "Cloudflare tunnel, DNS record and Firebase " +
+                "key, sealed to this phone alone.",
+            state = NodeActivation.State.PENDING,
+            lastError = null,
+            jobId = jobId,
+            pollingStatus = "checking"
+        )
         return pollProvisionJob(
             jobId = jobId,
             nonce = nonce,
@@ -314,6 +566,16 @@ class NodeActivationClient(
         val deadlineMs = System.currentTimeMillis() +
             FleetProvisioning.POLL_WINDOW_MS
         while (true) {
+            setProgress(
+                stage = ProvisioningProgress.Stage.POLLING,
+                detail = "Provisioning job is filed. This " +
+                    "phone is checking Phoenix for its own " +
+                    "Cloudflare tunnel, DNS record and " +
+                    "Firebase key, sealed to this phone alone.",
+                state = NodeActivation.State.PENDING,
+                jobId = jobId,
+                pollingStatus = "checking"
+            )
             val row = fetchJob(jobId)
             val status = row?.get("status")
                 ?.takeIf { it.isJsonPrimitive }?.asString
@@ -321,8 +583,14 @@ class NodeActivationClient(
                 FleetProvisioning.pendingAction(jobId, nonce, status)
             ) {
                 FleetProvisioning.PendingAction.POLL_SAME_JOB -> {
-                    _state.value = NodeActivation.State.PENDING
-                    _detail.value = PROVISIONING_DETAIL
+                    setProgress(
+                        stage = ProvisioningProgress.Stage.POLLING,
+                        detail = PROVISIONING_DETAIL,
+                        state = NodeActivation.State.PENDING,
+                        lastError = null,
+                        jobId = jobId,
+                        pollingStatus = status ?: "unknown"
+                    )
                     if (System.currentTimeMillis() +
                         FleetProvisioning.POLL_INTERVAL_MS > deadlineMs
                     ) {
@@ -335,13 +603,22 @@ class NodeActivationClient(
                 }
                 FleetProvisioning.PendingAction.CLEAR_STALE -> {
                     clearPending()
-                    _state.value = NodeActivation.State.ERROR
-                    _detail.value =
-                        "The automatic provisioning job could " +
+                    val stage = ProvisioningProgress.Stage.POLLING
+                    val safeError = ProvisioningProgress
+                        .namedError(stage, "JobNotFound")
+                    failProgress(
+                        stage = stage,
+                        detail = "Automatic provisioning " +
+                            "stopped at ${stage.label}. " +
+                            "$safeError The filed job could " +
                             "not be found, so this phone will " +
                             "file a fresh request on its own. " +
                             "Nothing was stored and no secret " +
-                            "needs to be entered."
+                            "needs to be entered.",
+                        lastError = safeError,
+                        jobId = jobId,
+                        pollingStatus = status ?: "missing"
+                    )
                     return NodeActivation.FAILURE_FIRST_MS
                 }
                 FleetProvisioning.PendingAction.CLEAR_FAILED -> {
@@ -356,12 +633,21 @@ class NodeActivationClient(
                             error.contains("enroll", ignoreCase = true) ||
                             error.contains("expired", ignoreCase = true))
                     clearPending(clearInvite = inviteDead)
-                    _state.value = NodeActivation.State.ERROR
-                    _detail.value =
-                        "Automatic provisioning failed" +
-                            (error?.takeIf { it.isNotBlank() }
-                                ?.let { ": $it" } ?: "") +
-                            ". Nothing was stored." +
+                    val stage = ProvisioningProgress.Stage.POLLING
+                    val safeError = ProvisioningProgress
+                        .namedError(
+                            stage,
+                            if (inviteDead) {
+                                "EnrollmentExpired"
+                            } else {
+                                "ProvisionerRefused"
+                            }
+                        )
+                    failProgress(
+                        stage = stage,
+                        detail = "Automatic provisioning " +
+                            "stopped at ${stage.label}. " +
+                            "$safeError Nothing was stored." +
                             if (inviteDead) {
                                 " Scan a fresh enrollment code " +
                                     "from the mother phone in " +
@@ -369,9 +655,15 @@ class NodeActivationClient(
                                     "approval is the only step."
                             } else {
                                 " This phone will try again on " +
-                                    "its own. No secret needs " +
-                                    "to be entered."
-                            }
+                                    "its own. Tap Retry " +
+                                    "provisioning now in Join " +
+                                    "fleet to try at once. No " +
+                                    "secret needs to be entered."
+                            },
+                        lastError = safeError,
+                        jobId = jobId,
+                        pollingStatus = status ?: "failed"
+                    )
                     return if (inviteDead) {
                         NodeActivation.PENDING_POLL_MS
                     } else {
@@ -379,17 +671,40 @@ class NodeActivationClient(
                     }
                 }
                 FleetProvisioning.PendingAction.OPEN_RESULT -> {
+                    setProgress(
+                        stage = ProvisioningProgress.Stage
+                            .ANSWER_VERIFY,
+                        detail = "Phoenix answered. This " +
+                            "phone is verifying the signed " +
+                            "answer and opening the sealed " +
+                            "bundle with its own credential " +
+                            "key. Nothing is stored until " +
+                            "every check passes.",
+                        state = NodeActivation.State.PENDING,
+                        lastError = null,
+                        jobId = jobId,
+                        pollingStatus = status ?: "done"
+                    )
                     val result = row?.get("result")
                         ?.takeIf { it.isJsonObject }?.asJsonObject
                         ?.let { parseResult(it) }
                     if (result == null) {
                         clearPending()
-                        _state.value = NodeActivation.State.ERROR
-                        _detail.value =
-                            "Automatic provisioning answer was " +
-                                "unreadable. Nothing was stored. " +
-                                "This phone will file a fresh " +
-                                "request on its own."
+                        val stage = ProvisioningProgress.Stage
+                            .ANSWER_VERIFY
+                        val safeError = ProvisioningProgress
+                            .namedError(stage, "AnswerUnreadable")
+                        failProgress(
+                            stage = stage,
+                            detail = "Automatic provisioning " +
+                                "stopped at ${stage.label}. " +
+                                "$safeError Nothing was " +
+                                "stored. This phone will file " +
+                                "a fresh request on its own.",
+                            lastError = safeError,
+                            jobId = jobId,
+                            pollingStatus = status ?: "done"
+                        )
                         return NodeActivation.FAILURE_FIRST_MS
                     }
                     val verdict = FleetProvisioning.verifyAndOpen(
@@ -409,10 +724,23 @@ class NodeActivationClient(
                     return when (verdict) {
                         is FleetProvisioning.Verdict.Refused -> {
                             clearPending()
-                            _state.value = NodeActivation.State.ERROR
-                            _detail.value = verdict.message +
-                                " This phone will file a fresh " +
-                                "automatic request on its own."
+                            val stage = ProvisioningProgress
+                                .Stage.ANSWER_VERIFY
+                            val safeError = ProvisioningProgress
+                                .namedError(stage, "AnswerRefused")
+                            failProgress(
+                                stage = stage,
+                                detail = "Automatic " +
+                                    "provisioning stopped at " +
+                                    "${stage.label}. $safeError " +
+                                    verdict.message +
+                                    " This phone will file a " +
+                                    "fresh automatic request on " +
+                                    "its own.",
+                                lastError = safeError,
+                                jobId = jobId,
+                                pollingStatus = status ?: "done"
+                            )
                             NodeActivation.FAILURE_FIRST_MS
                         }
                         is FleetProvisioning.Verdict.Accepted -> {
@@ -421,10 +749,32 @@ class NodeActivationClient(
                             recordSpentInviteNonce(
                                 settings.activationInvite
                             )
-                            _state.value = NodeActivation.State.ACTIVE
-                            _detail.value =
-                                activeDetail(accepted.hostname)
+                            setProgress(
+                                stage = ProvisioningProgress
+                                    .Stage.BUNDLE_APPLIED,
+                                detail = "Provisioning answer " +
+                                    "verified. This phone is " +
+                                    "applying its own Cloudflare " +
+                                    "tunnel, DNS address and " +
+                                    "Firebase key from the sealed " +
+                                    "bundle.",
+                                state = NodeActivation.State.PENDING,
+                                lastError = null,
+                                jobId = jobId,
+                                pollingStatus = status ?: "done"
+                            )
                             onBundle(accepted)
+                            setProgress(
+                                stage = ProvisioningProgress
+                                    .Stage.ACTIVE,
+                                detail = activeDetail(
+                                    accepted.hostname
+                                ),
+                                state = NodeActivation.State.ACTIVE,
+                                lastError = null,
+                                jobId = null,
+                                pollingStatus = null
+                            )
                             NodeActivation.activeSleepMs(
                                 accepted.firebaseExpiresAtSec,
                                 System.currentTimeMillis()
@@ -437,6 +787,20 @@ class NodeActivationClient(
                     // hand here. Treat it as a stale pointer so
                     // the next round files one clean request.
                     clearPending()
+                    val stage = ProvisioningProgress.Stage.POLLING
+                    val safeError = ProvisioningProgress
+                        .namedError(stage, "StaleJobPointer")
+                    failProgress(
+                        stage = stage,
+                        detail = "Automatic provisioning " +
+                            "stopped at ${stage.label}. " +
+                            "$safeError This phone will file " +
+                            "one clean request on its own. " +
+                            "Nothing was stored.",
+                        lastError = safeError,
+                        jobId = jobId,
+                        pollingStatus = status ?: "unknown"
+                    )
                     return NodeActivation.FAILURE_FIRST_MS
                 }
             }
@@ -501,15 +865,49 @@ class NodeActivationClient(
         request: FleetProvisioning.Request,
         signatureB64: String
     ): String {
+        setProgress(
+            stage = ProvisioningProgress.Stage
+                .INTAKE_HOST_ENSURE,
+            detail = "Request signed. This phone is " +
+                "ensuring its own intake host row before " +
+                "filing the provisioning job. Cloudflare " +
+                "and Firebase stay Waiting until Phoenix " +
+                "answers that job.",
+            state = NodeActivation.State.REGISTERING,
+            jobId = null,
+            pollingStatus = null
+        )
         ensureHost(
             deviceId = request.deviceId,
             name = "AGT host ${request.deviceId}",
             publicKey = identity.publicKeyBase64()
         )
+        setProgress(
+            stage = ProvisioningProgress.Stage
+                .INTAKE_HOST_ENSURE,
+            detail = "This phone intake host row is " +
+                "ready. This phone is ensuring the Phoenix " +
+                "provisioner intake row before filing the " +
+                "provisioning job.",
+            state = NodeActivation.State.REGISTERING,
+            jobId = null,
+            pollingStatus = null
+        )
         val provisionerHostId = ensureHost(
             deviceId = FleetProvisioning.PROVISIONER_DEVICE_ID,
             name = "AGT fleet provisioner",
             publicKey = null
+        )
+        setProgress(
+            stage = ProvisioningProgress.Stage.JOB_INSERT,
+            detail = "Intake host rows are ready. This " +
+                "phone is filing its signed provisioning " +
+                "job for Phoenix. Phoenix then creates " +
+                "this phone own Cloudflare tunnel and DNS " +
+                "record and mints its own Firebase key.",
+            state = NodeActivation.State.REGISTERING,
+            jobId = null,
+            pollingStatus = null
         )
         val body = JsonObject().apply {
             addProperty("host_id", provisionerHostId)
@@ -788,15 +1186,21 @@ class NodeActivationClient(
                 FleetEnrollment.Refusal.BAD_SHAPE
             )
         }
-        _state.value = NodeActivation.State.REGISTERING
-        _detail.value =
-            "Enrollment accepted. Automatic provisioning is " +
-                "running: Phoenix links this phone own " +
-                "Cloudflare tunnel and DNS record and its own " +
-                "Firebase key, sealed to this phone alone. " +
-                "NovaBase stays live inside the app. That scan " +
-                "and approval was the only step, and no secret " +
-                "needs to be entered."
+        setProgress(
+            stage = ProvisioningProgress.Stage.ENROLLMENT_STORED,
+            detail = "Enrollment accepted and stored. " +
+                "Automatic provisioning is running: Phoenix " +
+                "links this phone own Cloudflare tunnel " +
+                "and DNS record and its own Firebase key, " +
+                "sealed to this phone alone. NovaBase " +
+                "stays live inside the app. That scan and " +
+                "approval was the only step, and no secret " +
+                "needs to be entered.",
+            state = NodeActivation.State.REGISTERING,
+            lastError = null,
+            jobId = null,
+            pollingStatus = null
+        )
         loopScope?.let { start(it) }
         return verdict
     }
