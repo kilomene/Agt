@@ -1701,6 +1701,42 @@ class AgtRuntime private constructor(private val context: Context) {
     private val _installing = MutableStateFlow(false)
     val installing: StateFlow<Boolean> = _installing.asStateFlow()
 
+    private val _bootstrapState = MutableStateFlow(
+        com.novainc.agt.linux.NativeLinux.BootstrapState(
+            com.novainc.agt.linux.NativeLinux.BootstrapStage.NOT_STARTED,
+            0, "Linux setup has not started"
+        )
+    )
+    val bootstrapState: StateFlow<
+        com.novainc.agt.linux.NativeLinux.BootstrapState> =
+        _bootstrapState.asStateFlow()
+
+    @Volatile
+    private var bootstrapRepairAttempted: Boolean = false
+
+    fun refreshBootstrapState() {
+        val next = linux.bootstrapState(
+            installing = _installing.value,
+            percent = (_installProgress.value * 100).toInt(),
+            message = _installStatus.value
+        )
+        if (_bootstrapState.value != next) {
+            _bootstrapState.value = next
+        }
+    }
+
+    /** Exact gate message for Console and dashboard. Null
+     * means shell preflight passes and a session may spawn. */
+    fun linuxShellGateMessage(): String? {
+        val missing = linux.shellPreflightMissing(linux.homeDir)
+        if (missing.isEmpty() && linux.isInstalled()) return null
+        refreshBootstrapState()
+        val state = _bootstrapState.value
+        return state.message + if (missing.isNotEmpty()) {
+            " Missing: " + missing.joinToString(", ") + "."
+        } else ""
+    }
+
     /** The desk sync truth: the last cycle's error (null when the
      * last cycle landed) and when a cycle last landed. The legs card
      * reads these, so "Live" means a sync actually arrived, never just
@@ -2044,8 +2080,27 @@ class AgtRuntime private constructor(private val context: Context) {
      * failed or interrupted install retries on its own after a
      * minute: the promise is that Linux is part of the app, so a
      * dead install never just sits there waiting for a human. */
-    fun installLinux() {
+    fun repairLinux() {
+        // Broken sessions must not survive repair: their
+        // keeper may already have stopped bounded, and a
+        // fresh session is raised only after preflight.
+        synchronized(shellSessionsLock) {
+            shellSessions.values.forEach { it.close() }
+            shellSessions.clear()
+        }
+        _linuxReady.value = false
+        _linuxConsoleOk.value = false
+        installLinux(forceRepair = true)
+    }
+
+    fun installLinux(forceRepair: Boolean = false) {
+        linux.ensureBaseDirs()
         if (_installing.value) return
+        if (linux.isInstalled() && !forceRepair) {
+            refreshBootstrapState()
+            runLinuxSelfTest()
+            return
+        }
         if (awaitingDeviceProfile()) {
             // First launch on a fresh phone: the detection
             // surface shows model, Android, CPU, RAM, free
@@ -2057,6 +2112,7 @@ class AgtRuntime private constructor(private val context: Context) {
                 ", " + detected.ramText() + " RAM, " +
                 detected.profileText() + " profile. " +
                 "Open AGT to confirm setup."
+            refreshBootstrapState()
             return
         }
         val notShipped = linux.bootstrapNotShippedMessage()
@@ -2068,28 +2124,48 @@ class AgtRuntime private constructor(private val context: Context) {
             // bootstrap clears this on its own first start.
             _installStatus.value = notShipped
             _linuxDetail.value = notShipped.take(160)
+            refreshBootstrapState()
             return
         }
         _installing.value = true
+        _installProgress.value = 0f
+        _installStatus.value = if (forceRepair) {
+            "Repairing Linux, preserving identity, pairing, home, deployments and settings"
+        } else {
+            "Setting up Linux"
+        }
+        refreshBootstrapState()
         scope.launch {
-            val result = linux.install { p, s ->
+            val result = linux.install({ p, status ->
                 _installProgress.value = p / 100f
-                _installStatus.value = s
-            }
+                _installStatus.value = status
+                refreshBootstrapState()
+            }, forceRepair = forceRepair)
             result.onFailure { e ->
-                _installStatus.value = "Install failed: ${e.message}"
+                _installStatus.value = (if (forceRepair) {
+                    "Linux repair failed: "
+                } else {
+                    "Install failed: "
+                }) + (e.message ?: e.javaClass.simpleName)
+                _linuxDetail.value = _installStatus.value.take(160)
             }
             _installing.value = false
+            refreshBootstrapState()
             // An installed bootstrap is not a ready Linux:
             // readiness is the self-test's verdict (a shell
             // actually answered), so a finished install goes
             // straight to the probe. A bootstrap that did not
             // install retries on its own.
             if (linux.isInstalled()) {
+                _installProgress.value = 1f
+                _installStatus.value = "Linux bootstrap ready"
+                refreshBootstrapState()
                 runLinuxSelfTest()
             } else if (linux.bootstrapNotShippedMessage() == null) {
                 delay(60_000)
-                if (!linux.isInstalled()) installLinux()
+                if (!linux.isInstalled()) {
+                    installLinux(forceRepair = forceRepair)
+                }
             }
         }
     }
@@ -2144,6 +2220,24 @@ class AgtRuntime private constructor(private val context: Context) {
             // it starts as a process of the app or the
             // failure is printed in the open.
             _linuxReady.value = d.consoleOk
+            if (d.consoleOk) {
+                bootstrapRepairAttempted = false
+                refreshBootstrapState()
+            } else if (!_installing.value &&
+                !bootstrapRepairAttempted &&
+                linux.bootstrapNotShippedMessage() == null) {
+                // Broken partial state from an interrupted
+                // download, extract or upgrade: marker may
+                // claim installed while loader, real bash or
+                // home paths are missing, or shell probe
+                // fails. Self heal once through signed pack
+                // repair, preserving identity and data.
+                bootstrapRepairAttempted = true
+                _installStatus.value =
+                    "Linux shell probe failed, repairing signed bootstrap"
+                refreshBootstrapState()
+                repairLinux()
+            }
             _linuxLadder.value = d.report
             _linuxDetail.value = d.detailLine.take(160)
             // Startup is not finished until the shell itself
@@ -2664,7 +2758,10 @@ class AgtRuntime private constructor(private val context: Context) {
         // of the app, not an optional extra the owner installs
         // by hand: the bootstrap ships inside the APK, so first
         // start extracts it automatically in the background.
-        if (!linux.isInstalled() && !_installing.value) {
+        linux.ensureBaseDirs()
+        if (!_installing.value) {
+            // Installed road goes straight to probe inside
+            // installLinux; partial broken state repairs.
             installLinux()
         }
         // The desk: bundle install, first start setup and the
@@ -2994,6 +3091,9 @@ class AgtRuntime private constructor(private val context: Context) {
     ): ShellSession {
         shellSessions[key]?.let { return it }
         return synchronized(shellSessionsLock) {
+            linuxShellGateMessage()?.let { message ->
+                throw IllegalStateException(message)
+            }
             shellSessions.getOrPut(key) {
                 val dir = binds.firstOrNull()
                     ?.let { java.io.File(it.first) }

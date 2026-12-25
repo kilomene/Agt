@@ -6,10 +6,10 @@ package com.novainc.agt.linux
  * real pty, raised by NativeLinux through NativePty); the keeper
  * thread drains the current process into the transcript and, the
  * moment it exits, starts the next one and says so in the
- * transcript. The shell behind the console is therefore always a
- * living one: an exit (a crash, the owner typing exit, a killed
- * process) is a restart, never a dead screen. Only close() ends
- * the session for good.
+ * transcript. Fast repeated deaths back off exponentially and
+ * stop after a bounded number with a Repair Linux message: a
+ * missing bootstrap must never become an endless restart loop.
+ * Only close() or that bounded failure ends the session.
  *
  * The session is owned by AgtRuntime's registry, which the
  * foreground service owns: opening or closing the Console tab only
@@ -18,12 +18,29 @@ package com.novainc.agt.linux
  * the starter's product is now a ShellProcess instead of a guest
  * Process, and nothing else about the keeper contract changed.
  */
-class ShellSession(private val starter: () -> ShellProcess) {
+class ShellSession(
+    private val starter: () -> ShellProcess,
+    private val maxFastDeaths: Int = 5,
+    private val backoffBaseMs: Long = 1_000L
+) {
     private val output = StringBuilder()
     private val lock = Any()
 
     @Volatile
-    private var proc: ShellProcess = starter()
+    private var pendingStartError: String? = null
+
+    @Volatile
+    private var proc: ShellProcess? = try {
+        starter()
+    } catch (e: Exception) {
+        pendingStartError = e.message ?: e.javaClass.simpleName
+        null
+    }
+
+    @Volatile
+    private var failed: Boolean = false
+
+    fun isFailed(): Boolean = failed
 
     @Volatile
     private var closed = false
@@ -37,49 +54,58 @@ class ShellSession(private val starter: () -> ShellProcess) {
     private val keeper = BoundedPump.guardedThread("agt-shell-keeper") {
         var fastDeaths = 0
         while (!closed) {
-          try {
-            val current = proc
             val startedAt = System.currentTimeMillis()
+            var code = -1
+            var startError: String? = null
             try {
+                val initialError = pendingStartError
+                if (initialError != null) {
+                    pendingStartError = null
+                    throw IllegalStateException(initialError)
+                }
+                val current = proc ?: starter().also { proc = it }
+                current.resize(rows, cols)
                 val buf = ByteArray(4096)
                 while (true) {
                     val n = current.inputStream.read(buf)
                     if (n < 0) break
                     append(String(buf, 0, n))
                 }
+                code = try { current.waitFor() } catch (e: Exception) { -1 }
             } catch (e: Exception) {
-                // Stream closed: the process is ending either way.
+                startError = e.message ?: e.javaClass.simpleName
             }
-            val code = try { current.waitFor() } catch (e: Exception) { -1 }
+            proc = null
             if (closed) break
-            // The shell exited. Say so in the transcript, then
-            // start its replacement at once: the keeper's whole
-            // job is that this session never presents a dead
-            // shell. A shell that dies within moments of starting
-            // backs off a few seconds between attempts so the
-            // retry never becomes a hot spin, and it never
-            // gives up.
             val livedMs = System.currentTimeMillis() - startedAt
             fastDeaths = if (livedMs < 3_000) fastDeaths + 1 else 0
-            append("\n[agt] this shell exited (code $code). Restarting it now.\n")
+            if (startError != null) {
+                append("\n[agt] shell could not start: $startError\n")
+            } else {
+                append("\n[agt] this shell exited (code $code).\n")
+            }
+            if (fastDeaths >= maxFastDeaths) {
+                failed = true
+                append(
+                    "[agt] shell stopped after $fastDeaths fast " +
+                        "failures. No restart loop. Tap Repair Linux " +
+                        "in Console, setup will reextract the signed " +
+                        "pack and preserve your data.\n"
+                )
+                break
+            }
             if (fastDeaths > 0) {
-                try { Thread.sleep(minOf(fastDeaths * 1_000L, 5_000L)) } catch (e: Exception) { }
+                val delayMs = minOf(
+                    backoffBaseMs shl (fastDeaths - 1).coerceAtMost(4),
+                    16_000L
+                )
+                append(
+                    "[agt] retrying shell in " +
+                        (delayMs / 1_000) + "s (attempt " +
+                        (fastDeaths + 1) + " of $maxFastDeaths).\n"
+                )
+                try { Thread.sleep(delayMs) } catch (e: Exception) { }
             }
-            if (closed) break
-            try {
-                proc = starter()
-                proc.resize(rows, cols)
-            } catch (e: Exception) {
-                append("\n[agt] the shell could not be restarted (${e.message}); retrying.\n")
-                try { Thread.sleep(2_000) } catch (ie: Exception) { }
-            }
-          } catch (e: Throwable) {
-            // One keeper fault loses one pass only. The
-            // session still never presents a dead shell and
-            // the fault can never kill the app.
-            if (closed) break
-            try { Thread.sleep(1_000) } catch (ie: Exception) { }
-          }
         }
     }
 
@@ -132,16 +158,18 @@ class ShellSession(private val starter: () -> ShellProcess) {
      * of being lost. */
     private fun writeRaw(bytes: ByteArray) {
         try {
-            proc.outputStream.write(bytes)
-            proc.outputStream.flush()
+            val current = proc ?: throw IllegalStateException("shell not running")
+            current.outputStream.write(bytes)
+            current.outputStream.flush()
             return
         } catch (e: Exception) {
-            if (closed) return
+            if (closed || failed) return
         }
         try { Thread.sleep(400) } catch (e: Exception) { }
         try {
-            proc.outputStream.write(bytes)
-            proc.outputStream.flush()
+            val current = proc ?: return
+            current.outputStream.write(bytes)
+            current.outputStream.flush()
         } catch (e: Exception) {
             // The keeper is still restarting; the transcript
             // shows the restart, and the next send lands.
@@ -168,7 +196,7 @@ class ShellSession(private val starter: () -> ShellProcess) {
     fun resize(rows: Int, cols: Int) {
         this.rows = rows.coerceIn(5, 500)
         this.cols = cols.coerceIn(20, 1000)
-        try { proc.resize(this.rows, this.cols) } catch (e: Exception) { }
+        try { proc?.resize(this.rows, this.cols) } catch (e: Exception) { }
     }
 
     fun snapshot(): String = synchronized(lock) { output.toString() }
@@ -178,6 +206,6 @@ class ShellSession(private val starter: () -> ShellProcess) {
     fun close() {
         closed = true
         synchronized(lock) { (lock as Object).notifyAll() }
-        try { proc.destroy() } catch (e: Exception) { }
+        try { proc?.destroy() } catch (e: Exception) { }
     }
 }

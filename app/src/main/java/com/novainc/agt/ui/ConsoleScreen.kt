@@ -124,6 +124,9 @@ fun ConsoleScreen() {
     val linuxReady by runtime.linuxReady.collectAsState()
     val linuxDetail by runtime.linuxDetail.collectAsState()
     val installStatus by runtime.installStatus.collectAsState()
+    val installing by runtime.installing.collectAsState()
+    val installProgress by runtime.installProgress.collectAsState()
+    val bootstrapState by runtime.bootstrapState.collectAsState()
     val deployments = remember { runtime.store.loadDeployments() }
 
     var extraHostSessions by remember { mutableStateOf(0) }
@@ -174,6 +177,11 @@ fun ConsoleScreen() {
      * is still being raised, the keeper's notes in the transcript
      * say what it is doing. */
     fun sessionFor(i: Int): ShellSession? {
+        // Console gate: never spawn a shell before bootstrap
+        // preflight passes. The 1.7.41 Infinix screen looped
+        // chdir and exec ENOENT because this lookup created a
+        // session while Linux was still downloading.
+        if (runtime.linuxShellGateMessage() != null) return null
         return try {
             when {
                 i == 0 || i > deployments.size ->
@@ -374,18 +382,62 @@ fun ConsoleScreen() {
         // contradict the pill: setting up, installed but the
         // shell has not answered yet, or the shell answered
         // (linuxDetail names the shape it answered through).
+        val gateMessage = runtime.linuxShellGateMessage()
         val statusLine = when {
             linuxReady -> linuxDetail
                 .ifEmpty { "The shell answered its probe." }
                 .replaceFirstChar { it.uppercase() }
-            installStatus.startsWith("Install failed") ->
-                "Linux setup hit a problem and is retrying on its own. The shell has not answered yet."
-            installStatus.isNotEmpty() && installStatus != "Linux ready" ->
-                "$installStatus The shell has not answered yet."
-            else ->
-                "Linux is installed; the shell has not answered yet. The app is working through its start shapes."
+            gateMessage != null -> gateMessage
+            installStatus.isNotEmpty() ->
+                "$installStatus Shell paths stand ready, probe is running."
+            else -> "Linux shell paths stand ready, probe is running."
         }
         Text(statusLine, color = AgtColors.TextDim, fontSize = 12.sp)
+        if (gateMessage != null) {
+            Spacer(Modifier.height(8.dp))
+            val pct = (installProgress * 100).toInt().coerceIn(0, 100)
+            Text(
+                "Linux setup " + bootstrapState.stage.name.lowercase()
+                    .replace('_', ' ') + " · " + pct + "%",
+                color = AgtColors.Amber, fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(AgtColors.Surface)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(installProgress.coerceIn(0f, 1f))
+                        .heightIn(min = 6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(AgtColors.Gold)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                KeyButton(
+                    if (installing) "Setting up Linux" else "Repair Linux",
+                    Modifier.weight(1f),
+                    active = !installing
+                ) {
+                    if (!installing) runtime.repairLinux()
+                }
+                KeyButton("Retry setup", Modifier.weight(1f)) {
+                    if (!installing) runtime.installLinux()
+                }
+            }
+            Text(
+                "Repair redownloads or reextracts the signed Linux pack. " +
+                    "Node identity, family pairing, home, deployments and settings stay. " +
+                    "Keep data, do not uninstall.",
+                color = AgtColors.TextDim, fontSize = 11.sp
+            )
+        }
         Spacer(Modifier.height(8.dp))
         Box(
             modifier = Modifier
@@ -514,7 +566,11 @@ fun ConsoleScreen() {
                             Box {
                                 if (fieldValue.text.isEmpty()) {
                                     Text(
-                                        "tap and type: keystrokes go straight to the shell",
+                                        if (gateMessage != null) {
+                                            "Linux setup must finish before the shell starts"
+                                        } else {
+                                            "tap and type: keystrokes go straight to the shell"
+                                        },
                                         color = AgtColors.TextDim,
                                         fontSize = 12.5.sp,
                                         fontFamily = FontFamily.Monospace

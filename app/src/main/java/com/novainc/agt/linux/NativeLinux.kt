@@ -66,6 +66,125 @@ class NativeLinux(
 
     val bashPath: String = File(binDir, "bash").absolutePath
 
+    enum class BootstrapStage {
+        NOT_STARTED, DOWNLOADING, VERIFYING, EXTRACTING,
+        VERIFYING_READY, READY, FAILED, NOT_SHIPPED
+    }
+
+    data class BootstrapState(
+        val stage: BootstrapStage,
+        val percent: Int,
+        val message: String,
+        val missingPaths: List<String> = emptyList(),
+        val bytesHeld: Long = 0L,
+        val bytesTotal: Long = 0L
+    )
+
+    /** Create every directory a shell spawn names, before any
+     * shell, desk setup or deployment process can ask for it.
+     * The 1.7.41 Infinix loop was chdir home ENOENT plus exec
+     * bash ENOENT while bootstrap was still installing: home
+     * was only created after a successful install. */
+    fun ensureBaseDirs() {
+        homeDir.mkdirs()
+        File(homeDir, ".local/bin").mkdirs()
+        File(homeDir, "bin").mkdirs()
+        prefixDir.mkdirs()
+        binDir.mkdirs()
+        libDir.mkdirs()
+        tmpDir.mkdirs()
+        addonsBinDir.mkdirs()
+        addonsLibDir.mkdirs()
+    }
+
+    fun requiredBootstrapPaths(
+        arch: DeviceArch? = deviceArch()
+    ): List<String> = when (arch) {
+        DeviceArch.ARMV7 -> listOf(
+            "bin/bash", "bin/sh", "bin/pkg", "bin/agt-distro",
+            "usr/bin/bash", "usr/bin/python3.12", "usr/bin/node",
+            "lib/ld-musl-armhf.so.1", "etc/profile",
+            "etc/agt-shell/armv7-env.sh", "etc/tls/cert.pem", "tmp"
+        )
+        DeviceArch.ARM64 -> listOf(
+            "bin/bash", "bin/busybox", "bin/pkg",
+            "bin/agt-distro", "etc/profile", "etc/tls/cert.pem", "tmp"
+        )
+        else -> emptyList()
+    }
+
+    fun missingBootstrapPaths(
+        root: File = prefixDir,
+        arch: DeviceArch? = deviceArch()
+    ): List<String> = requiredBootstrapPaths(arch).filter { rel ->
+        val f = File(root, rel)
+        !f.exists() || (rel == "tmp" && !f.isDirectory) ||
+            ((rel.startsWith("bin/") || rel == "usr/bin/bash" ||
+                rel == "lib/ld-musl-armhf.so.1") && !f.canExecute())
+    }
+
+    /** Exact shell spawn preflight. Empty means cwd, exec path,
+     * real bash and musl loader all stand on disk. */
+    fun shellPreflightMissing(workdir: File = homeDir): List<String> {
+        ensureBaseDirs()
+        if (!workdir.exists()) workdir.mkdirs()
+        val missing = mutableListOf<String>()
+        if (!workdir.isDirectory) missing += workdir.absolutePath
+        missing += missingBootstrapPaths().map {
+            File(prefixDir, it).absolutePath
+        }
+        return missing.distinct()
+    }
+
+    fun bootstrapState(
+        installing: Boolean = false,
+        percent: Int = 0,
+        message: String = ""
+    ): BootstrapState {
+        ensureBaseDirs()
+        bootstrapNotShippedMessage()?.let {
+            return BootstrapState(
+                BootstrapStage.NOT_SHIPPED, 0, it,
+                missingBootstrapPaths()
+            )
+        }
+        val missing = missingBootstrapPaths()
+        if (isInstalled() && missing.isEmpty()) {
+            return BootstrapState(
+                BootstrapStage.READY, 100,
+                "Linux bootstrap ready", emptyList()
+            )
+        }
+        if (installing) {
+            val stage = when {
+                percent < 55 -> BootstrapStage.DOWNLOADING
+                percent < 60 -> BootstrapStage.VERIFYING
+                percent < 90 -> BootstrapStage.EXTRACTING
+                else -> BootstrapStage.VERIFYING_READY
+            }
+            return BootstrapState(
+                stage, percent.coerceIn(0, 99),
+                message.ifEmpty { "Setting up Linux" }, missing
+            )
+        }
+        if (message.startsWith("Install failed") ||
+            message.startsWith("Linux repair failed")) {
+            return BootstrapState(
+                BootstrapStage.FAILED, percent.coerceIn(0, 99),
+                message, missing
+            )
+        }
+        return BootstrapState(
+            BootstrapStage.NOT_STARTED, percent.coerceIn(0, 99),
+            message.ifEmpty {
+                if (missing.isEmpty()) "Linux setup has not finished"
+                else "Linux setup incomplete, missing " +
+                    missing.joinToString(", ")
+            },
+            missing
+        )
+    }
+
     /** This phone CPU family, from its supported ABI list in
      * its own preference order. Null outside the installable
      * set. */
@@ -173,7 +292,8 @@ class NativeLinux(
                     "space, then retry."
             )
         }
-        onProgress(3, "Downloading Linux for " + arch.abi)
+        onProgress(5, "Downloading Linux for " + arch.abi +
+            " (0 of " + entry.sizeBytes + " bytes, 0%)")
         val downloader = BootstrapDownloader(
             BootstrapDownloader.httpTransport()
         )
@@ -182,11 +302,13 @@ class NativeLinux(
             File(context.filesDir, "bootstrap-packs")
         ) { held, total ->
             if (total > 0L) {
+                val pct = (held * 100 / total).toInt()
+                    .coerceIn(0, 100)
                 onProgress(
-                    3 + (held * 2 / total).toInt().coerceIn(0, 2),
+                    5 + (held * 50 / total).toInt().coerceIn(0, 50),
                     "Downloading Linux for " + arch.abi +
-                        " (" + held / 1_000_000 + " of " +
-                        total / 1_000_000 + " MB)"
+                        " (" + held + " of " + total +
+                        " bytes, " + pct + "%)"
                 )
             }
         }
@@ -206,8 +328,7 @@ class NativeLinux(
     fun isInstalled(): Boolean {
         if (!markerFile.exists()) return false
         if (store.loadSettings().rootfsVersion != AgtConfig.BOOTSTRAP_VERSION) return false
-        val bash = File(binDir, "bash")
-        return bash.exists() && bash.canExecute()
+        return missingBootstrapPaths().isEmpty()
     }
 
     /**
@@ -219,13 +340,25 @@ class NativeLinux(
      * rootfsVersion field (kept name; it now names the installed
      * Linux bundle, bootstrap instead of rootfs).
      */
-    fun install(onProgress: (Int, String) -> Unit): Result<Unit> {
+    fun install(
+        onProgress: (Int, String) -> Unit,
+        forceRepair: Boolean = false
+    ): Result<Unit> {
         return try {
+            ensureBaseDirs()
+            if (forceRepair) {
+                // Repair preserves node identity, family
+                // pairing, settings, home and deployments.
+                // Only bootstrap proof is withdrawn until the
+                // signed pack verifies ready again.
+                try { markerFile.delete() } catch (e: Exception) { }
+                stagingDir.deleteRecursively()
+            }
             // The packaged bootstrap is verified against its pin
             // before a single file lands: a corrupted or swapped
             // asset fails the install in the open instead of
             // extracting a Linux that half works.
-            onProgress(2, "Checking the packaged Linux")
+            onProgress(2, "Verifying signed Linux pack")
             val arch = deviceArch()
                 ?: return Result.failure(IllegalStateException(
                     bootstrapNotShippedMessage()
@@ -260,10 +393,21 @@ class NativeLinux(
                         ?: "Linux bootstrap is not shipped for this phone yet."
                 ))
             }
-            onProgress(5, "Unpacking the built-in Linux tools")
+            onProgress(58, "Verifying Linux pack checksum")
+            onProgress(60, "Extracting Linux pack")
             stagingDir.deleteRecursively()
             stagingDir.mkdirs()
             val symlinks = mutableListOf<Pair<String, String>>()
+            var totalEntries = 0
+            java.io.ByteArrayInputStream(assetBytes).use { raw ->
+                ZipInputStream(raw).use { zip ->
+                    while (zip.nextEntry != null) {
+                        totalEntries++
+                        zip.closeEntry()
+                    }
+                }
+            }
+            var doneEntries = 0
             java.io.ByteArrayInputStream(assetBytes).use { raw ->
                 ZipInputStream(raw).use { zip ->
                     val buffer = ByteArray(8192)
@@ -289,14 +433,42 @@ class NativeLinux(
                             }
                         }
                         zip.closeEntry()
+                        doneEntries++
+                        if (totalEntries > 0 &&
+                            (doneEntries % 100 == 0 ||
+                                doneEntries == totalEntries)) {
+                            onProgress(
+                                60 + (doneEntries * 25 / totalEntries)
+                                    .coerceIn(0, 25),
+                                "Extracting Linux pack (" +
+                                    doneEntries + " of " +
+                                    totalEntries + " entries)"
+                            )
+                        }
                     }
                 }
             }
-            onProgress(60, "Linking the tool names")
+            onProgress(86, "Linking Linux tool names")
+            val linkFailures = mutableListOf<String>()
             for ((linkTarget, linkPath) in symlinks) {
                 val link = File(stagingDir, linkPath)
                 link.parentFile?.mkdirs()
-                try { Os.symlink(linkTarget, link.absolutePath) } catch (e: Exception) { }
+                try {
+                    if (link.exists() ||
+                        java.nio.file.Files.isSymbolicLink(link.toPath())) {
+                        link.delete()
+                    }
+                    Os.symlink(linkTarget, link.absolutePath)
+                } catch (e: Exception) {
+                    linkFailures += linkPath + " -> " + linkTarget +
+                        " (" + (e.message ?: e.javaClass.simpleName) + ")"
+                }
+            }
+            if (linkFailures.isNotEmpty()) {
+                throw IllegalStateException(
+                    "Linux pack link extraction failed: " +
+                        linkFailures.take(8).joinToString(", ")
+                )
             }
             // Executables and libraries get their exec bit here,
             // not from zip metadata: bin/ and lib/ are runnable by
@@ -304,20 +476,39 @@ class NativeLinux(
             stagingDir.walkTopDown().forEach { f ->
                 if (f.isFile) {
                     val rel = f.relativeTo(stagingDir).path
-                    if (rel.startsWith("bin/") || rel.startsWith("lib/")) {
+                    if (isExecutableBootstrapPath(rel)) {
                         try { Os.chmod(f.absolutePath, 493) } catch (e: Exception) { }
                     }
                 }
             }
+            ensureBaseDirs()
+            File(stagingDir, "tmp").mkdirs()
+            val stagingMissing = missingBootstrapPaths(stagingDir, arch)
+            if (stagingMissing.isNotEmpty()) {
+                throw IllegalStateException(
+                    "Linux pack extracted incomplete, missing " +
+                        stagingMissing.joinToString(", ") +
+                        ". Nothing was marked ready."
+                )
+            }
             File(stagingDir, ".agt-bootstrap")
                 .writeText(AgtConfig.BOOTSTRAP_VERSION + "\n")
-            onProgress(85, "Moving Linux into place")
+            onProgress(92, "Moving Linux into place")
             mergeBootstrapIntoPrefix(stagingDir, prefixDir)
             stagingDir.deleteRecursively()
-            tmpDir.mkdirs()
-            homeDir.mkdirs()
+            ensureBaseDirs()
+            val liveMissing = missingBootstrapPaths(prefixDir, arch)
+            if (liveMissing.isNotEmpty()) {
+                try { markerFile.delete() } catch (e: Exception) { }
+                throw IllegalStateException(
+                    "Linux install incomplete, missing " +
+                        liveMissing.joinToString(", ") +
+                        ". Tap Repair Linux to reextract the signed pack."
+                )
+            }
+            onProgress(98, "Verifying Linux shell paths")
             store.updateSettings { s -> s.copy(rootfsVersion = AgtConfig.BOOTSTRAP_VERSION) }
-            onProgress(100, "Linux tools installed")
+            onProgress(100, "Linux bootstrap ready")
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -507,6 +698,13 @@ class NativeLinux(
             return RunResult(126, "", message + "\n")
         }
         val dir = resolveWorkdir(workdir)
+        val missing = shellPreflightMissing(dir)
+        if (missing.isNotEmpty()) {
+            return RunResult(126, "",
+                "Linux shell not ready, missing " +
+                    missing.joinToString(", ") +
+                    ". Setup or Repair Linux must finish first.\n")
+        }
         val pb = ProcessBuilder(bashPath, "-c", command)
         pb.directory(dir)
         val pbEnv = pb.environment()
@@ -595,6 +793,14 @@ class NativeLinux(
         bootstrapNotShippedMessage()?.let { message ->
             throw IllegalStateException(message)
         }
+        val missing = shellPreflightMissing(workdir)
+        if (missing.isNotEmpty()) {
+            throw IllegalStateException(
+                "Linux shell not ready, missing " +
+                    missing.joinToString(", ") +
+                    ". Setup or Repair Linux must finish first."
+            )
+        }
         val pb = ProcessBuilder(bashPath, "-c", command)
         pb.directory(workdir)
         val pbEnv = pb.environment()
@@ -635,6 +841,14 @@ class NativeLinux(
     }
 
     private fun startShellProcess(workdir: File): ShellProcess {
+        val missing = shellPreflightMissing(workdir)
+        if (missing.isNotEmpty()) {
+            throw IllegalStateException(
+                "Linux shell not ready, missing " +
+                    missing.joinToString(", ") +
+                    ". Setup or Repair Linux must finish first."
+            )
+        }
         return NativePty.create(
             cmd = bashPath,
             argv = listOf(bashPath, "-l"),
@@ -715,6 +929,28 @@ class NativeLinux(
     }
 
     companion object {
+        internal fun isExecutableBootstrapPath(rel: String): Boolean =
+            rel.startsWith("bin/") || rel.startsWith("lib/") ||
+                rel.startsWith("libexec/") ||
+                rel.startsWith("usr/bin/") ||
+                rel.startsWith("usr/sbin/") ||
+                rel.startsWith("usr/libexec/") ||
+                rel.startsWith("usr/lib/apt/methods/")
+
+        internal fun requiredPathsForAbi(abi: String): List<String> =
+            when (abi) {
+                "armeabi-v7a" -> listOf(
+                    "bin/bash", "bin/sh", "bin/pkg", "bin/agt-distro",
+                    "usr/bin/bash", "usr/bin/python3.12", "usr/bin/node",
+                    "lib/ld-musl-armhf.so.1", "etc/profile",
+                    "etc/agt-shell/armv7-env.sh", "etc/tls/cert.pem", "tmp"
+                )
+                "arm64-v8a" -> listOf(
+                    "bin/bash", "bin/busybox", "bin/pkg",
+                    "bin/agt-distro", "etc/profile", "etc/tls/cert.pem", "tmp"
+                )
+                else -> emptyList()
+            }
         /**
          * Merge a verified bootstrap staging tree into the live
          * prefix without deleting or downgrading installed
@@ -784,8 +1020,7 @@ class NativeLinux(
                         createLink(target, tmp)
                     } else {
                         src.copyTo(tmp, overwrite = true)
-                        if (rel.startsWith("bin/") || rel.startsWith("lib/") ||
-                            rel.startsWith("libexec/")) {
+                        if (isExecutableBootstrapPath(rel)) {
                             makeExecutable(tmp)
                         }
                     }
@@ -799,9 +1034,7 @@ class NativeLinux(
                             tmp.delete()
                         } else {
                             tmp.copyTo(dest, overwrite = true)
-                            if (rel.startsWith("bin/") ||
-                                rel.startsWith("lib/") ||
-                                rel.startsWith("libexec/")) {
+                            if (isExecutableBootstrapPath(rel)) {
                                 makeExecutable(dest)
                             }
                             tmp.delete()
