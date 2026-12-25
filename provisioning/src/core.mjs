@@ -31,6 +31,18 @@
 // An unknown node with no invite gets a pending registration and
 // nothing else. It receives no Firebase key and no tunnel until
 // a family node approves it or it presents a valid invite.
+//
+// The mother phone stands separate. Its public key and
+// fingerprint may be pinned in issuer config as the family
+// trust root. A pinned mother can sign enrollment invites and
+// approvals without ever registering as a node here, so it
+// receives no issuer hostname, no issuer tunnel and no
+// Firebase key from this service, and its own tunnel and
+// address stay untouched. Every fleet phone still activates
+// under its own identity and hostname. An invite from any
+// other unregistered signer is the wrong mother and is
+// refused. A revoked mother marker in the registry ends
+// mother signed invites and approvals at once.
 
 export const REQUEST_SCHEME = "AGT_NODE_ACTIVATION_1";
 export const INVITE_SCHEME = "AGT_FAMILY_INVITE_1";
@@ -41,7 +53,7 @@ export const PENDING_SCHEME = "AGT_FAMILY_PENDING_1";
 
 export const DASHBOARD_PORT = 18790;
 export const INTAKE_PORT = 18791;
-export const HOSTNAME_SUFFIX = "-agt.novamail.store";
+export const HOSTNAME_SUFFIX = ".novamail.store";
 export const MAX_CLOCK_SKEW_SEC = 300;
 export const MAX_INVITE_LIFE_SEC = 3600;
 export const NONCE_TTL_SEC = 900;
@@ -57,7 +69,7 @@ const FAMILY_ID = /^[A-Za-z0-9_]{8,64}$/;
  * of a SHA-256 fingerprint make accidental collision negligible,
  * and the registry still checks ownership before assigning. */
 export function labelForFingerprint(fingerprint, length = 12) {
-  return "n" + fingerprint.slice(0, length);
+  return "agt-" + fingerprint.slice(0, length);
 }
 
 export function hostnameForLabel(label) {
@@ -65,7 +77,7 @@ export function hostnameForLabel(label) {
 }
 
 export function isNodeHostname(hostname) {
-  return /^n[0-9a-f]{12,60}-agt\.novamail\.store$/.test(hostname || "");
+  return /^agt-[0-9a-f]{12,60}\.novamail\.store$/.test(hostname || "");
 }
 
 /** Ingress for one node tunnel. The dashboard owns the hostname.
@@ -287,6 +299,42 @@ async function activeAnswer(deps, node, req, nowSec) {
   return { status: 200, body: await signAnswer(deps, answer) };
 }
 
+/** The pinned mother trust root from issuer config, or null
+ * when this deployment has not pinned one. Public identity
+ * only. The mother private key never leaves the mother phone. */
+function pinnedMother(deps) {
+  const config = deps.config || {};
+  if (
+    !HEX64.test(config.motherFingerprint || "") ||
+    typeof config.motherPublicKey !== "string" ||
+    config.motherPublicKey.length < 40 ||
+    config.motherPublicKey.length > 64 ||
+    !B64.test(config.motherPublicKey)
+  ) {
+    return null;
+  }
+  return {
+    fingerprint: config.motherFingerprint,
+    publicKey: config.motherPublicKey,
+  };
+}
+
+async function isRevoked(deps, fingerprint) {
+  return Boolean(await deps.store.get(`revoked:${fingerprint}`));
+}
+
+/** Claim the one family this issuer serves, or confirm the
+ * claim already standing. The first valid mother invite or
+ * mother approval names the family. Every later invite and
+ * approval must name that same family. Returns false on a
+ * family mismatch. */
+async function claimFamily(deps, familyId, nowSec) {
+  const standing = await deps.store.get("family:main");
+  if (standing) return standing.familyId === familyId;
+  await deps.store.put("family:main", { familyId, createdAt: nowSec });
+  return true;
+}
+
 async function checkInvite(deps, req, nowSec) {
   const invite = req.invite;
   if (!invite || typeof invite !== "object") return "no invite";
@@ -295,8 +343,18 @@ async function checkInvite(deps, req, nowSec) {
   if (invite.inviteeFingerprint && !HEX64.test(invite.inviteeFingerprint)) {
     return "bad invite";
   }
+  if (
+    typeof invite.nonce !== "string" ||
+    invite.nonce.length < 16 ||
+    invite.nonce.length > 64 ||
+    !B64.test(invite.nonce) ||
+    typeof invite.signature !== "string" ||
+    invite.signature.length < 80
+  ) {
+    return "bad invite";
+  }
   if (!Number.isInteger(invite.expiresAt)) return "bad invite";
-  if (invite.expiresAt < nowSec) return "invite expired";
+  if (invite.expiresAt <= nowSec) return "invite expired";
   if (invite.expiresAt - nowSec > MAX_INVITE_LIFE_SEC) return "bad invite";
   if (
     invite.inviteeFingerprint &&
@@ -304,17 +362,47 @@ async function checkInvite(deps, req, nowSec) {
   ) {
     return "invite names another node";
   }
+  if (invite.inviterFingerprint === req.fingerprint) {
+    return "invite names itself";
+  }
+  if (await isRevoked(deps, req.fingerprint)) return "node revoked";
+  if (await isRevoked(deps, invite.inviterFingerprint)) {
+    return "inviter revoked";
+  }
+  const mother = pinnedMother(deps);
+  const fromMother =
+    mother && invite.inviterFingerprint === mother.fingerprint;
   const inviter = await deps.store.get(`node:${invite.inviterFingerprint}`);
-  if (!inviter || inviter.status !== "active") return "inviter not active";
-  if (inviter.familyId !== invite.familyId) return "invite family mismatch";
+  let inviterPublicKey = null;
+  if (inviter && inviter.status === "revoked") return "inviter revoked";
+  if (inviter && inviter.status === "active") {
+    if (inviter.familyId !== invite.familyId) {
+      return "invite family mismatch";
+    }
+    inviterPublicKey = inviter.publicKey;
+  } else if (fromMother) {
+    const standing = await deps.store.get("family:main");
+    if (standing && standing.familyId !== invite.familyId) {
+      return "invite family mismatch";
+    }
+    inviterPublicKey = mother.publicKey;
+  } else if (mother) {
+    return "wrong mother";
+  } else {
+    return "inviter not active";
+  }
   const ok = await deps.crypto.verify(
-    inviter.publicKey,
+    inviterPublicKey,
     canonicalInvite(invite),
     invite.signature || ""
   );
   if (!ok) return "invite signature refused";
-  const usedKey = `invite-used:${invite.nonce}`;
+  const usedKey =
+    `invite-used:${invite.inviterFingerprint}:${invite.nonce}`;
   if (await deps.store.get(usedKey)) return "invite already used";
+  if (fromMother && !(await claimFamily(deps, invite.familyId, nowSec))) {
+    return "invite family mismatch";
+  }
   await deps.store.put(usedKey, { by: req.fingerprint }, MAX_INVITE_LIFE_SEC + 600);
   return null;
 }
@@ -357,6 +445,16 @@ export async function handleActivate(deps, req, meta = {}) {
   const existing = await deps.store.get(`node:${req.fingerprint}`);
   if (existing && existing.status === "revoked") {
     return fail(403, "node revoked");
+  }
+  if (await isRevoked(deps, req.fingerprint)) {
+    return fail(403, "node revoked");
+  }
+  const mother = pinnedMother(deps);
+  if (mother && req.fingerprint === mother.fingerprint) {
+    // The mother stands separate. This service never seats it
+    // on an issuer hostname or tunnel and never mints its
+    // Firebase key. It only signs invites and approvals.
+    return fail(403, "mother phone stands separate");
   }
   if (existing && existing.status === "active") {
     if (existing.publicKey !== req.publicKey) {
@@ -468,6 +566,31 @@ async function signedFamilyNode(deps, fingerprint, publicKeyHint) {
   return node;
 }
 
+/** Who may approve, list pending and revoke: an active family
+ * node in the named family, or the pinned mother for the
+ * claimed family, or for the family its first approval is
+ * about to claim. A revoked signer holds no authority. The
+ * mother result is synthetic and is never stored as a node. */
+async function signedFamilyAuthority(deps, fingerprint, familyId) {
+  if (await isRevoked(deps, fingerprint)) return null;
+  const node = await signedFamilyNode(deps, fingerprint);
+  if (node) {
+    return node.familyId === familyId ? node : null;
+  }
+  const mother = pinnedMother(deps);
+  if (!mother || fingerprint !== mother.fingerprint) return null;
+  const standing = await deps.store.get("family:main");
+  if (standing && standing.familyId !== familyId) return null;
+  return {
+    fingerprint: mother.fingerprint,
+    publicKey: mother.publicKey,
+    familyId,
+    role: "admin",
+    status: "active",
+    mother: true,
+  };
+}
+
 /** A family node approves a pending registration. The approval
  * is signed by the approving node key, so the issuer never has
  * to trust a session or a password for this decision. */
@@ -484,9 +607,18 @@ export async function handleApprove(deps, req) {
     return fail(400, "bad request shape");
   }
   if (!freshEnough(req.issuedAt, nowSec)) return fail(400, "stale request");
-  const approver = await signedFamilyNode(deps, req.approverFingerprint);
-  if (!approver || approver.familyId !== req.familyId) {
+  const approver = await signedFamilyAuthority(
+    deps, req.approverFingerprint, req.familyId
+  );
+  if (!approver) {
     return fail(403, "approver not in family");
+  }
+  const mother = pinnedMother(deps);
+  if (mother && req.subjectFingerprint === mother.fingerprint) {
+    return fail(403, "mother phone stands separate");
+  }
+  if (await isRevoked(deps, req.subjectFingerprint)) {
+    return fail(403, "node revoked");
   }
   const ok = await deps.crypto.verify(
     approver.publicKey,
@@ -499,6 +631,9 @@ export async function handleApprove(deps, req) {
   }
   const pending = await deps.store.get(`pending:${req.subjectFingerprint}`);
   if (!pending) return fail(404, "no such pending node");
+  if (!(await claimFamily(deps, req.familyId, nowSec))) {
+    return fail(403, "approver not in family");
+  }
   const node = {
     fingerprint: pending.fingerprint,
     publicKey: pending.publicKey,
@@ -535,8 +670,10 @@ export async function handlePending(deps, req) {
     return fail(400, "bad request shape");
   }
   if (!freshEnough(req.issuedAt, nowSec)) return fail(400, "stale request");
-  const requester = await signedFamilyNode(deps, req.requesterFingerprint);
-  if (!requester || requester.familyId !== req.familyId) {
+  const requester = await signedFamilyAuthority(
+    deps, req.requesterFingerprint, req.familyId
+  );
+  if (!requester) {
     return fail(403, "requester not in family");
   }
   const ok = await deps.crypto.verify(
@@ -562,10 +699,14 @@ export async function handlePending(deps, req) {
   };
 }
 
-/** Revoke a node. Admin only. Renewal stops at once, which ends
- * Firebase access inside the hour, and the tunnel ingress and
- * DNS are torn down through the provisioning adapter so the
- * dashboard address dies with the membership. */
+/** Revoke a node. Admin only, mother included as admin while
+ * standing separate. Renewal stops at once, which ends
+ * Firebase access inside the hour, and the node tunnel is
+ * removed through the provisioning adapter. The DNS record
+ * is never deleted here. It stands until the owner
+ * personally names the exact deletion. The hostname claim
+ * also stands, marked revoked, so no other node can be
+ * seated on that address. */
 export async function handleRevoke(deps, req) {
   const nowSec = deps.nowSec();
   if (
@@ -579,9 +720,15 @@ export async function handleRevoke(deps, req) {
     return fail(400, "bad request shape");
   }
   if (!freshEnough(req.issuedAt, nowSec)) return fail(400, "stale request");
-  const admin = await signedFamilyNode(deps, req.adminFingerprint);
-  if (!admin || admin.familyId !== req.familyId || admin.role !== "admin") {
+  const admin = await signedFamilyAuthority(
+    deps, req.adminFingerprint, req.familyId
+  );
+  if (!admin || admin.role !== "admin") {
     return fail(403, "admin only");
+  }
+  const mother = pinnedMother(deps);
+  if (mother && req.subjectFingerprint === mother.fingerprint) {
+    return fail(400, "mother cannot be revoked here");
   }
   if (req.subjectFingerprint === req.adminFingerprint) {
     return fail(400, "admin cannot revoke itself");
@@ -600,8 +747,15 @@ export async function handleRevoke(deps, req) {
   subject.status = "revoked";
   subject.revokedAt = nowSec;
   await deps.store.put(`node:${subject.fingerprint}`, subject);
+  await deps.store.put(`revoked:${subject.fingerprint}`, {
+    at: nowSec,
+    by: req.adminFingerprint,
+  });
   if (subject.hostname) {
-    await deps.store.delete(`host:${subject.hostname}`);
+    await deps.store.put(`host:${subject.hostname}`, {
+      fingerprint: subject.fingerprint,
+      revoked: true,
+    });
   }
   await deps.provision.removeNode(subject);
   return { status: 200, body: { revoked: subject.fingerprint } };

@@ -46,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +67,8 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import com.google.zxing.qrcode.QRCodeWriter
+import com.novainc.agt.activation.FleetEnrollment
+import com.novainc.agt.activation.NodeActivation
 import com.novainc.agt.core.AgtRuntime
 import com.novainc.agt.mesh.JoinedPeer
 import com.novainc.agt.mesh.CoreMeshPairingPort
@@ -75,32 +78,50 @@ import com.novainc.agt.mesh.MeshTrustLevel
 import java.security.SecureRandom
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Family pairing inside Extension. Show this phone code, or
- * scan the code on a peer device, then pick a trust level and
- * confirm before that peer joins.
+ * Join fleet, inside Extension and Settings. The mother phone
+ * stands separate with its own tunnel and address. Every fleet
+ * phone joins under its own identity and gets its own tunnel,
+ * its own address and its own Firebase key from the activation
+ * issuer. No fleet phone ever shares the mother subdomain.
  *
- * The strict rule of this screen: AGT family pairing codes are
- * the only codes it reads. Every other code is refused in plain
- * words. No code is ever opened as a link, no code is sent to
- * any outside service, and camera frames stay on this phone.
- * Scanning alone joins nothing. The join happens only at the
- * confirm tap, through [MeshPairingPort].
+ * The road on screen: the joining phone shows its code, the
+ * mother phone scans it and confirms family trust, the mother
+ * phone then shows a one time enrollment code bound to that
+ * joining phone, and the joining phone scans that code and
+ * confirms the mother fingerprint. Only then is the invite
+ * stored and activation asked to run.
+ *
+ * The strict rule of this screen: AGT family pairing codes and
+ * AGT Join fleet enrollment codes are the only codes it reads.
+ * Every other code is refused in plain words. No code is ever
+ * opened as a link and camera frames stay on this phone.
+ * Scanning alone joins nothing.
  */
 
 private sealed class PairingStep {
     object Home : PairingStep()
     object Show : PairingStep()
     object Scan : PairingStep()
+    object ScanEnroll : PairingStep()
     data class Confirm(val peer: MeshPairingPayload.Peer) : PairingStep()
-    data class Refused(val message: String) : PairingStep()
+    data class ConfirmEnroll(
+        val code: FleetEnrollment.Code,
+        val raw: String
+    ) : PairingStep()
+    data class Refused(
+        val message: String,
+        val enrollRetry: Boolean = false
+    ) : PairingStep()
     data class Done(
         val peerName: String,
         val trust: MeshTrustLevel,
         val message: String,
-        val saved: Boolean
+        val saved: Boolean,
+        val enrollmentCode: String? = null
     ) : PairingStep()
 }
 
@@ -123,6 +144,12 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
                     } catch (e: Exception) {
                     }
                 }.apply { isDaemon = true }.start()
+            },
+            familyAuthority = {
+                com.novainc.agt.BuildConfig.FLAVOR_NAME ==
+                    com.novainc.agt.core.BuildGuard.FLAVOR_REDMI10C ||
+                    !runtime.store.loadSettings().nodeFamilyId
+                        .isNullOrBlank()
             }
         )
     }
@@ -152,6 +179,27 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
         }
     }
 
+    fun judgeEnroll(raw: String) {
+        when (val result = runtime.activation.previewEnrollmentCode(raw)) {
+            is FleetEnrollment.Result.Accepted ->
+                step = PairingStep.ConfirmEnroll(result.code, raw.trim())
+            is FleetEnrollment.Result.Refused ->
+                step = PairingStep.Refused(result.message, enrollRetry = true)
+        }
+    }
+
+    val settingsNow = remember(step) { runtime.store.loadSettings() }
+    val ownNow = remember(step) { port.ownIdentity() }
+    val motherFlavor = com.novainc.agt.BuildConfig.FLAVOR_NAME ==
+        com.novainc.agt.core.BuildGuard.FLAVOR_REDMI10C
+    val ownHostname = settingsNow.nodeTunnelHostname
+        ?.takeIf { NodeActivation.isOwnNodeHostname(it, ownNow.fingerprint) }
+    val canMint = motherFlavor ||
+        !settingsNow.nodeFamilyId.isNullOrBlank()
+    val mintFamilyId = settingsNow.nodeFamilyId
+        ?.takeIf { it.isNotBlank() } ?: ownNow.familyId
+    val expectedHostname = NodeActivation.expectedHostname(ownNow.fingerprint)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -172,47 +220,156 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    "Family pairing",
+                    "Join fleet",
                     color = AgtColors.TextPrimary,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    "AGT family devices only",
+                    "Mother phone and fleet phones only",
                     color = AgtColors.TextDim,
                     fontSize = 12.sp
                 )
             }
-            TintedPill("FAMILY ONLY", AgtColors.Emerald)
+            TintedPill("FLEET ONLY", AgtColors.Emerald)
         }
         Spacer(Modifier.height(18.dp))
 
         when (val current = step) {
             is PairingStep.Home -> PairingHome(
                 peers = peers,
+                motherFlavor = motherFlavor,
+                ownHostname = ownHostname,
+                expectedHostname = expectedHostname,
+                enrolled = !settingsNow.activationInvite.isNullOrBlank(),
+                issuerReady = runtime.activation.issuerConfigured(),
+                canMint = canMint,
+                mintFamilyId = mintFamilyId,
+                runtime = runtime,
                 onShow = { step = PairingStep.Show },
-                onScan = { step = PairingStep.Scan }
+                onScan = { step = PairingStep.Scan },
+                onScanEnroll = { step = PairingStep.ScanEnroll }
             )
             is PairingStep.Show -> PairingShow(port = port)
             is PairingStep.Scan -> PairingScan(
                 onCode = { judge(it) }
+            )
+            is PairingStep.ScanEnroll -> PairingScan(
+                onCode = { judgeEnroll(it) },
+                title = "Scan the enrollment code",
+                body = "Point the camera at the enrollment code " +
+                    "on the mother phone, or paste it below. It " +
+                    "works once, only for this phone, for ten " +
+                    "minutes. Nothing joins until you compare " +
+                    "the mother fingerprint and confirm.",
+                fieldLabel = "ENROLLMENT CODE"
+            )
+            is PairingStep.ConfirmEnroll -> PairingConfirmEnroll(
+                code = current.code,
+                expectedHostname = expectedHostname,
+                issuerReady = runtime.activation.issuerConfigured(),
+                onCancel = { step = PairingStep.Home },
+                onConfirm = {
+                    when (
+                        val result = runtime.activation
+                            .acceptEnrollmentCode(current.raw)
+                    ) {
+                        is FleetEnrollment.Result.Accepted -> {
+                            port.adoptFamily(result.code.familyId)
+                            step = PairingStep.Done(
+                                peerName = "This phone",
+                                trust = MeshTrustLevel.FAMILY,
+                                message = if (
+                                    runtime.activation.issuerConfigured()
+                                ) {
+                                    "Enrollment accepted. This phone " +
+                                        "is registering for its own " +
+                                        "tunnel and Firebase key. " +
+                                        "Its own address will be " +
+                                        expectedHostname + ". It " +
+                                        "never uses the mother " +
+                                        "phone address."
+                                } else {
+                                    "Enrollment accepted and " +
+                                        "stored. Activation waits " +
+                                        "for the issuer service to " +
+                                        "be deployed and its public " +
+                                        "key baked into a build. " +
+                                        "When that lands, this " +
+                                        "phone registers for its " +
+                                        "own tunnel and Firebase " +
+                                        "key at " + expectedHostname +
+                                        ". If the ten minutes pass " +
+                                        "first, scan a fresh code " +
+                                        "from the mother phone."
+                                },
+                                saved = true
+                            )
+                        }
+                        is FleetEnrollment.Result.Refused ->
+                            step = PairingStep.Refused(
+                                result.message, enrollRetry = true
+                            )
+                    }
+                }
             )
             is PairingStep.Confirm -> PairingConfirm(
                 peer = current.peer,
                 onCancel = { step = PairingStep.Home },
                 onConfirm = { trust ->
                     val outcome = port.joinPeer(current.peer, trust)
+                    val enrollment = if (
+                        outcome.saved && canMint &&
+                        trust == MeshTrustLevel.FAMILY
+                    ) {
+                        runtime.activation.mintEnrollmentCode(
+                            current.peer.fingerprint,
+                            mintFamilyId.takeIf { it.isNotBlank() }
+                        )
+                    } else {
+                        null
+                    }
                     step = PairingStep.Done(
                         peerName = current.peer.nodeName,
                         trust = trust,
-                        message = outcome.message,
-                        saved = outcome.saved
+                        message = outcome.message + when {
+                            enrollment != null ->
+                                " Show the enrollment code below " +
+                                    "to that phone now. It works " +
+                                    "once, only for that phone, " +
+                                    "for ten minutes. That phone " +
+                                    "then gets its own tunnel, " +
+                                    "its own address and its own " +
+                                    "Firebase key. It never " +
+                                    "shares this phone address."
+                            outcome.saved && canMint &&
+                                trust != MeshTrustLevel.FAMILY ->
+                                " No enrollment code was made, " +
+                                    "because only family trust " +
+                                    "joins the fleet for its own " +
+                                    "tunnel and address."
+                            outcome.saved && canMint ->
+                                " An enrollment code could not " +
+                                    "be made on this phone yet, " +
+                                    "because its family is not " +
+                                    "known here. Nothing was " +
+                                    "sent anywhere."
+                            else -> ""
+                        },
+                        saved = outcome.saved,
+                        enrollmentCode = enrollment
                     )
                 }
             )
             is PairingStep.Refused -> PairingRefused(
                 message = current.message,
-                onScanAgain = { step = PairingStep.Scan },
+                onScanAgain = {
+                    step = if (current.enrollRetry) {
+                        PairingStep.ScanEnroll
+                    } else {
+                        PairingStep.Scan
+                    }
+                },
                 onHome = { step = PairingStep.Home }
             )
             is PairingStep.Done -> PairingDone(
@@ -226,39 +383,178 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
 @Composable
 private fun PairingHome(
     peers: List<JoinedPeer>,
+    motherFlavor: Boolean,
+    ownHostname: String?,
+    expectedHostname: String,
+    enrolled: Boolean,
+    issuerReady: Boolean,
+    canMint: Boolean,
+    mintFamilyId: String,
+    runtime: AgtRuntime,
     onShow: () -> Unit,
-    onScan: () -> Unit
+    onScan: () -> Unit,
+    onScanEnroll: () -> Unit
 ) {
     AgtCard {
         Text(
-            "Pair inside your family",
+            "Choose how this phone stands",
             color = AgtColors.TextPrimary,
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "Show this phone code to another AGT family device, " +
-                "or scan the code that device shows you. This " +
-                "screen reads AGT family pairing codes and " +
-                "nothing else. Any other code is refused in " +
-                "plain words. Nothing is opened and nothing is " +
-                "sent to an outside service.",
+            "Create my fleet: this phone becomes the mother " +
+                "for your own fleet. Public addresses need " +
+                "your own domain, Cloudflare account, tunnel " +
+                "issuer credentials and Firebase project, or " +
+                "a Nova hosted activation account. No owner " +
+                "mother token, address or issuer secret rides " +
+                "inside the Universal app.\n\n" +
+                "Join existing fleet: scan the mother phone " +
+                "invite. The mother approves this phone, then " +
+                "the issuer gives this phone its own " +
+                "agt address, tunnel token and Firebase key. " +
+                "The invite code works once and expires. It " +
+                "is never the permanent address.\n\n" +
+                "Standalone this phone only: shell, desk and " +
+                "deployments work on this phone and local " +
+                "network or poll roads. No public subdomain " +
+                "exists until cloud setup is added.\n\n" +
+                "Mother is a role the owner chooses, usually " +
+                "the strongest phone. It is not locked to one " +
+                "hardware model. One Universal app serves " +
+                "every fleet phone, with no rebuild per phone.",
+            color = AgtColors.TextDim,
+            fontSize = 13.sp
+        )
+    }
+    Spacer(Modifier.height(14.dp))
+    AgtCard {
+        Text(
+            when {
+                ownHostname != null -> "This phone is in the fleet"
+                motherFlavor -> "Mother phone"
+                enrolled -> "Enrollment stored on this phone"
+                else -> "Join this phone to the fleet"
+            },
+            color = AgtColors.TextPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            when {
+                ownHostname != null ->
+                    "This phone answers as " + ownHostname +
+                        " on its own tunnel, with its own " +
+                        "Firebase key. Add another phone by " +
+                        "scanning the code it shows in Join " +
+                        "fleet, then show it the enrollment " +
+                        "code made here."
+                motherFlavor ->
+                    "This mother phone stands separate with " +
+                        "its own tunnel and address. It never " +
+                        "shares them. To add a fleet phone, " +
+                        "open Join fleet on that phone, scan " +
+                        "the code it shows here, confirm " +
+                        "family trust, then show that phone " +
+                        "the one time enrollment code made " +
+                        "here. That phone then gets its own " +
+                        "tunnel, address and Firebase key."
+                enrolled ->
+                    "The mother phone enrollment code is " +
+                        "stored here. " + if (issuerReady) {
+                            "This phone is registering for " +
+                                "its own tunnel and Firebase " +
+                                "key. Its own address will " +
+                                "be " + expectedHostname + "."
+                        } else {
+                            "Activation waits for the issuer " +
+                                "service to be deployed and " +
+                                "its public key baked into a " +
+                                "build. When that lands, this " +
+                                "phone registers for its own " +
+                                "tunnel and Firebase key at " +
+                                expectedHostname + ". If the " +
+                                "code life passes first, scan " +
+                                "a fresh code from the mother " +
+                                "phone."
+                        } + " It never uses the mother " +
+                        "phone tunnel or address."
+                else ->
+                    "Tap Join fleet and show this phone code " +
+                        "to the mother phone. The mother " +
+                        "phone scans it, confirms family " +
+                        "trust, and shows back a one time " +
+                        "enrollment code made only for this " +
+                        "phone. Scan that code here and " +
+                        "confirm the mother fingerprint. " +
+                        "This phone then gets its own " +
+                        "tunnel, its own address " +
+                        expectedHostname + " and its own " +
+                        "Firebase key. It never uses the " +
+                        "mother phone tunnel or address."
+            },
             color = AgtColors.TextDim,
             fontSize = 13.sp
         )
         Spacer(Modifier.height(16.dp))
-        GoldIconButton(
-            IconKind.Shield,
-            "Show my code",
-            onClick = onShow,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(10.dp))
-        GhostButton(
-            "Scan a peer code",
-            onClick = onScan,
-            modifier = Modifier.fillMaxWidth()
+        if (motherFlavor || ownHostname != null) {
+            GoldIconButton(
+                IconKind.Shield,
+                "Add a phone to the fleet",
+                onClick = onScan,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(10.dp))
+            GhostButton(
+                "Show my code",
+                onClick = onShow,
+                modifier = Modifier.fillMaxWidth()
+            )
+        } else {
+            GoldIconButton(
+                IconKind.Shield,
+                "Join fleet",
+                onClick = onShow,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(10.dp))
+            GhostButton(
+                "Scan enrollment code from mother phone",
+                onClick = onScanEnroll,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(10.dp))
+            GhostButton(
+                "Scan a peer code",
+                onClick = onScan,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (!issuerReady && ownHostname == null) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Issuer state: not deployed in this build " +
+                    "yet. Pairing and enrollment codes work " +
+                    "on the phones now. The own tunnel, " +
+                    "address and Firebase key land when the " +
+                    "issuer service is deployed with its " +
+                    "Cloudflare and Firebase credentials " +
+                    "held there, never in this app, and its " +
+                    "public key is baked into a build.",
+                color = AgtColors.Amber,
+                fontSize = 12.sp
+            )
+        }
+    }
+    if (canMint) {
+        Spacer(Modifier.height(14.dp))
+        PendingApprovals(
+            runtime = runtime,
+            familyId = mintFamilyId,
+            issuerReady = issuerReady
         )
     }
     Spacer(Modifier.height(14.dp))
@@ -266,13 +562,26 @@ private fun PairingHome(
         SectionTitle("HOW IT STAYS SAFE")
         Spacer(Modifier.height(10.dp))
         SafetyLine(
-            "The code carries the device key fingerprint and " +
-                "a signature from that device."
+            "Every code carries a device key fingerprint " +
+                "and a signature from that device."
         )
-        SafetyLine("The code stops working after ten minutes.")
         SafetyLine(
-            "Scanning joins nothing. You pick the trust level " +
-                "and confirm before a peer joins."
+            "Pairing and enrollment codes stop working " +
+                "after ten minutes."
+        )
+        SafetyLine(
+            "An enrollment code works once, only for the " +
+                "one phone it names. The issuer burns it " +
+                "after one use."
+        )
+        SafetyLine(
+            "Scanning joins nothing. You compare the " +
+                "fingerprint and confirm before anything " +
+                "joins or is stored."
+        )
+        SafetyLine(
+            "No code carries a tunnel token, a Firebase " +
+                "key or the mother phone address."
         )
     }
     if (peers.isNotEmpty()) {
@@ -306,6 +615,183 @@ private fun PairingHome(
             }
             Spacer(Modifier.height(10.dp))
         }
+    }
+}
+
+/** Pending registrations the mother phone or an active fleet
+ * phone can approve, when the issuer is configured in this
+ * build. This is the second road beside the enrollment code:
+ * a joining phone with no code registers as pending, gets no
+ * secrets, and activates itself after approval here. When the
+ * issuer is not configured, this card names that plainly and
+ * asks for nothing. */
+@Composable
+private fun PendingApprovals(
+    runtime: AgtRuntime,
+    familyId: String,
+    issuerReady: Boolean
+) {
+    var pending by remember {
+        mutableStateOf<List<Pair<String, String>>>(emptyList())
+    }
+    var note by remember { mutableStateOf("") }
+    var loaded by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(issuerReady, familyId) {
+        if (issuerReady && familyId.isNotBlank()) {
+            pending = withContext(Dispatchers.IO) {
+                runtime.activation.pendingNodes(familyId)
+            }
+            loaded = true
+        }
+    }
+    AgtCard {
+        SectionTitle("WAITING FOR APPROVAL")
+        Spacer(Modifier.height(8.dp))
+        Text(
+            when {
+                !issuerReady ->
+                    "Approval opens when the issuer service " +
+                        "is deployed and its public key is " +
+                        "baked into a build. The enrollment " +
+                        "code road above works on the phones " +
+                        "now and needs no approval list."
+                familyId.isBlank() ->
+                    "This phone family is not known here " +
+                        "yet, so pending phones cannot be " +
+                        "listed. Use the enrollment code " +
+                        "road above."
+                !loaded -> "Checking for phones waiting to join."
+                pending.isEmpty() ->
+                    "No phone is waiting for approval."
+                else ->
+                    "These phones registered and wait. They " +
+                        "hold no tunnel, address or Firebase " +
+                        "key until you approve one. Compare " +
+                        "the fingerprint with that phone " +
+                        "screen first."
+            },
+            color = AgtColors.TextDim,
+            fontSize = 13.sp
+        )
+        for ((fingerprint, deviceId) in pending) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                deviceId,
+                color = AgtColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                MeshPairingPayload.fingerprintForEyes(fingerprint)
+                    .take(29),
+                color = AgtColors.TextDim,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            Spacer(Modifier.height(8.dp))
+            GoldIconButton(
+                IconKind.Check,
+                "Approve this phone",
+                onClick = {
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            runtime.activation.approveNode(
+                                fingerprint, familyId
+                            )
+                        }
+                        note = if (ok) {
+                            "Approved. That phone activates " +
+                                "itself on its next check, " +
+                                "with its own tunnel, address " +
+                                "and Firebase key."
+                        } else {
+                            "Approval did not land. Check " +
+                                "the connection and try again. " +
+                                "Nothing was approved."
+                        }
+                        if (ok) {
+                            pending = pending.filter {
+                                it.first != fingerprint
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (note.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(note, color = AgtColors.TextDim, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun PairingConfirmEnroll(
+    code: FleetEnrollment.Code,
+    expectedHostname: String,
+    issuerReady: Boolean,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val left = (code.expiresAtSec -
+        System.currentTimeMillis() / 1000).coerceAtLeast(0)
+    AgtCard {
+        TintedPill("TRUE ENROLLMENT CODE", AgtColors.Emerald)
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "Join this phone to the fleet",
+            color = AgtColors.TextPrimary,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "The mother signature checks out, this code was " +
+                "made only for this phone, and it still has " +
+                "about " + (left / 60) + " minutes of life. " +
+                "Nothing is stored yet. Compare the mother " +
+                "fingerprint below with the mother phone " +
+                "screen, then confirm. " + if (issuerReady) {
+                    "This phone then registers for its own " +
+                        "tunnel and Firebase key."
+                } else {
+                    "The code is stored ready for the issuer " +
+                        "build. The own tunnel and Firebase " +
+                        "key land when the issuer service is " +
+                        "deployed and its public key is " +
+                        "baked into a build."
+                } + " Its own address will be " +
+                expectedHostname + ". It never uses the " +
+                "mother phone tunnel or address.",
+            color = AgtColors.TextDim,
+            fontSize = 13.sp
+        )
+        Spacer(Modifier.height(14.dp))
+        SectionTitle("MOTHER FINGERPRINT")
+        Spacer(Modifier.height(6.dp))
+        Text(
+            MeshPairingPayload.fingerprintForEyes(
+                code.motherFingerprint
+            ),
+            color = AgtColors.TextPrimary,
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace
+        )
+        Spacer(Modifier.height(16.dp))
+        GoldIconButton(
+            IconKind.Check,
+            "This is my mother phone. Join fleet",
+            onClick = onConfirm,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(10.dp))
+        GhostButton(
+            "Cancel, join nothing",
+            onClick = onCancel,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
@@ -376,11 +862,13 @@ private fun PairingShow(port: MeshPairingPort) {
         Spacer(Modifier.height(4.dp))
         Text(
             if (own.familyId.isEmpty()) {
-                "Ready to join your family. Let the other " +
-                    "family device scan this code."
+                "Join fleet code for this phone. Let the " +
+                    "mother phone scan it in Join fleet. The " +
+                    "mother phone then shows back a one time " +
+                    "enrollment code made only for this phone."
             } else {
-                "Bound to your family. Only a device in the " +
-                    "same family can accept this code."
+                "Bound to your fleet family. Only a device " +
+                    "in the same family can accept this code."
             },
             color = AgtColors.TextDim,
             fontSize = 13.sp
@@ -396,7 +884,7 @@ private fun PairingShow(port: MeshPairingPort) {
                 ) {
                     Image(
                         bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "Family pairing code",
+                        contentDescription = "Join fleet code",
                         modifier = Modifier.size(248.dp)
                     )
                 }
@@ -441,6 +929,58 @@ private fun PairingShow(port: MeshPairingPort) {
             color = AgtColors.TextDim,
             fontSize = 12.sp
         )
+        if (own.familyId.isNotEmpty()) {
+            Spacer(Modifier.height(14.dp))
+            SectionTitle("PUBLIC IDENTITY FOR ISSUER SETUP")
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "On the mother phone, copy these two public " +
+                    "values into the issuer config as " +
+                    "MOTHER_FINGERPRINT and " +
+                    "MOTHER_PUBLIC_KEY. Public identity " +
+                    "only. The private key never leaves " +
+                    "this phone, and pinning it never " +
+                    "shares this phone tunnel or address.",
+                color = AgtColors.TextDim,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "MOTHER_FINGERPRINT=" + own.fingerprint,
+                color = AgtColors.TextPrimary,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "MOTHER_PUBLIC_KEY=" +
+                    NodeActivation.encode64(own.publicKey),
+                color = AgtColors.TextPrimary,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            Spacer(Modifier.height(10.dp))
+            GhostButton(
+                "Copy public identity for issuer setup",
+                onClick = {
+                    val cm = context.getSystemService(
+                        Context.CLIPBOARD_SERVICE
+                    ) as ClipboardManager
+                    cm.setPrimaryClip(
+                        ClipData.newPlainText(
+                            "AGT mother public identity",
+                            "MOTHER_FINGERPRINT=" +
+                                own.fingerprint +
+                                "\nMOTHER_PUBLIC_KEY=" +
+                                NodeActivation.encode64(
+                                    own.publicKey
+                                )
+                        )
+                    )
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         Spacer(Modifier.height(14.dp))
         Row(
             Modifier.fillMaxWidth(),
@@ -469,7 +1009,7 @@ private fun PairingShow(port: MeshPairingPort) {
                     Context.CLIPBOARD_SERVICE
                 ) as ClipboardManager
                 cm.setPrimaryClip(
-                    ClipData.newPlainText("AGT family pairing", code)
+                    ClipData.newPlainText("AGT Join fleet code", code)
                 )
                 copied = true
             },
@@ -511,7 +1051,15 @@ private fun qrBitmap(text: String, size: Int): android.graphics.Bitmap? {
 }
 
 @Composable
-private fun PairingScan(onCode: (String) -> Unit) {
+private fun PairingScan(
+    onCode: (String) -> Unit,
+    title: String = "Scan a peer code",
+    body: String = "Point the camera at the Join fleet code " +
+        "on the other AGT phone. Frames stay on this phone. " +
+        "Only an AGT family pairing code can pass, and even " +
+        "then nothing joins until you confirm the trust level.",
+    fieldLabel: String = "FAMILY PAIRING CODE"
+) {
     val context = LocalContext.current
     var granted by remember {
         mutableStateOf(
@@ -534,18 +1082,14 @@ private fun PairingScan(onCode: (String) -> Unit) {
 
     AgtCard {
         Text(
-            "Scan a peer code",
+            title,
             color = AgtColors.TextPrimary,
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "Point the camera at the family pairing code on " +
-                "the other AGT device. Frames stay on this " +
-                "phone. Only an AGT family pairing code can " +
-                "pass, and even then nothing joins until you " +
-                "confirm the trust level.",
+            body,
             color = AgtColors.TextDim,
             fontSize = 13.sp
         )
@@ -581,7 +1125,7 @@ private fun PairingScan(onCode: (String) -> Unit) {
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "Looking for a family pairing code",
+                    "Looking for the code",
                     color = AgtColors.Emerald,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
@@ -605,12 +1149,12 @@ private fun PairingScan(onCode: (String) -> Unit) {
                     if (asked) {
                         "Camera permission was not given, so " +
                             "scanning cannot start. AGT asks " +
-                            "only to read a family pairing code " +
+                            "only to read a Join fleet code " +
                             "on this screen. You can allow the " +
                             "camera, or paste a code instead."
                     } else {
                         "AGT needs the camera only to read a " +
-                            "family pairing code on this screen. " +
+                            "Join fleet code on this screen. " +
                             "Nothing is recorded and nothing is " +
                             "sent anywhere."
                     },
@@ -637,7 +1181,7 @@ private fun PairingScan(onCode: (String) -> Unit) {
             AgtField(
                 value = pasted,
                 onChange = { pasted = it },
-                label = "FAMILY PAIRING CODE",
+                label = fieldLabel,
                 singleLine = false,
                 placeholder = "Paste the code text here"
             )
@@ -651,7 +1195,7 @@ private fun PairingScan(onCode: (String) -> Unit) {
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "Pasted text is judged by the same family rule. " +
+                "Pasted text is judged by the same fleet rule. " +
                     "A link or any other code is refused and " +
                     "never opened.",
                 color = AgtColors.TextDim,
@@ -763,6 +1307,18 @@ private fun PairingConfirm(
             }
             Spacer(Modifier.height(10.dp))
         }
+        if (trust == MeshTrustLevel.FAMILY) {
+            Text(
+                "Family trust also makes the one time " +
+                    "enrollment code for that phone, so it " +
+                    "can claim its own tunnel, address and " +
+                    "Firebase key. It never shares this " +
+                    "phone address.",
+                color = AgtColors.TextDim,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(10.dp))
+        }
         Spacer(Modifier.height(6.dp))
         GoldIconButton(
             IconKind.Check,
@@ -802,7 +1358,7 @@ private fun PairingRefused(
         )
         Spacer(Modifier.height(10.dp))
         GhostButton(
-            "Back to pairing",
+            "Back to Join fleet",
             onClick = onHome,
             modifier = Modifier.fillMaxWidth()
         )
@@ -814,6 +1370,12 @@ private fun PairingDone(
     done: PairingStep.Done,
     onHome: () -> Unit
 ) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    val enrollment = done.enrollmentCode
+    val bitmap = remember(enrollment) {
+        enrollment?.let { qrBitmap(it, 720) }
+    }
     AgtCard {
         TintedPill(
             if (done.saved) "CONFIRMED" else "NOT SAVED",
@@ -832,6 +1394,63 @@ private fun PairingDone(
             color = AgtColors.TextDim,
             fontSize = 13.sp
         )
+        if (enrollment != null) {
+            Spacer(Modifier.height(16.dp))
+            SectionTitle("ENROLLMENT CODE FOR THAT PHONE")
+            Spacer(Modifier.height(10.dp))
+            Box(
+                Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (bitmap != null) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White)
+                            .padding(14.dp)
+                    ) {
+                        Image(
+                            bitmap = bitmap.asImageBitmap(),
+                            contentDescription = "Enrollment code",
+                            modifier = Modifier.size(248.dp)
+                        )
+                    }
+                } else {
+                    Text(
+                        "The code could not be drawn. Copy " +
+                            "the code text below instead.",
+                        color = AgtColors.TextDim,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "On that phone, open Join fleet and tap Scan " +
+                    "enrollment code from mother phone. This " +
+                    "code works once, only for that phone, " +
+                    "for ten minutes.",
+                color = AgtColors.TextDim,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            GhostButton(
+                if (copied) "Enrollment code copied"
+                else "Copy enrollment code text",
+                onClick = {
+                    val cm = context.getSystemService(
+                        Context.CLIPBOARD_SERVICE
+                    ) as ClipboardManager
+                    cm.setPrimaryClip(
+                        ClipData.newPlainText(
+                            "AGT enrollment code", enrollment
+                        )
+                    )
+                    copied = true
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         Spacer(Modifier.height(16.dp))
         GoldIconButton(
             IconKind.Check,

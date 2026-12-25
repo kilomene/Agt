@@ -58,27 +58,47 @@ class ShellSession(
             val startedAt = System.currentTimeMillis()
             var code = -1
             var startError: String? = null
+            var readError: String? = null
+            var current: ShellProcess? = null
             try {
                 val initialError = pendingStartError
                 if (initialError != null) {
                     pendingStartError = null
                     throw IllegalStateException(initialError)
                 }
-                val current = proc ?: starter().also { proc = it }
+                val living = proc ?: starter().also { proc = it }
+                current = living
                 // Birth size already stands on the first
                 // process. Only a keeper replacement needs
                 // the remembered size reapplied.
-                if (!firstProcess) current.resize(rows, cols)
+                if (!firstProcess) living.resize(rows, cols)
                 firstProcess = false
                 val buf = ByteArray(4096)
                 while (true) {
-                    val n = current.inputStream.read(buf)
+                    val n = living.inputStream.read(buf)
                     if (n < 0) break
                     append(String(buf, 0, n))
                 }
-                code = try { current.waitFor() } catch (e: Exception) { -1 }
+                code = try { living.waitFor() } catch (e: Exception) { -1 }
             } catch (e: Exception) {
-                startError = e.message ?: e.javaClass.simpleName
+                val living = current
+                if (living == null) {
+                    startError = e.message ?: e.javaClass.simpleName
+                } else {
+                    // The shell started and its terminal then
+                    // failed under the reader. On Linux a pty
+                    // master read fails EIO once the slave side
+                    // closes, which is how a shell killed by a
+                    // signal (the armv7 faccessat2 SIGSYS on
+                    // first external command) presented: the
+                    // old wording called it a start failure and
+                    // threw the exit code away. End whatever
+                    // may still stand, reap it, and report the
+                    // exit truthfully, signal included.
+                    readError = e.message ?: e.javaClass.simpleName
+                    try { living.destroy() } catch (ignored: Exception) { }
+                    code = try { living.waitFor() } catch (ignored: Exception) { -1 }
+                }
             }
             proc = null
             if (closed) break
@@ -86,6 +106,15 @@ class ShellSession(
             fastDeaths = if (livedMs < 3_000) fastDeaths + 1 else 0
             if (startError != null) {
                 append("\n[agt] shell could not start: $startError\n")
+            } else if (readError != null && code < 0) {
+                // A clean exit also closes the slave and can
+                // surface as EIO, so only a signal death carries
+                // the read error in its line.
+                append(
+                    "\n[agt] this shell exited (code $code, " +
+                        "signal ${-code}, terminal read failed: " +
+                        "$readError).\n"
+                )
             } else {
                 append("\n[agt] this shell exited (code $code).\n")
             }

@@ -14,7 +14,7 @@ class TunnelIdentityTest {
 
     private val sharedToken = "shared-owner-token"
     private val sharedHostname = "termux.novamail.store"
-    private val nodeHostname = "n0123456789ab-agt.novamail.store"
+    private val nodeHostname = "agt-0123456789ab.novamail.store"
 
     private fun isNodeHostname(hostname: String?): Boolean =
         hostname != null &&

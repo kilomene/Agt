@@ -41,21 +41,44 @@ admin, and the code is burned in the registry. Rotate or delete
 the secret after bootstrap for cleanliness. The burn stands
 either way.
 
-Plain vars: CF_ACCOUNT_ID and CF_ZONE_ID. One KV namespace
+Plain vars: CF_ACCOUNT_ID and CF_ZONE_ID, plus the mother
+phone public identity as MOTHER_FINGERPRINT and
+MOTHER_PUBLIC_KEY. Read both from Join fleet on the mother
+phone. They are public identity, never a private key and
+never a token. Pinning the mother lets it sign one time
+enrollment invites and pending approvals without registering
+as a node here. The issuer gives the mother no hostname, no
+tunnel and no Firebase key, and its own tunnel and address
+stay untouched. An invite from any other unregistered signer
+is refused as the wrong mother. The first valid mother
+invite or approval claims the family id the mother phone
+names, and every later one must match it. One KV namespace
 bound as REGISTRY holds the node registry, pending list, used
-invites, nonces and rate counters.
+invites, nonces, revocation markers and rate counters.
 
 ## Deploy shape
 
 Copy wrangler.toml.example to wrangler.toml, fill the account
-and KV ids, set the secrets, deploy, and route
-activate.novamail.store to the Worker. That hostname sits
-outside the managed deployment suffix on purpose, so the domain
-reconciler never touches it. Check GET /healthz answers, then
-bake the issuer public key into the app build and activate the
-first node with the bootstrap code. Every later node joins by
-signed invite or family approval, with no manual step on any
-other machine.
+and KV ids, fill the mother public identity vars, set the
+secrets, deploy, and route activate.novamail.store to the
+Worker. That hostname sits outside the managed deployment
+suffix on purpose, so the domain reconciler never touches it.
+Check GET /healthz answers, then bake the issuer public key
+into the app build. The mother phone does not activate and
+needs no bootstrap code on the pinned mother road. A fleet
+phone joins from Join fleet: the mother scans its code,
+confirms family trust, shows back the one time enrollment
+code, and the fleet phone scans and confirms it. The issuer
+then provisions that phone own tunnel, address and Firebase
+key. A phone with no code can also register as pending and
+wait for mother approval in Join fleet. The bootstrap code
+road remains only for a deployment with no pinned mother.
+No step shares the mother tunnel token or subdomain, and
+this service never deletes a DNS record. Joining creates
+only the joining node own record and never overwrites a
+record pointing elsewhere. Revocation removes that node
+own tunnel and ends renewal. Its DNS record stands until
+the owner personally names the exact deletion.
 
 ## Firebase rules the issuer assumes
 
@@ -90,7 +113,11 @@ timestamp window, and nonces are remembered, so captured
 requests cannot replay. Answers are issuer signed with the
 secret values bound by hash, and the phone verifies before
 storing. Unknown nodes get a pending registration and no
-secrets. Invites live at most one hour and burn after one use.
-Rate limits guard both address and fingerprint. Revocation
-ends renewal at once and tears down tunnel and DNS. Token
-values are never logged on either side.
+secrets. Enrollment invites minted in the app live ten
+minutes, name the one phone allowed to use them, and burn
+after one use. Expired, replayed, wrong phone, wrong mother
+and revoked signer cases are refused in the core and proven
+in its tests. Rate limits guard both address and fingerprint.
+Revocation ends renewal at once and removes that node own
+tunnel. Its DNS record is left standing for the owner exact
+word. Token values are never logged on either side.

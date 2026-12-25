@@ -116,7 +116,8 @@ class NativeLinux(
         DeviceArch.ARMV7 -> listOf(
             "bin/bash", "bin/sh", "bin/pkg", "bin/agt-distro",
             "usr/bin/bash", "usr/bin/python3.12", "usr/bin/node",
-            "lib/ld-musl-armhf.so.1", "etc/profile",
+            "lib/ld-musl-armhf.so.1", "lib/libagtaccessfix.so",
+            "etc/profile",
             "etc/agt-shell/armv7-env.sh", "etc/tls/cert.pem", "tmp"
         )
         DeviceArch.ARM64 -> listOf(
@@ -133,7 +134,8 @@ class NativeLinux(
         val f = File(root, rel)
         !f.exists() || (rel == "tmp" && !f.isDirectory) ||
             ((rel.startsWith("bin/") || rel == "usr/bin/bash" ||
-                rel == "lib/ld-musl-armhf.so.1") && !f.canExecute())
+                rel == "lib/ld-musl-armhf.so.1" ||
+                rel == "lib/libagtaccessfix.so") && !f.canExecute())
     }
 
     /** Exact shell spawn preflight. Empty means cwd, exec path,
@@ -933,26 +935,39 @@ class NativeLinux(
             lines += "N probe skipped: bootstrap not installed"
             return Diagnosis(false, lines.joinToString("\n"), "native Linux not installed yet")
         }
-        // The probe proves three things, not one: the shell answers,
+        // The probe proves four things, not one: the shell answers,
         // it knows where it stands (pwd prints the home directory,
         // which only works when the spawn carried PWD, see
-        // environmentFor), and its startup is clean (no getcwd
-        // error on stderr). A shell that answers but cannot say
-        // where it is, or that greets with an error, is not ready.
+        // environmentFor), its startup is clean (no getcwd
+        // error on stderr), and an external command survives
+        // PATH lookup and runs. That last leg is the armv7
+        // lesson: pwd and echo are builtins, so the old probe
+        // passed on the Infinix while the first owner ls killed
+        // musl bash in faccessat AT_EACCESS PATH lookup, where
+        // musl probes faccessat2 and Android app seccomp
+        // answers SIGSYS. ls through the shim proves the
+        // libagtaccessfix preload road end to end. A shell that
+        // answers builtins but dies on ls is not ready.
         val probe = try {
-            runOneShot("pwd; echo AGT_LINUX_OK", timeoutSec = 20)
+            runOneShot(
+                "pwd; echo AGT_LINUX_OK; ls >/dev/null && echo AGT_EXTERNAL_OK",
+                timeoutSec = 20
+            )
         } catch (e: Exception) {
             lines += "N probe threw: ${e.message}"
             return Diagnosis(false, lines.joinToString("\n"),
                 "native shell probe failed to start: ${e.message}".take(160))
         }
+        val externalOk = probe.stdout.contains("AGT_EXTERNAL_OK")
         val ok = probe.exitCode == 0 && probe.stdout.contains("AGT_LINUX_OK") &&
+            externalOk &&
             probe.stdout.contains("files/home") && !probe.stderr.contains("getcwd")
         val heard = (probe.stdout + probe.stderr).replace(Regex("\\s+"), " ").trim().take(110)
         lines += "N probe exit=${probe.exitCode} pwdOk=${probe.stdout.contains("files/home")} " +
+            "externalOk=$externalOk " +
             "stderrClean=${!probe.stderr.contains("getcwd")} out='$heard'"
         val detail = if (ok) {
-            "native shell answered AGT_LINUX_OK (bash on bionic, no proot)"
+            "native shell answered AGT_LINUX_OK and external ls ran"
         } else {
             "native shell probe exit=${probe.exitCode} out='$heard'".take(160)
         }
@@ -990,7 +1005,8 @@ class NativeLinux(
                 "armeabi-v7a" -> listOf(
                     "bin/bash", "bin/sh", "bin/pkg", "bin/agt-distro",
                     "usr/bin/bash", "usr/bin/python3.12", "usr/bin/node",
-                    "lib/ld-musl-armhf.so.1", "etc/profile",
+                    "lib/ld-musl-armhf.so.1", "lib/libagtaccessfix.so",
+                    "etc/profile",
                     "etc/agt-shell/armv7-env.sh", "etc/tls/cert.pem", "tmp"
                 )
                 "arm64-v8a" -> listOf(

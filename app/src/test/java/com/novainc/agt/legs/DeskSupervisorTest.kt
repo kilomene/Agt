@@ -716,4 +716,436 @@ class DeskSupervisorTest {
             )
         }
     }
+
+    private fun secretStore(
+        name: String,
+        deviceId: String = "agt-1a2b3c4d",
+        secret: String? = null
+    ): Pair<File, DeskCredentialsStore> {
+        val root = File(tmp.root, name + "-" + System.nanoTime())
+            .apply { mkdirs() }
+        if (secret != null) {
+            File(root, ".superuser-secret").writeText(secret)
+        }
+        return root to DeskCredentialsStore(root) { deviceId }
+    }
+
+    @Test
+    fun freshSecretMintsDeterministicDeviceEmailOnce() {
+        val (root, store) = secretStore("desk-fresh-secret")
+        val creds = store.ensure()
+        // Node local, derived from the persisted device id,
+        // and the same derivation every time it is asked.
+        assertEquals("desk.agt.1a2b3c4d@agt.local", creds.email)
+        assertEquals(
+            creds.email,
+            DeskCredentialsStore.deskEmailForDevice("agt-1a2b3c4d")
+        )
+        assertTrue(DeskCredentialsStore.isValidEmail(creds.email))
+        // The existing generated password road: 32 random
+        // bytes as hex, stored owner side in NB lines only.
+        assertEquals(64, creds.password.length)
+        assertTrue(creds.password.all { it in '0'..'9' || it in 'a'..'f' })
+        val stored = File(root, ".superuser-secret").readText()
+        assertEquals(
+            "NB_EMAIL=${creds.email}\nNB_PASS=${creds.password}\n",
+            stored
+        )
+        assertEquals(creds, store.load())
+        // Idempotent: a second ensure, as a setup retry runs,
+        // returns the same identity and rewrites nothing.
+        assertEquals(creds, store.ensure())
+        assertEquals(
+            stored,
+            File(root, ".superuser-secret").readText()
+        )
+    }
+
+    @Test
+    fun deskEmailFallsBackAndSanitises() {
+        assertEquals(
+            "desk@agt.local",
+            DeskCredentialsStore.deskEmailForDevice("")
+        )
+        assertEquals(
+            "desk@agt.local",
+            DeskCredentialsStore.deskEmailForDevice("  --  ")
+        )
+        val folded = DeskCredentialsStore
+            .deskEmailForDevice("AGT_9F8E 7D6C")
+        assertEquals("desk.agt.9f8e.7d6c@agt.local", folded)
+        assertTrue(DeskCredentialsStore.isValidEmail(folded))
+        assertTrue(
+            DeskCredentialsStore.isValidEmail("desk@agt.local")
+        )
+        assertTrue(!DeskCredentialsStore.isValidEmail(""))
+        assertTrue(!DeskCredentialsStore.isValidEmail("desk@"))
+        assertTrue(!DeskCredentialsStore.isValidEmail("not an email"))
+    }
+
+    @Test
+    fun failedFreshSetupSecretIsPreservedExactlyOnRepair() {
+        // The fresh phone state after the failed first setup:
+        // a sound NB secret already minted, setup never landed.
+        // Repair must upsert this identity, not mint a new one,
+        // whatever device id derivation would say today.
+        val secret = "NB_EMAIL=desk@agt.local\n" +
+            "NB_PASS=0123456789abcdef0123456789abcdef\n"
+        val (root, store) = secretStore(
+            "desk-failed-secret", secret = secret
+        )
+        val creds = store.ensure()
+        assertEquals("desk@agt.local", creds.email)
+        assertEquals(
+            "0123456789abcdef0123456789abcdef", creds.password
+        )
+        assertEquals(
+            secret,
+            File(root, ".superuser-secret").readText()
+        )
+        assertEquals(creds, store.ensure())
+        assertEquals(
+            secret,
+            File(root, ".superuser-secret").readText()
+        )
+    }
+
+    @Test
+    fun legacySecretIsPreservedExactly() {
+        // The upgraded phone shape: PB lines only. Load and
+        // ensure read the same identity and rewrite nothing.
+        val secret = "PB_EMAIL=desk@agt.local\n" +
+            "PB_PASS=fedcba9876543210fedcba9876543210\n"
+        val (root, store) = secretStore(
+            "desk-legacy-secret", secret = secret
+        )
+        val creds = store.ensure()
+        assertEquals("desk@agt.local", creds.email)
+        assertEquals(
+            "fedcba9876543210fedcba9876543210", creds.password
+        )
+        assertEquals(creds, store.load())
+        assertEquals(
+            secret,
+            File(root, ".superuser-secret").readText()
+        )
+    }
+
+    @Test
+    fun blankNbLinesFallBackToLegacyIdentity() {
+        val secret = "NB_EMAIL=\nNB_PASS=\n" +
+            "PB_EMAIL=desk@agt.local\n" +
+            "PB_PASS=aaaaaaaabbbbbbbbccccccccdddddddd\n"
+        val (root, store) = secretStore(
+            "desk-blank-nb-secret", secret = secret
+        )
+        val creds = store.ensure()
+        assertEquals("desk@agt.local", creds.email)
+        assertEquals(
+            "aaaaaaaabbbbbbbbccccccccdddddddd", creds.password
+        )
+        // The shell expansion picks the same identity from
+        // this file, so repair leaves the file alone.
+        assertEquals(
+            secret,
+            File(root, ".superuser-secret").readText()
+        )
+    }
+
+    @Test
+    fun unsoundEmailRepairsAroundPreservedPassword() {
+        val secret = "NB_EMAIL=not-an-email\n" +
+            "NB_PASS=11112222333344445555666677778888\n"
+        val (root, store) = secretStore(
+            "desk-bad-email-secret", secret = secret
+        )
+        val creds = store.ensure()
+        assertEquals("desk.agt.1a2b3c4d@agt.local", creds.email)
+        assertEquals(
+            "11112222333344445555666677778888", creds.password
+        )
+        assertEquals(creds, store.load())
+        // Repaired once, then stable: the next ensure is a
+        // no write return of the same identity.
+        val repaired = File(root, ".superuser-secret").readText()
+        assertEquals(creds, store.ensure())
+        assertEquals(
+            repaired,
+            File(root, ".superuser-secret").readText()
+        )
+    }
+
+    @Test
+    fun validEmailSurvivesMissingPassword() {
+        val secret = "NB_EMAIL=owner.desk@agt.local\n"
+        val (root, store) = secretStore(
+            "desk-no-pass-secret", secret = secret
+        )
+        val creds = store.ensure()
+        assertEquals("owner.desk@agt.local", creds.email)
+        assertEquals(64, creds.password.length)
+        assertEquals(creds, store.load())
+        assertEquals(creds, store.ensure())
+        assertTrue(
+            File(root, ".superuser-secret").readText()
+                .startsWith("NB_EMAIL=owner.desk@agt.local\n")
+        )
+    }
+
+    @Test
+    fun invalidNbLineDoesNotShadowValidLegacyIdentity() {
+        // The shell would pick the invalid NB line, so repair
+        // normalises the file around the valid legacy identity
+        // and its password instead of minting over either.
+        val secret = "NB_EMAIL=broken\n" +
+            "PB_EMAIL=desk@agt.local\n" +
+            "PB_PASS=99998888777766665555444433332222\n"
+        val (root, store) = secretStore(
+            "desk-shadowed-secret", secret = secret
+        )
+        val creds = store.ensure()
+        assertEquals("desk@agt.local", creds.email)
+        assertEquals(
+            "99998888777766665555444433332222", creds.password
+        )
+        assertEquals(
+            "NB_EMAIL=desk@agt.local\n" +
+                "NB_PASS=99998888777766665555444433332222\n",
+            File(root, ".superuser-secret").readText()
+        )
+        assertEquals(creds, store.ensure())
+    }
+
+    @Test
+    fun superuserUpsertReadsFreshLegacyAndMixedSecrets() {
+        // The root regression, run through a real shell with a
+        // stand in binary capturing its arguments: the fresh
+        // NB only secret is the shape that expanded to an empty
+        // email before, and every shape must now hand the CLI
+        // the stored email, the stored password and the data
+        // dir, in that order.
+        val shapes = listOf(
+            Triple(
+                "NB_EMAIL=desk.agt.1a2b3c4d@agt.local\n" +
+                    "NB_PASS=freshpassfreshpass\n",
+                "desk.agt.1a2b3c4d@agt.local",
+                "freshpassfreshpass"
+            ),
+            Triple(
+                "PB_EMAIL=desk@agt.local\n" +
+                    "PB_PASS=legacypasslegacypass\n",
+                "desk@agt.local",
+                "legacypasslegacypass"
+            ),
+            Triple(
+                "NB_EMAIL=\nNB_PASS=\n" +
+                    "PB_EMAIL=desk@agt.local\n" +
+                    "PB_PASS=legacypasslegacypass\n",
+                "desk@agt.local",
+                "legacypasslegacypass"
+            ),
+            Triple(
+                "NB_EMAIL=desk.agt.1a2b3c4d@agt.local\n" +
+                    "PB_PASS=legacypasslegacypass\n",
+                "desk.agt.1a2b3c4d@agt.local",
+                "legacypasslegacypass"
+            )
+        )
+        for ((secret, email, password) in shapes) {
+            val dir = File(
+                tmp.root, "desk-upsert-" + System.nanoTime()
+            ).apply { mkdirs() }
+            val secretFile = File(dir, ".superuser-secret")
+                .apply { writeText(secret) }
+            val capture = File(dir, "args.txt")
+            val bin = File(dir, "novabase").apply {
+                writeText(
+                    "#!/bin/sh\n" +
+                        "printf '%s\\n' \"\$@\" > '" +
+                        capture.absolutePath + "'\n"
+                )
+                setExecutable(true)
+            }
+            val dataDir = File(dir, "pb_data")
+            val builder = ProcessBuilder(
+                "/bin/sh", "-c",
+                NativeDeskFirstStartSetup.UPSERT_COMMAND
+            )
+            // Hermetic, as the production one shot shell is:
+            // no inherited NB or PB value may stand in for a
+            // line the secret file does not carry.
+            builder.environment().remove("NB_EMAIL")
+            builder.environment().remove("NB_PASS")
+            builder.environment().remove("PB_EMAIL")
+            builder.environment().remove("PB_PASS")
+            builder.environment()["DESK_SECRET_FILE"] =
+                secretFile.absolutePath
+            builder.environment()["DESK_BIN"] = bin.absolutePath
+            builder.environment()["DESK_DATA_DIR"] =
+                dataDir.absolutePath
+            val proc = builder.start()
+            assertEquals(0, proc.waitFor())
+            assertEquals(
+                listOf(
+                    "superuser", "upsert", email, password,
+                    "--dir=" + dataDir.absolutePath
+                ),
+                capture.readLines()
+            )
+        }
+    }
+
+    @Test
+    fun failedSetupReportsExactStateThenRepairsInPlace() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val starter = FakeStarter()
+        val setupCalls = AtomicInteger(0)
+        val setupFails =
+            java.util.concurrent.atomic.AtomicBoolean(true)
+        val root = File(tmp.root, "desk-repair-" + System.nanoTime())
+        // The failed fresh desk as found: data the failed
+        // attempt already created, a sound stored secret, and
+        // no setup marker. Repair keeps all of it.
+        val dataDir = File(root, "pb_data").apply { mkdirs() }
+        File(dataDir, "data.db").writeText("failed desk rows")
+        val secret = "NB_EMAIL=desk@agt.local\n" +
+            "NB_PASS=0123456789abcdef0123456789abcdef\n"
+        File(root, ".superuser-secret").writeText(secret)
+        val failure = "desk first start setup failed (exit 1): " +
+            "missing or invalid email address"
+        val supervisor = DeskSupervisor(
+            deskRoot = root,
+            installer = okInstaller(root),
+            firstStartSetup = DeskSupervisor.FirstStartSetup { _, _ ->
+                setupCalls.incrementAndGet()
+                if (setupFails.get()) {
+                    throw IllegalStateException(failure)
+                }
+                true
+            },
+            processStarter = starter,
+            healthProbe = { true },
+            setupVerifier = { true },
+            dataLinker = { _, _ -> },
+            supervisorScope = scope,
+            monitorDelayMs = 20,
+            initialBackoffMs = 200,
+            maxBackoffMs = 200,
+            healthTimeoutMs = 1_000,
+            healthPollMs = 5
+        )
+        try {
+            supervisor.start()
+            // Exact health state while setup cannot land:
+            // FAILED, the failure in words, no marker, and
+            // neither data nor secret touched by the retries.
+            waitUntil("desk failed with exact detail") {
+                supervisor.state.value ==
+                    DeskSupervisor.State.FAILED &&
+                    supervisor.lastError.value == failure
+            }
+            assertTrue(
+                !File(root, ".desk-setup-complete").exists()
+            )
+            assertEquals(
+                "failed desk rows",
+                File(dataDir, "data.db").readText()
+            )
+            assertEquals(
+                secret,
+                File(root, ".superuser-secret").readText()
+            )
+            setupFails.set(false)
+            waitUntil("desk repaired and running") {
+                starter.count() >= 1 &&
+                    supervisor.state.value ==
+                    DeskSupervisor.State.RUNNING
+            }
+            // Running means the detail cleared, the marker
+            // landed at this bundle, and identity and data
+            // survived the repair exactly.
+            assertEquals(null, supervisor.lastError.value)
+            assertEquals(
+                AgtConfig.DESK_BUNDLE_VERSION,
+                File(root, ".desk-setup-complete")
+                    .readText().trim()
+            )
+            assertTrue(setupCalls.get() >= 2)
+            assertEquals(
+                "failed desk rows",
+                File(dataDir, "data.db").readText()
+            )
+            assertEquals(
+                secret,
+                File(root, ".superuser-secret").readText()
+            )
+        } finally {
+            supervisor.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun provenDeskNeverRerunsSetupOrTouchesSecret() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val starter = FakeStarter()
+        val setupCalls = AtomicInteger(0)
+        val verifierCalls = AtomicInteger(0)
+        val root = File(tmp.root, "desk-proven-" + System.nanoTime())
+        val dataDir = File(root, "pb_data").apply { mkdirs() }
+        File(dataDir, "data.db").writeText("proven desk rows")
+        File(root, ".desk-setup-complete")
+            .writeText(AgtConfig.DESK_BUNDLE_VERSION + "\n")
+        File(root, ".novabase-desk-migrated")
+            .writeText(AgtConfig.DESK_BUNDLE_VERSION + "\n")
+        val secret = "PB_EMAIL=desk@agt.local\n" +
+            "PB_PASS=fedcba9876543210fedcba9876543210\n"
+        File(root, ".superuser-secret").writeText(secret)
+        val supervisor = DeskSupervisor(
+            deskRoot = root,
+            installer = okInstaller(root),
+            firstStartSetup = DeskSupervisor.FirstStartSetup { _, _ ->
+                setupCalls.incrementAndGet()
+                true
+            },
+            processStarter = starter,
+            healthProbe = { true },
+            setupVerifier = {
+                verifierCalls.incrementAndGet()
+                true
+            },
+            dataLinker = { _, _ -> },
+            supervisorScope = scope,
+            monitorDelayMs = 20,
+            initialBackoffMs = 10,
+            maxBackoffMs = 20,
+            healthTimeoutMs = 1_000,
+            healthPollMs = 5
+        )
+        try {
+            supervisor.start()
+            waitUntil("proven desk running") {
+                starter.count() >= 1 &&
+                    supervisor.state.value ==
+                    DeskSupervisor.State.RUNNING
+            }
+            Thread.sleep(60)
+            // The existing desk road in full: no setup, no
+            // reproof, secret and rows byte for byte as found.
+            assertEquals(0, setupCalls.get())
+            assertEquals(0, verifierCalls.get())
+            assertEquals(null, supervisor.lastError.value)
+            assertEquals(
+                secret,
+                File(root, ".superuser-secret").readText()
+            )
+            assertEquals(
+                "proven desk rows",
+                File(dataDir, "data.db").readText()
+            )
+        } finally {
+            supervisor.stop()
+            scope.cancel()
+        }
+    }
 }

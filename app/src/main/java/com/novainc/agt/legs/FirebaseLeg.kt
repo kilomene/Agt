@@ -219,10 +219,13 @@ class FirebaseLeg(
                 val expiry = if (custom.isBlank()) null else tokenExpiryMs(custom)
                 if (custom.isBlank() || (expiry != null && System.currentTimeMillis() > expiry)) {
                     _state.value = State.NOT_CONFIGURED
-                    _detail.value = "Waiting for this node Firebase key. " +
-                        "Pair this phone from the family screen, " +
-                        "activation then issues and renews its key. " +
-                        "Poll road carries jobs meanwhile."
+                    _detail.value = "Waiting for this node own " +
+                        "Firebase key. Join this phone to the " +
+                        "fleet from Join fleet. Activation " +
+                        "then issues and renews its own key. " +
+                        "FCM push can already be registered " +
+                        "while this key waits. Poll road " +
+                        "carries jobs meanwhile."
                     // Waiting for a key follows the same
                     // screen aware cadence. The key itself
                     // still lands instantly through

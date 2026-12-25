@@ -58,7 +58,7 @@ def main():
             "usr/bin/git", "usr/bin/curl", "usr/bin/jq",
             "usr/bin/nano", "usr/bin/apt", "usr/bin/apt-get",
             "usr/bin/dpkg", "usr/bin/busybox",
-            "lib/ld-musl-armhf.so.1",
+            "lib/ld-musl-armhf.so.1", "lib/libagtaccessfix.so",
             "libexec/agt-pkg/engine.py",
             "libexec/agt-distro/engine.py",
             "libexec/agt-shell/setup.py",
@@ -100,7 +100,9 @@ def main():
                   and 'PREFIX="${PREFIX:-%s}"' % PREFIX in text
                   and 'exec "$PREFIX/lib/ld-musl-armhf.so.1" '
                       '--library-path "$PREFIX/lib:$PREFIX/usr/lib" '
-                      '"$PREFIX/%s" "$@"' % real in text)
+                      '--preload "$PREFIX/lib/libagtaccessfix.so" '
+                      '"$PREFIX/%s" "$@"' % real in text
+                  and "LD_PRELOAD" not in text)
         python_shim = archive.read("bin/python3").decode()
         check("python shim sets PYTHONHOME and PYTHONEXECUTABLE",
               'PYTHONHOME="${PYTHONHOME:-$PREFIX/usr}"' in python_shim
@@ -181,6 +183,14 @@ def main():
         check("python3 link or shim resolves in tree",
               links.get("usr/bin/python3") == "python3.12"
               or "usr/bin/python3" in name_set)
+        accessfix = archive.read("lib/libagtaccessfix.so")
+        check("accessfix is ELF 32 bit ARM machine 40",
+              elf_class_machine(accessfix[:64]) == (1, 40),
+              elf_class_machine(accessfix[:64]))
+        check("accessfix exports the access family",
+              all(name in accessfix for name in
+                  (b"faccessat", b"euidaccess", b"eaccess",
+                   b"__errno_location")))
         check("libc link points at loader",
               links.get("lib/libc.musl-armhf.so.1")
               == "ld-musl-armhf.so.1")

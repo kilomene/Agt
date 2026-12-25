@@ -665,7 +665,7 @@ class DeploymentEngine(
             // Node dashboard labels are reserved. A deployment
             // slug in the node shape would fight a family node
             // for its own address, so it reads as taken here.
-            val reserved = Regex("^n[0-9a-f]{12,60}$").matches(base)
+            val reserved = Regex("^(n[0-9a-f]{12,60}|agt-[0-9a-f]{12,60})$").matches(base)
             if (!reserved && base !in taken) return base
             val short = "$base-${id.take(4)}"
             if (short !in taken) return short

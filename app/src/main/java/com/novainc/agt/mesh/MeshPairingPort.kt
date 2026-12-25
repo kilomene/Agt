@@ -86,6 +86,12 @@ interface MeshPairingPort {
      * phone adopts the family it scans on owner confirm. */
     fun familyEstablished(): Boolean = false
 
+    /** Adopt the family an accepted Join fleet enrollment
+     * names, so the mesh record and the issued family stand
+     * as one family. False when this phone already stands in
+     * another family with peers. Nothing is silently moved. */
+    fun adoptFamily(familyId: String): Boolean = false
+
     /** Remember one shown code nonce hash for the mutual hello. */
     fun rememberShownCode(nonce: String, expiresAtMs: Long) {}
 

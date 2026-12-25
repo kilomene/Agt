@@ -20,12 +20,12 @@ class NodeActivationTest {
     @Test
     fun hostnameDerivesFromFingerprint() {
         val fingerprint = "abcdef0123456789".repeat(4)
-        assertEquals("nabcdef012345", NodeActivation.labelForFingerprint(fingerprint))
+        assertEquals("agt-abcdef012345", NodeActivation.labelForFingerprint(fingerprint))
         assertEquals(
-            "nabcdef012345-agt.novamail.store",
+            "agt-abcdef012345.novamail.store",
             NodeActivation.expectedHostname(fingerprint)
         )
-        assertTrue(NodeActivation.isNodeHostname("nabcdef012345-agt.novamail.store"))
+        assertTrue(NodeActivation.isNodeHostname("agt-abcdef012345.novamail.store"))
         assertFalse(NodeActivation.isNodeHostname("termux.novamail.store"))
         assertFalse(NodeActivation.isNodeHostname("evil-agt.novamail.store"))
         assertFalse(NodeActivation.isNodeHostname(null))
@@ -68,13 +68,13 @@ class NodeActivationTest {
 
     private fun signedAnswer(
         status: String = "active",
-        hostname: String? = "nabcdef012345-agt.novamail.store",
+        hostname: String? = "agt-abcdef012345.novamail.store",
         firebaseToken: String? = "firebase-token-value",
         firebaseExpiresAtSec: Long = 1800003600,
         tunnelToken: String? = "tunnel-token-value",
         nonce: String = "nonce-000000000001",
         deviceId: String = "agt-1234abcd",
-        fingerprint: String = "a".repeat(64)
+        fingerprint: String = "abcdef0123456789".repeat(4)
     ): NodeActivation.Answer {
         val unsigned = NodeActivation.Answer(
             status = status,
@@ -105,7 +105,7 @@ class NodeActivationTest {
             answer = signedAnswer(),
             issuerPublicKeyB64 = issuerPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
-            ownFingerprint = "a".repeat(64),
+            ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
             nowMs = 1800000000_000
         )
@@ -119,7 +119,7 @@ class NodeActivationTest {
             answer = answer,
             issuerPublicKeyB64 = issuerPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
-            ownFingerprint = "a".repeat(64),
+            ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
             nowMs = 1800000000_000
         )
@@ -136,7 +136,7 @@ class NodeActivationTest {
             answer = signedAnswer(nonce = "nonce-000000000099"),
             issuerPublicKeyB64 = issuerPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
-            ownFingerprint = "a".repeat(64),
+            ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
             nowMs = 1800000000_000
         )
@@ -148,7 +148,7 @@ class NodeActivationTest {
             answer = signedAnswer(deviceId = "agt-other999"),
             issuerPublicKeyB64 = issuerPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
-            ownFingerprint = "a".repeat(64),
+            ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
             nowMs = 1800000000_000
         )
@@ -164,7 +164,7 @@ class NodeActivationTest {
             answer = signedAnswer(firebaseExpiresAtSec = 1799990000),
             issuerPublicKeyB64 = issuerPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
-            ownFingerprint = "a".repeat(64),
+            ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
             nowMs = 1800000000_000
         )
@@ -176,7 +176,7 @@ class NodeActivationTest {
             answer = signedAnswer(hostname = "termux.novamail.store"),
             issuerPublicKeyB64 = issuerPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
-            ownFingerprint = "a".repeat(64),
+            ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
             nowMs = 1800000000_000
         )
@@ -198,7 +198,7 @@ class NodeActivationTest {
             ),
             issuerPublicKeyB64 = issuerPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
-            ownFingerprint = "a".repeat(64),
+            ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
             nowMs = 1800000000_000
         )
@@ -234,6 +234,50 @@ class NodeActivationTest {
     }
 
     @Test
+    fun answerForAnotherFamilyOrAnotherNodeAddressIsRefused() {
+        val own = "abcdef0123456789".repeat(4)
+        val wrongFamily = NodeActivation.verifyAnswer(
+            answer = signedAnswer(),
+            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            ownDeviceId = "agt-1234abcd",
+            ownFingerprint = own,
+            requestNonce = "nonce-000000000001",
+            nowMs = 1800000000_000,
+            expectedFamilyId = "family0123456789abcdef01"
+        )
+        assertEquals(
+            NodeActivation.Refusal.WRONG_FAMILY,
+            (wrongFamily as NodeActivation.Verdict.Refused).refusal
+        )
+        // A hostname in node shape that belongs to another
+        // node is refused, exactly like the mother address.
+        val otherAddress = NodeActivation.verifyAnswer(
+            answer = signedAnswer(
+                hostname = "agt-0123456789ab.novamail.store"
+            ),
+            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            ownDeviceId = "agt-1234abcd",
+            ownFingerprint = own,
+            requestNonce = "nonce-000000000001",
+            nowMs = 1800000000_000
+        )
+        assertEquals(
+            NodeActivation.Refusal.BAD_HOSTNAME,
+            (otherAddress as NodeActivation.Verdict.Refused).refusal
+        )
+        assertTrue(
+            NodeActivation.isOwnNodeHostname(
+                "agt-abcdef012345.novamail.store", own
+            )
+        )
+        assertFalse(
+            NodeActivation.isOwnNodeHostname(
+                "termux.novamail.store", own
+            )
+        )
+    }
+
+    @Test
     fun tunnelTokenAskedOnlyWhenMissing() {
         assertTrue(NodeActivation.needsTunnelToken(null, null))
         assertTrue(
@@ -241,7 +285,7 @@ class NodeActivationTest {
         )
         assertFalse(
             NodeActivation.needsTunnelToken(
-                "token", "nabcdef012345-agt.novamail.store"
+                "token", "agt-abcdef012345.novamail.store"
             )
         )
     }

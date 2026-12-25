@@ -55,7 +55,7 @@ object NodeActivation {
     const val FAILURE_CAP_MS = 15 * 60 * 1000L
 
     private val HEX64 = Regex("^[0-9a-f]{64}$")
-    private val NODE_HOSTNAME = Regex("^n[0-9a-f]{12,60}-agt\\.novamail\\.store$")
+    private val NODE_HOSTNAME = Regex("^agt-[0-9a-f]{12,60}\\.novamail\\.store$")
 
     /** Where this node stands with the issuer. DORMANT is the
      * honest state of a build that carries no issuer public key
@@ -79,15 +79,31 @@ object NodeActivation {
      * collision, so the stored hostname from the answer is the
      * truth and this derivation is the expectation. */
     fun labelForFingerprint(fingerprint: String, length: Int = 12): String =
-        "n" + fingerprint.take(length)
+        "agt-" + fingerprint.take(length)
 
-    fun hostnameForLabel(label: String): String = "$label-agt.novamail.store"
+    fun hostnameForLabel(label: String): String = "$label.novamail.store"
 
     fun expectedHostname(fingerprint: String): String =
         hostnameForLabel(labelForFingerprint(fingerprint))
 
     fun isNodeHostname(hostname: String?): Boolean =
         hostname != null && NODE_HOSTNAME.matches(hostname)
+
+    /** True only when the hostname is this node own address:
+     * the label is agt plus a prefix of this node
+     * fingerprint, twelve hex characters at least. A hostname
+     * in node shape that belongs to another node, and the
+     * mother phone address in every shape, both fail here, so
+     * an answer can never seat this phone on an address that
+     * is not its own. */
+    fun isOwnNodeHostname(hostname: String?, fingerprint: String): Boolean {
+        if (hostname == null || !isFingerprint(fingerprint)) return false
+        if (!NODE_HOSTNAME.matches(hostname)) return false
+        val label = hostname.removeSuffix(".novamail.store")
+        val hexPart = label.drop(4)
+        return hexPart.length in 12..60 &&
+            fingerprint.startsWith(hexPart)
+    }
 
     fun isFingerprint(text: String?): Boolean =
         text != null && HEX64.matches(text)
@@ -207,7 +223,8 @@ object NodeActivation {
         BAD_SIGNATURE("The activation answer did not verify. Nothing was stored."),
         WRONG_NODE("The activation answer names another node. Nothing was stored."),
         WRONG_NONCE("The activation answer does not echo this request. Nothing was stored."),
-        BAD_HOSTNAME("The activation answer carries a hostname outside the node shape. Nothing was stored."),
+        BAD_HOSTNAME("The activation answer carries a hostname that is not this node own address. Nothing was stored."),
+        WRONG_FAMILY("The activation answer names a different family than this phone joined. Nothing was stored."),
         STALE_KEY("The activation answer carries an already dead Firebase key. Nothing was stored."),
         MISSING_KEY("The activation answer is active but carries no Firebase key. Nothing was stored.")
     }
@@ -228,7 +245,8 @@ object NodeActivation {
         ownDeviceId: String,
         ownFingerprint: String,
         requestNonce: String,
-        nowMs: Long
+        nowMs: Long,
+        expectedFamilyId: String? = null
     ): Verdict {
         val issuerKey = decode64(issuerPublicKeyB64)
             ?: return Verdict.Refused(Refusal.BAD_SIGNATURE)
@@ -246,8 +264,13 @@ object NodeActivation {
         if (answer.nonce != requestNonce) {
             return Verdict.Refused(Refusal.WRONG_NONCE)
         }
+        if (!expectedFamilyId.isNullOrBlank() &&
+            answer.familyId != expectedFamilyId
+        ) {
+            return Verdict.Refused(Refusal.WRONG_FAMILY)
+        }
         if (answer.status == "active") {
-            if (!isNodeHostname(answer.hostname)) {
+            if (!isOwnNodeHostname(answer.hostname, ownFingerprint)) {
                 return Verdict.Refused(Refusal.BAD_HOSTNAME)
             }
             if (answer.firebaseToken.isNullOrBlank()) {

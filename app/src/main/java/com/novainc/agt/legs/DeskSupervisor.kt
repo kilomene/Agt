@@ -3,6 +3,7 @@ package com.novainc.agt.legs
 import android.content.Context
 import android.system.Os
 import com.novainc.agt.core.AgtConfig
+import com.novainc.agt.core.AgtStore
 import com.novainc.agt.core.DeviceArch
 import com.novainc.agt.core.RamTier
 import com.novainc.agt.core.ResidualCounters
@@ -310,6 +311,12 @@ class DeskSupervisor(
                     }
                 }
                 if (!setupMarker.exists()) {
+                    // Uninitialized, or a first setup that
+                    // failed before its proof landed: setup
+                    // runs, repairing over the preserved
+                    // identity and data. A desk with its
+                    // marker present never reaches this, so
+                    // its existing superuser is untouched.
                     if (!firstStartSetup.run(bundleDir, dataDir)) {
                         throw IllegalStateException("desk first start setup failed")
                     }
@@ -568,7 +575,29 @@ class DeskSupervisor(
         fun create(context: Context, linux: NativeLinux): DeskSupervisor {
             val app = context.applicationContext
             val root = File(app.filesDir, "desk")
-            val credentialsStore = DeskCredentialsStore(root)
+            val credentialsStore = DeskCredentialsStore(
+                root,
+                deviceIdProvider = {
+                    // The same persisted device id the runtime
+                    // mints, through the same store and lock,
+                    // so a fresh desk derives its node local
+                    // superuser email from the one node
+                    // identity. Consulted only when a secret
+                    // is first minted or repaired. A proven
+                    // desk never reaches it.
+                    AgtStore(app).updateSettings { s ->
+                        if (s.deviceId.isNotEmpty()) {
+                            s
+                        } else {
+                            s.copy(
+                                deviceId = "agt-" +
+                                    UUID.randomUUID()
+                                        .toString().take(8)
+                            )
+                        }
+                    }.deviceId
+                }
+            )
             val arch = DeviceArch.select(
                 android.os.Build.SUPPORTED_ABIS?.toList()
                     ?: emptyList()
@@ -696,56 +725,161 @@ class DeskSupervisor(
 
 /**
  * The desk superuser secret: generated once on first start into
- * .superuser-secret under the desk root, in NB_EMAIL and NB_PASS lines, with the legacy
- * PocketBase desk PB_EMAIL and PB_PASS lines still read, owner readable only as
- * far as the platform allows, and never printed or logged.
+ * .superuser-secret under the desk root, in NB_EMAIL and NB_PASS
+ * lines, with the legacy PocketBase desk PB_EMAIL and PB_PASS
+ * lines still read, owner readable only as far as the platform
+ * allows, and never printed or logged.
+ *
+ * Identity law: a sound stored email and password are the desk
+ * identity and are returned exactly as stored, with the file
+ * left byte for byte untouched. That is what makes repair of a
+ * failed first setup idempotent (the same superuser is upserted
+ * again, never rotated) and keeps a proven desk, whose setup
+ * never reruns at all, completely untouched. Only a missing or
+ * unsound half is generated: a fresh email is derived
+ * deterministically from the persisted device id on the node
+ * local agt.local domain, and a fresh password is generated and
+ * stored here, the existing setup code road. There is no owner
+ * email field in settings or pairing to prefer, so the device
+ * id road is the one taken.
  */
-class DeskCredentialsStore(private val root: File) {
+class DeskCredentialsStore(
+    private val root: File,
+    private val deviceIdProvider: () -> String = { "" }
+) {
     val file: File = File(root, ".superuser-secret")
+
+    /** The four stored lines as found. [email] and [password]
+     * are the identity halves worth keeping: the first valid
+     * email of the NB then PB lines, the first present password
+     * likewise, blank lines counting as absent. [shellEmail]
+     * and [shellPassword] are what the setup shell expansion
+     * would pick, NB when non blank else PB, with no validity
+     * judgement. When the two views disagree the file is
+     * normalised on repair so the shell and the client can
+     * never read different identities from one secret. */
+    private data class Parsed(
+        val nbEmail: String?,
+        val pbEmail: String?,
+        val nbPassword: String?,
+        val pbPassword: String?
+    ) {
+        val email: String? =
+            listOf(nbEmail, pbEmail)
+                .firstOrNull { it != null && isValidEmail(it) }
+                ?: nbEmail ?: pbEmail
+        val password: String? = nbPassword ?: pbPassword
+        val shellEmail: String? = nbEmail ?: pbEmail
+        val shellPassword: String? = nbPassword ?: pbPassword
+    }
 
     @Synchronized
     fun load(): NovaBaseLeg.Credentials? {
+        val parsed = parse() ?: return null
+        val email = parsed.email
+            ?.takeIf { isValidEmail(it) } ?: return null
+        val password = parsed.password
+            ?.takeIf { it.isNotEmpty() } ?: return null
+        return NovaBaseLeg.Credentials(email, password)
+    }
+
+    private fun parse(): Parsed? {
         if (!file.exists()) return null
         return try {
-            var email: String? = null
-            var password: String? = null
+            var nbEmail: String? = null
+            var pbEmail: String? = null
+            var nbPassword: String? = null
+            var pbPassword: String? = null
             file.readLines().forEach { line ->
                 val t = line.trim()
+                    .removePrefix("export ").trimStart()
                 when {
-                    t.startsWith("NB_EMAIL=") -> email = t.removePrefix("NB_EMAIL=")
-                    t.startsWith("PB_EMAIL=") -> email = email ?: t.removePrefix("PB_EMAIL=")
-                    t.startsWith("NB_PASS=") -> password = t.removePrefix("NB_PASS=")
-                    t.startsWith("PB_PASS=") -> password = password ?: t.removePrefix("PB_PASS=")
+                    t.startsWith("NB_EMAIL=") ->
+                        nbEmail = secretValue(t, "NB_EMAIL=")
+                    t.startsWith("PB_EMAIL=") ->
+                        pbEmail = secretValue(t, "PB_EMAIL=")
+                    t.startsWith("NB_PASS=") ->
+                        nbPassword = secretValue(t, "NB_PASS=")
+                    t.startsWith("PB_PASS=") ->
+                        pbPassword = secretValue(t, "PB_PASS=")
                 }
             }
-            val e = email?.takeIf { it.isNotEmpty() } ?: return null
-            val p = password?.takeIf { it.isNotEmpty() } ?: return null
-            NovaBaseLeg.Credentials(e, p)
+            Parsed(nbEmail, pbEmail, nbPassword, pbPassword)
         } catch (e: Exception) {
             null
         }
     }
 
-    /** Load the secret, generating it first when absent. The
-     * generation is the only place the password ever exists
-     * outside the file and the desk's own account store. */
+    /** One stored value, blank counting as absent, with one
+     * pair of matching quotes removed so this reader agrees
+     * with the shell that sources the same file. */
+    private fun secretValue(line: String, prefix: String): String? {
+        var value = line.removePrefix(prefix).trim()
+        if (value.length >= 2 &&
+            ((value.first() == '"' && value.last() == '"') ||
+                (value.first() == '\'' && value.last() == '\''))
+        ) {
+            value = value.substring(1, value.length - 1).trim()
+        }
+        return value.takeIf { it.isNotEmpty() }
+    }
+
+    /** Load the secret, generating only the missing or unsound
+     * half when the desk is uninitialized or its first setup
+     * failed. A sound stored identity is preserved exactly and
+     * its file is not rewritten, so rerunning setup upserts the
+     * same superuser and never overwrites an existing one with
+     * a new identity. The generation is the only place a fresh
+     * password ever exists outside the file and the desk's own
+     * account store. */
     @Synchronized
     fun ensure(): NovaBaseLeg.Credentials {
-        load()?.let { return it }
+        val parsed = parse()
+        val email = parsed?.email?.takeIf { isValidEmail(it) }
+        val password = parsed?.password
+            ?.takeIf { it.isNotEmpty() }
+        if (parsed != null && email != null && password != null &&
+            parsed.shellEmail == email &&
+            parsed.shellPassword == password
+        ) {
+            return NovaBaseLeg.Credentials(email, password)
+        }
         root.mkdirs()
+        val creds = NovaBaseLeg.Credentials(
+            email ?: deskEmailForDevice(deviceIdOrBlank()),
+            password ?: generatePassword()
+        )
+        writeSecret(creds)
+        return creds
+    }
+
+    private fun deviceIdOrBlank(): String = try {
+        deviceIdProvider()
+    } catch (e: Exception) {
+        ""
+    }
+
+    private fun generatePassword(): String {
         val bytes = ByteArray(32)
         SecureRandom().nextBytes(bytes)
-        val password = bytes.joinToString("") { "%02x".format(it) }
-        val creds = NovaBaseLeg.Credentials("desk@agt.local", password)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun writeSecret(creds: NovaBaseLeg.Credentials) {
         val tmp = File(root, ".superuser-secret.tmp")
-        tmp.writeText("NB_EMAIL=${creds.email}\nNB_PASS=${creds.password}\n")
+        tmp.delete()
+        tmp.createNewFile()
+        // Owner only before any secret bytes land, not after.
         restrictToOwner(tmp)
+        tmp.writeText(
+            "NB_EMAIL=${creds.email}\n" +
+                "NB_PASS=${creds.password}\n"
+        )
         if (!tmp.renameTo(file)) {
             tmp.copyTo(file, overwrite = true)
             tmp.delete()
         }
         restrictToOwner(file)
-        return creds
     }
 
     private fun restrictToOwner(f: File) {
@@ -756,6 +890,39 @@ class DeskCredentialsStore(private val root: File) {
             f.setWritable(true, true)
             f.setExecutable(false, false)
         } catch (e: Exception) {
+        }
+    }
+
+    companion object {
+        /** The long standing desk identity on a phone whose
+         * device id cannot be read. Still a valid node local
+         * address, so setup never fails for want of an id. */
+        const val FALLBACK_EMAIL = "desk@agt.local"
+
+        private val EMAIL_SHAPE = Regex(
+            """^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$"""
+        )
+
+        fun isValidEmail(email: String): Boolean =
+            EMAIL_SHAPE.matches(email)
+
+        /** The fresh desk superuser email for one node: the
+         * persisted device id folded into a valid local part
+         * on the agt.local domain. Deterministic, so a repair
+         * that must mint an email mints the same one again,
+         * and node local, so it names no outside mailbox and
+         * needs no owner address. */
+        fun deskEmailForDevice(deviceId: String): String {
+            val local = deviceId.lowercase()
+                .replace(Regex("[^a-z0-9]+"), ".")
+                .trim('.')
+                .take(48)
+                .trimEnd('.')
+            return if (local.isEmpty()) {
+                FALLBACK_EMAIL
+            } else {
+                "desk.$local@agt.local"
+            }
         }
     }
 }
@@ -936,17 +1103,48 @@ class AssetDeskBundleInstaller(
  * (or refreshes) the superuser against the persistent data dir.
  * The boot and collection verification half of setup.sh is the
  * supervisor's own health and verify pass after the server starts.
+ *
+ * The variable names are the whole fresh desk fault this class
+ * once carried: a secret minted by this app, and by the bundle
+ * setup.sh, carries NB_EMAIL and NB_PASS lines only, while the
+ * upsert read the legacy PB_EMAIL and PB_PASS names alone. On a
+ * phone upgraded from the PocketBase desk the legacy lines were
+ * still in the file and setup worked. On a fresh phone both
+ * arguments expanded empty and the CLI refused with a missing
+ * or invalid email address, every retry, with the desk data and
+ * the sound stored secret sitting right there. The expansion
+ * below mirrors setup.sh exactly, NB first with PB as the
+ * legacy fallback, blank counting as absent, so fresh, legacy
+ * and mixed secret files all upsert the one stored identity.
+ * The supervisor runs this only while the setup marker is
+ * absent, so a proven desk and its superuser are never touched,
+ * and upsert of the preserved identity makes repair of a failed
+ * first setup idempotent over whatever data the failed attempt
+ * already created.
  */
 class NativeDeskFirstStartSetup(
     private val linux: NativeLinux,
     private val credentialsStore: DeskCredentialsStore
 ) : DeskSupervisor.FirstStartSetup {
+
+    companion object {
+        /** Source the secret, then upsert the stored identity.
+         * Named apart so the exact expansion is unit tested
+         * against fresh, legacy and mixed secret files with a
+         * stand in binary capturing its arguments. */
+        const val UPSERT_COMMAND =
+            ". \"\$DESK_SECRET_FILE\" && " +
+                "\"\$DESK_BIN\" superuser upsert " +
+                "\"\${NB_EMAIL:-\$PB_EMAIL}\" " +
+                "\"\${NB_PASS:-\$PB_PASS}\" " +
+                "--dir=\"\$DESK_DATA_DIR\""
+    }
+
     override fun run(bundleDir: File, dataDir: File): Boolean {
         credentialsStore.ensure()
         dataDir.mkdirs()
         val result = linux.runOneShot(
-            ". \"\$DESK_SECRET_FILE\" && \"\$DESK_BIN\" superuser upsert " +
-                "\"\$PB_EMAIL\" \"\$PB_PASS\" --dir=\"\$DESK_DATA_DIR\"",
+            UPSERT_COMMAND,
             workdir = bundleDir.absolutePath,
             env = DeskSupervisor.deskEnvironment() + mapOf(
                 "DESK_SECRET_FILE" to credentialsStore.file.absolutePath,

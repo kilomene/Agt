@@ -75,6 +75,11 @@ fun SettingsScreen(onBack: () -> Unit) {
     var deleted by remember { mutableStateOf<List<Deployment>>(emptyList()) }
     var queued by remember { mutableStateOf<List<QueueEntry>>(emptyList()) }
     var confirmPurgeId by remember { mutableStateOf<String?>(null) }
+    var showJoinFleet by remember { mutableStateOf(false) }
+    if (showJoinFleet) {
+        MeshPairingScreen(onBack = { showJoinFleet = false })
+        return
+    }
     VisibleLaunchedEffect(Unit) {
         while (true) {
             val io = withContext(Dispatchers.IO) {
@@ -112,10 +117,12 @@ fun SettingsScreen(onBack: () -> Unit) {
             Text("CONNECTION CONFIG", color = AgtColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "The owner build carries its tunnel baked in. " +
-                    "Every other phone gets its own tunnel when it " +
-                    "is paired from the family screen, and never " +
-                    "uses another phone tunnel. The NovaBase desk " +
+                "The mother phone build carries its tunnel " +
+                    "baked in and stands separate. Every fleet " +
+                    "phone gets its own tunnel, address and " +
+                    "Firebase key through Join fleet, and never " +
+                    "uses the mother phone tunnel or address. " +
+                    "The NovaBase desk " +
                     "inside the app makes its own key on this phone. " +
                     "No pasting, no typing, nothing to set up.",
                 color = AgtColors.TextPrimary, fontSize = 13.sp
@@ -136,7 +143,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     ownerFlavor && AgtConfig.TUNNEL_TOKEN.isNotEmpty() ->
                         "Baked into this owner build"
                     ownerFlavor -> "Missing from this build"
-                    else -> "Waiting for this node activation"
+                    else -> "Waiting to join the fleet"
                 },
                 when {
                     !settings.nodeTunnelToken.isNullOrBlank() ->
@@ -175,6 +182,114 @@ fun SettingsScreen(onBack: () -> Unit) {
                 "Phoenix trust key",
                 "Baked into this build",
                 AgtColors.Emerald
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        AgtCard {
+            Text("JOIN FLEET", color = AgtColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            val ownFingerprint = remember {
+                runtime.activation.fingerprint()
+            }
+            val ownHostname = settings.nodeTunnelHostname?.takeIf {
+                com.novainc.agt.activation.NodeActivation
+                    .isOwnNodeHostname(it, ownFingerprint)
+            }
+            val motherFlavor = BuildConfig.FLAVOR_NAME ==
+                com.novainc.agt.core.BuildGuard.FLAVOR_REDMI10C
+            Text(
+                when {
+                    ownHostname != null ->
+                        "This phone stands in the fleet at " +
+                            ownHostname + " on its own tunnel, " +
+                            "with its own Firebase key."
+                    motherFlavor ->
+                        "This is the mother phone. It stands " +
+                            "separate and never shares its " +
+                            "tunnel or address. Add a fleet " +
+                            "phone here. That phone gets its " +
+                            "own tunnel, address and Firebase " +
+                            "key."
+                    !settings.activationInvite.isNullOrBlank() ->
+                        "Enrollment from the mother phone is " +
+                            "stored here. " +
+                            if (runtime.activation.issuerConfigured()) {
+                                "This phone is registering for " +
+                                    "its own tunnel and " +
+                                    "Firebase key at " +
+                                    com.novainc.agt.activation
+                                        .NodeActivation
+                                        .expectedHostname(
+                                            ownFingerprint
+                                        ) + "."
+                            } else {
+                                "Activation waits for the " +
+                                    "issuer service to be " +
+                                    "deployed and its public " +
+                                    "key baked into a build. " +
+                                    "Then this phone registers " +
+                                    "for its own tunnel and " +
+                                    "Firebase key at " +
+                                    com.novainc.agt.activation
+                                        .NodeActivation
+                                        .expectedHostname(
+                                            ownFingerprint
+                                        ) + ". Scan a fresh code " +
+                                    "if the stored code life " +
+                                    "passes first."
+                            }
+                    else ->
+                        "This phone waits to join the fleet. " +
+                            "Join fleet shows its code to " +
+                            "the mother phone, then scans " +
+                            "back a one time enrollment code " +
+                            "made only for this phone. Its " +
+                            "own address will be " +
+                            com.novainc.agt.activation
+                                .NodeActivation
+                                .expectedHostname(ownFingerprint) +
+                            ". It never uses the mother " +
+                            "phone tunnel or address."
+                },
+                color = AgtColors.TextPrimary, fontSize = 13.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            StatusRow(
+                "Fleet address",
+                ownHostname ?: if (motherFlavor) {
+                    "Mother phone address, kept separate"
+                } else {
+                    "Waiting to join the fleet"
+                },
+                if (ownHostname != null || motherFlavor) {
+                    AgtColors.Emerald
+                } else {
+                    AgtColors.Amber
+                }
+            )
+            StatusRow(
+                "Activation issuer",
+                if (runtime.activation.issuerConfigured()) {
+                    "Configured in this build"
+                } else {
+                    "Not deployed in this build yet"
+                },
+                if (runtime.activation.issuerConfigured()) {
+                    AgtColors.Emerald
+                } else {
+                    AgtColors.Amber
+                }
+            )
+            Spacer(Modifier.height(10.dp))
+            GoldIconButton(
+                IconKind.Shield,
+                if (motherFlavor || ownHostname != null) {
+                    "Add a phone to the fleet"
+                } else {
+                    "Join fleet"
+                },
+                onClick = { showJoinFleet = true },
+                modifier = Modifier.fillMaxWidth()
             )
         }
         Spacer(Modifier.height(12.dp))
@@ -252,12 +367,12 @@ fun SettingsScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             StatusRow(
                 "Realtime key",
-                if (settings.firebaseToken.isNotEmpty()) "Delivered by Phoenix" else "On its way from Phoenix, lands on its own",
+                if (settings.firebaseToken.isNotEmpty()) "This node own key on file" else "Waiting to join the fleet for its own key",
                 if (settings.firebaseToken.isNotEmpty()) AgtColors.Emerald else AgtColors.Amber
             )
             StatusRow(
                 "FCM push",
-                if (settings.fcmToken.isNotEmpty()) "Registered, token on file with Phoenix" else "Registering with Firebase",
+                if (settings.fcmToken.isNotEmpty()) "Registered" else "Registering with Firebase",
                 if (settings.fcmToken.isNotEmpty()) AgtColors.Emerald else AgtColors.Amber
             )
         }
@@ -267,7 +382,25 @@ fun SettingsScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             if (dashboardPasswordSet) {
                 StatusRow("Dashboard password", "Set", AgtColors.Emerald)
-                StatusRow("Website", "agt.novamail.store", AgtColors.TextPrimary)
+                val dashFingerprint = remember {
+                    runtime.activation.fingerprint()
+                }
+                val dashHostname = settings.nodeTunnelHostname
+                    ?.takeIf {
+                        com.novainc.agt.activation.NodeActivation
+                            .isOwnNodeHostname(it, dashFingerprint)
+                    }
+                val dashMother = BuildConfig.FLAVOR_NAME ==
+                    com.novainc.agt.core.BuildGuard.FLAVOR_REDMI10C
+                StatusRow(
+                    "Website",
+                    dashHostname ?: if (dashMother) {
+                        "Mother phone address, kept separate"
+                    } else {
+                        "Your own address after Join fleet"
+                    },
+                    AgtColors.TextPrimary
+                )
             } else {
                 Text(
                     "The dashboard website asks for this code once, when you set your dashboard password there. " +

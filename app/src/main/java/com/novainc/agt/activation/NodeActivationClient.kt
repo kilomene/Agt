@@ -63,8 +63,11 @@ class NodeActivationClient(
 
     private val _detail = MutableStateFlow(
         if (AgtConfig.ACTIVATION_ISSUER_PUBLIC_KEY.isBlank()) {
-            "Self activation waits for the issuer key in this build. " +
-                "The current roads carry this phone meanwhile."
+            "Join fleet is ready on this phone. Activation " +
+                "waits for the issuer service to be deployed " +
+                "and its public key baked into a build. This " +
+                "phone will not use the mother phone tunnel " +
+                "or address meanwhile."
         } else {
             "Registering this node with the family."
         }
@@ -72,11 +75,20 @@ class NodeActivationClient(
     val detail: StateFlow<String> = _detail
 
     private var loop: Job? = null
+    private var loopScope: CoroutineScope? = null
+
+    /** True when this build carries the issuer public key, so
+     * the activation loop can actually reach the issuer. The
+     * Join fleet screens read this to name the exact blocker
+     * instead of promising an activation that cannot start. */
+    fun issuerConfigured(): Boolean =
+        AgtConfig.ACTIVATION_ISSUER_PUBLIC_KEY.isNotBlank()
 
     fun fingerprint(): String =
         NodeActivation.fingerprint(identity.publicKeyBytes())
 
     fun start(scope: CoroutineScope) {
+        loopScope = scope
         if (AgtConfig.ACTIVATION_ISSUER_PUBLIC_KEY.isBlank()) {
             _state.value = NodeActivation.State.DORMANT
             return
@@ -174,9 +186,46 @@ class NodeActivationClient(
         val answer = client.newCall(httpRequest).execute().use { response ->
             val text = response.body?.string() ?: ""
             if (!response.isSuccessful) {
+                val issuerWord = try {
+                    JsonParser.parseString(text).asJsonObject
+                        .get("error")?.asString
+                        ?.filter { it.code in 32..126 }?.take(80)
+                } catch (e: Exception) {
+                    null
+                }
+                val inviteDead = issuerWord != null &&
+                    (issuerWord.contains("invite") ||
+                        issuerWord.contains("mother"))
+                if (inviteDead) {
+                    // A dead enrollment code must not loop
+                    // forever. Clear it, keep the mother pin,
+                    // and the next round registers as pending
+                    // for mother approval while the owner can
+                    // also scan a fresh code from Join fleet.
+                    try {
+                        store.updateSettings { current ->
+                            current.copy(activationInvite = null)
+                        }
+                    } catch (e: Exception) {
+                    }
+                }
                 _state.value = NodeActivation.State.ERROR
-                _detail.value = "Activation refused with HTTP ${response.code}."
-                return NodeActivation.FAILURE_FIRST_MS
+                _detail.value = "Activation refused" +
+                    (issuerWord?.let { ": $it" }
+                        ?: " with HTTP ${response.code}") +
+                    ". Nothing was stored." +
+                    if (inviteDead) {
+                        " Scan a fresh enrollment code from " +
+                            "the mother phone in Join fleet, or " +
+                            "wait for mother approval."
+                    } else {
+                        ""
+                    }
+                return if (inviteDead) {
+                    NodeActivation.PENDING_POLL_MS
+                } else {
+                    NodeActivation.FAILURE_FIRST_MS
+                }
             }
             parseAnswer(text)
         } ?: run {
@@ -191,7 +240,9 @@ class NodeActivationClient(
             ownDeviceId = request.deviceId,
             ownFingerprint = request.fingerprint,
             requestNonce = nonce,
-            nowMs = System.currentTimeMillis()
+            nowMs = System.currentTimeMillis(),
+            expectedFamilyId = inviteFamilyId(inviteJson)
+                ?: settings.nodeFamilyId
         )
         return when (verdict) {
             is NodeActivation.Verdict.Refused -> {
@@ -209,6 +260,7 @@ class NodeActivationClient(
                     persistState("pending", accepted.familyId)
                     NodeActivation.PENDING_POLL_MS
                 } else {
+                    recordSpentInviteNonce(settings.activationInvite)
                     _state.value = NodeActivation.State.ACTIVE
                     _detail.value =
                         "Active as ${accepted.hostname}. " +
@@ -223,43 +275,181 @@ class NodeActivationClient(
         }
     }
 
-    /** Mint a family invite signed by this node, for the fresh
-     * node to present. Returns the invite JSON text, or null
-     * when this node has not activated into a family yet. The
-     * invite lives ten minutes and burns after one use. */
-    fun mintInvite(inviteeFingerprint: String?): String? {
-        val familyId = store.loadSettings().nodeFamilyId
-            ?.takeIf { it.isNotBlank() } ?: return null
-        val invite = NodeActivation.Invite(
+    private fun resolveFamilyId(familyIdOverride: String?): String? =
+        familyIdOverride?.trim()?.takeIf {
+            it.matches(Regex("^[A-Za-z0-9_]{8,64}$"))
+        } ?: store.loadSettings().nodeFamilyId
+            ?.takeIf { it.isNotBlank() }
+
+    private fun mintInviteObject(
+        inviteeFingerprint: String?,
+        familyIdOverride: String?
+    ): NodeActivation.Invite? {
+        val familyId = resolveFamilyId(familyIdOverride) ?: return null
+        val unsigned = NodeActivation.Invite(
             familyId = familyId,
             inviterFingerprint = fingerprint(),
             inviteeFingerprint = inviteeFingerprint
                 ?.takeIf { NodeActivation.isFingerprint(it) },
-            expiresAtSec = System.currentTimeMillis() / 1000 + 600,
+            expiresAtSec = System.currentTimeMillis() / 1000 +
+                FleetEnrollment.MAX_LIFE_SECONDS,
             nonce = freshNonce()
         )
         val signature = identity.sign(
-            invite.canonical().toByteArray(Charsets.UTF_8)
+            unsigned.canonical().toByteArray(Charsets.UTF_8)
         )
-        val obj = JsonObject().apply {
-            addProperty("familyId", invite.familyId)
-            addProperty("inviterFingerprint", invite.inviterFingerprint)
-            if (invite.inviteeFingerprint != null) {
-                addProperty("inviteeFingerprint", invite.inviteeFingerprint)
-            }
-            addProperty("expiresAt", invite.expiresAtSec)
-            addProperty("nonce", invite.nonce)
-            addProperty("signature", NodeActivation.encode64(signature))
+        return unsigned.copy(
+            signatureB64 = NodeActivation.encode64(signature)
+        )
+    }
+
+    /** Mint a family invite signed by this node, for the fresh
+     * node to present. Returns the invite JSON text, or null
+     * when no family is known yet. The mother phone passes its
+     * mesh family id as the override, because the mother stands
+     * separate and never activates into the issuer itself. An
+     * activated fleet phone passes nothing and its issued
+     * family stands. The invite lives ten minutes and burns
+     * after one use at the issuer. */
+    fun mintInvite(
+        inviteeFingerprint: String?,
+        familyIdOverride: String? = null
+    ): String? = mintInviteObject(inviteeFingerprint, familyIdOverride)
+        ?.let { FleetEnrollment.inviteJson(it) }
+
+    /** Mint the Join fleet enrollment code this phone shows to
+     * one named joining phone. Bound to that phone fingerprint,
+     * signed by this phone, alive ten minutes, spent after one
+     * issuer use. Null when the joining fingerprint or the
+     * family is not known, so the screen can say so plainly
+     * instead of showing a code that cannot work. */
+    fun mintEnrollmentCode(
+        inviteeFingerprint: String,
+        familyIdOverride: String? = null
+    ): String? {
+        if (!NodeActivation.isFingerprint(inviteeFingerprint)) return null
+        if (inviteeFingerprint == fingerprint()) return null
+        val invite = mintInviteObject(inviteeFingerprint, familyIdOverride)
+            ?: return null
+        return try {
+            FleetEnrollment.makeCode(invite, identity.publicKeyBytes())
+        } catch (e: Exception) {
+            null
         }
-        return gson.toJson(obj)
+    }
+
+    /** Judge an enrollment code without storing anything, so
+     * the owner can compare the mother fingerprint on screen
+     * and confirm before this phone trusts it. */
+    fun previewEnrollmentCode(raw: String): FleetEnrollment.Result {
+        val settings = store.loadSettings()
+        if (NodeActivation.isOwnNodeHostname(
+                settings.nodeTunnelHostname, fingerprint()
+            ) && !settings.nodeFamilyId.isNullOrBlank()
+        ) {
+            return FleetEnrollment.Result.Refused(
+                FleetEnrollment.Refusal.ALREADY_ACTIVE
+            )
+        }
+        return FleetEnrollment.validate(
+            raw = raw,
+            ownFingerprint = fingerprint(),
+            nowSeconds = System.currentTimeMillis() / 1000,
+            expectedMotherFingerprint =
+                settings.activationMotherFingerprint,
+            usedNonces = usedInviteNonces(settings)
+        )
+    }
+
+    /** Accept one enrollment code the owner confirmed. The
+     * invite and the mother pin are stored, the activation
+     * loop wakes at once when the issuer is configured, and
+     * when it is not, the stored code still stands ready for
+     * the build that carries the issuer key, inside its ten
+     * minute life or as a fresh scan after that. Nothing here
+     * borrows the mother tunnel token or address. */
+    fun acceptEnrollmentCode(raw: String): FleetEnrollment.Result {
+        val verdict = previewEnrollmentCode(raw)
+        if (verdict !is FleetEnrollment.Result.Accepted) return verdict
+        val code = verdict.code
+        try {
+            store.updateSettings { current ->
+                current.copy(
+                    activationInvite = code.inviteJson,
+                    activationMotherFingerprint = code.motherFingerprint,
+                    activationState = "enrolled"
+                )
+            }
+        } catch (e: Exception) {
+            return FleetEnrollment.Result.Refused(
+                FleetEnrollment.Refusal.BAD_SHAPE
+            )
+        }
+        if (issuerConfigured()) {
+            _state.value = NodeActivation.State.REGISTERING
+            _detail.value =
+                "Enrollment accepted. Registering this node " +
+                    "for its own tunnel, address and Firebase key."
+            loopScope?.let { start(it) }
+        } else {
+            _state.value = NodeActivation.State.DORMANT
+            _detail.value =
+                "Enrollment accepted and stored. Activation " +
+                    "waits for the issuer service to be deployed " +
+                    "and its public key baked into a build. " +
+                    "This phone will not use the mother phone " +
+                    "tunnel or address meanwhile."
+        }
+        return verdict
+    }
+
+    private fun usedInviteNonces(
+        settings: com.novainc.agt.core.AgtSettings
+    ): Set<String> =
+        settings.activationUsedInviteNonces
+            ?.split(",")?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+
+    private fun recordSpentInviteNonce(storedInvite: String?) {
+        val nonce = try {
+            if (storedInvite.isNullOrBlank()) return
+            JsonParser.parseString(storedInvite).asJsonObject
+                .get("nonce")?.asString ?: return
+        } catch (e: Exception) {
+            return
+        }
+        try {
+            store.updateSettings { current ->
+                val kept = (usedInviteNonces(current) + nonce)
+                    .toList().takeLast(32)
+                current.copy(
+                    activationUsedInviteNonces = kept.joinToString(",")
+                )
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun inviteFamilyId(inviteJson: String?): String? = try {
+        if (inviteJson.isNullOrBlank()) {
+            null
+        } else {
+            JsonParser.parseString(inviteJson).asJsonObject
+                .get("familyId")?.asString
+                ?.takeIf { it.isNotBlank() }
+        }
+    } catch (e: Exception) {
+        null
     }
 
     /** Approve one pending node by fingerprint, signed by this
      * node. True when the issuer accepted the approval. The
      * approved node activates itself on its next poll. */
-    fun approveNode(subjectFingerprint: String): Boolean {
-        val familyId = store.loadSettings().nodeFamilyId
-            ?.takeIf { it.isNotBlank() } ?: return false
+    fun approveNode(
+        subjectFingerprint: String,
+        familyIdOverride: String? = null
+    ): Boolean {
+        val familyId = resolveFamilyId(familyIdOverride) ?: return false
         if (!NodeActivation.isFingerprint(subjectFingerprint)) return false
         val nonce = freshNonce()
         val issuedAt = System.currentTimeMillis() / 1000
@@ -285,9 +475,11 @@ class NodeActivationClient(
 
     /** The pending registrations a family member can approve.
      * Fingerprints and device ids only, never secrets. */
-    fun pendingNodes(): List<Pair<String, String>> {
-        val familyId = store.loadSettings().nodeFamilyId
-            ?.takeIf { it.isNotBlank() } ?: return emptyList()
+    fun pendingNodes(
+        familyIdOverride: String? = null
+    ): List<Pair<String, String>> {
+        val familyId = resolveFamilyId(familyIdOverride)
+            ?: return emptyList()
         val nonce = freshNonce()
         val issuedAt = System.currentTimeMillis() / 1000
         val canonical = NodeActivation.pendingCanonical(

@@ -16,13 +16,27 @@ class CoreMeshPairingPort(
     private val appVersion: () -> String = { "" },
     private val deviceId: () -> String = { "" },
     private val afterJoin: (MeshPeer, String, String) -> Unit =
-        { _, _, _ -> }
+        { _, _, _ -> },
+    /** True on the mother phone and on a phone activation
+     * already seated in the family. Only those phones name a
+     * family in the code they show. A fresh phone names no
+     * family, because the family id its empty record invented
+     * for itself is not the fleet family, and naming it made
+     * an established mother refuse the fresh phone code as a
+     * wrong family code, or adopt the invented family when
+     * the mother held no peers yet. */
+    private val familyAuthority: () -> Boolean = { false }
 ) : MeshPairingPort {
 
     override fun ownIdentity(): OwnFamilyIdentity {
         val family = store.family()
+        val namesFamily = try {
+            familyAuthority()
+        } catch (e: Exception) {
+            false
+        } || store.familyEstablished()
         return OwnFamilyIdentity(
-            familyId = family.id,
+            familyId = if (namesFamily) family.id else "",
             nodeName = phoneName,
             publicKey = store.publicKeyBytes(),
             fingerprint = store.fingerprint(),
@@ -118,6 +132,12 @@ class CoreMeshPairingPort(
 
     override fun familyEstablished(): Boolean =
         store.familyEstablished()
+
+    override fun adoptFamily(familyId: String): Boolean = try {
+        store.adoptFamily(familyId, store.family().name)
+    } catch (e: Exception) {
+        false
+    }
 
     override fun rememberShownCode(
         nonce: String,

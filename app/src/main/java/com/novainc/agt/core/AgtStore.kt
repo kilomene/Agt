@@ -311,6 +311,16 @@ data class AgtSettings(
     val activationState: String? = null,
     val activationInvite: String? = null,
     val activationBootstrap: String? = null,
+    // The mother phone fingerprint this node pinned at Join
+    // fleet. A later enrollment code from any other mother is
+    // refused on this phone before the issuer is even asked.
+    // Public identity only, never a secret.
+    val activationMotherFingerprint: String? = null,
+    // Enrollment nonces this phone already spent, comma joined
+    // and capped by the activation client. A scanned code that
+    // repeats one is refused locally. The issuer burn stays
+    // the global replay guard across phones.
+    val activationUsedInviteNonces: String? = null,
     // Universal APK device profile. deviceProfileSeen turns
     // true when the owner has seen the first launch
     // detection surface on a fresh phone; null on older

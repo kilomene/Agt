@@ -16,6 +16,10 @@ class BootstrapGateTest {
         assertTrue("bin/bash" in required)
         assertTrue("usr/bin/bash" in required)
         assertTrue("lib/ld-musl-armhf.so.1" in required)
+        // Without the faccessat preload road the first
+        // external command kills musl bash in PATH lookup,
+        // so a pack missing it is not shell ready.
+        assertTrue("lib/libagtaccessfix.so" in required)
         assertTrue("bin/pkg" in required)
         assertTrue("tmp" in required)
     }

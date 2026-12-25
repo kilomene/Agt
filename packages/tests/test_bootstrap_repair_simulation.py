@@ -17,7 +17,8 @@ import zipfile
 REQUIRED = [
     "bin/bash", "bin/sh", "bin/pkg", "bin/agt-distro",
     "usr/bin/bash", "usr/bin/python3.12", "usr/bin/node",
-    "lib/ld-musl-armhf.so.1", "etc/profile",
+    "lib/ld-musl-armhf.so.1", "lib/libagtaccessfix.so",
+    "etc/profile",
     "etc/agt-shell/armv7-env.sh", "etc/tls/cert.pem", "tmp",
 ]
 PASS = []
@@ -42,6 +43,7 @@ def make_pack(path, omit=()):
                     rel,
                     "#!/system/bin/sh\n"
                     "exec \"$PREFIX/lib/ld-musl-armhf.so.1\" "
+                    "--preload \"$PREFIX/lib/libagtaccessfix.so\" "
                     "\"$PREFIX/usr/bin/bash\" \"$@\"\n",
                 )
             else:
@@ -91,7 +93,8 @@ def missing(root):
         elif rel == "tmp" and not os.path.isdir(path):
             out.append(rel)
         elif (rel.startswith("bin/") or rel == "usr/bin/bash"
-              or rel == "lib/ld-musl-armhf.so.1") \
+              or rel == "lib/ld-musl-armhf.so.1"
+              or rel == "lib/libagtaccessfix.so") \
                 and not os.access(path, os.X_OK):
             out.append(rel)
     return out

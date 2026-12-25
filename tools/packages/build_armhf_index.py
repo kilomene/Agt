@@ -44,7 +44,10 @@ import build_repo  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-LITE_VERSION = "1.0.0+agtarmhf1"
+# agtarmhf2 carries the libagtaccessfix preload road in every
+# lite shim; the bump makes pkg replace agtarmhf1 shims that
+# would otherwise keep killing musl bash on external commands.
+LITE_VERSION = "1.0.0+agtarmhf2"
 PREFIX = "/data/data/com.novainc.agt/files/usr"
 
 # name, alpine package, commands, depends, replaces, proof,
@@ -246,6 +249,18 @@ def shim_text(package, alpine, command, kind):
         "\"$PREFIX/usr/lib/ld-musl-armhf.so.1\" "
         "\"$PREFIX/lib/ld-musl-arm.so.1\"; do\n"
         "    if [ -x \"$loader\" ]; then\n"
+        # Preload the faccessat road when the bootstrap
+        # carries it: musl faccessat AT_EACCESS probes
+        # faccessat2 and Android app seccomp SIGSYS kills
+        # bash on first external command without it. The
+        # guard keeps lite shims working on an older pack
+        # that has no libagtaccessfix.so yet. LD_PRELOAD
+        # stays unset so bionic children stay clean.
+        "      if [ -f \"$PREFIX/lib/libagtaccessfix.so\" ]; then\n"
+        "        exec \"$loader\" --preload "
+        "\"$PREFIX/lib/libagtaccessfix.so\" \"$cand\""
+        + extra_args + " \"$@\"\n"
+        "      fi\n"
         "      exec \"$loader\" \"$cand\"" + extra_args + " \"$@\"\n"
         "    fi\n"
         "  done\n"
@@ -319,7 +334,13 @@ def postinst_text(package, alpine):
         "      for loader in \"$PREFIX/lib/ld-musl-armhf.so.1\" "
         "\"$PREFIX/usr/lib/ld-musl-armhf.so.1\"; do\n"
         "        if [ -x \"$loader\" ]; then\n"
-        "          \"$loader\" \"$1\" $flags add " + alpine + "\n"
+        "          if [ -f \"$PREFIX/lib/libagtaccessfix.so\" ]; then\n"
+        "            \"$loader\" --preload "
+        "\"$PREFIX/lib/libagtaccessfix.so\" \"$1\" $flags add "
+        + alpine + "\n"
+        "          else\n"
+        "            \"$loader\" \"$1\" $flags add " + alpine + "\n"
+        "          fi\n"
         "          return\n"
         "        fi\n"
         "      done\n"

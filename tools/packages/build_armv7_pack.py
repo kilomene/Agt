@@ -28,7 +28,21 @@ prefix bin that execs the musl loader explicitly:
 
   exec "$PREFIX/lib/ld-musl-armhf.so.1" \
     --library-path "$PREFIX/lib:$PREFIX/usr/lib" \
+    --preload "$PREFIX/lib/libagtaccessfix.so" \
     "$PREFIX/usr/bin/<real>" "$@"
+
+The --preload road carries libagtaccessfix.so, built from
+native-binaries/src/agtaccessfix.c. Without it the first
+external command kills the shell: bash PATH lookup calls
+faccessat with AT_EACCESS, Alpine musl answers that flag by
+probing the faccessat2 syscall first, and Android app seccomp
+refuses faccessat2 with SIGSYS instead of the ENOSYS return
+musl falls back on, so bash dies before fork and the pty
+master read fails EIO. The preload answers faccessat, access,
+eaccess and euidaccess with the plain faccessat syscall
+Android allows. LD_PRELOAD is never set, so the bionic
+/system/bin/sh shim interpreter and other bionic children
+stay clean.
 
 That covers every ELF or script in usr/bin and usr/sbin, every
 BusyBox applet name not already covered by a real command, and
@@ -145,6 +159,7 @@ esac
 LOADER_EXEC = (
     'exec "$PREFIX/lib/ld-musl-armhf.so.1" '
     '--library-path "$PREFIX/lib:$PREFIX/usr/lib" '
+    '--preload "$PREFIX/lib/libagtaccessfix.so" '
 )
 
 
@@ -641,6 +656,16 @@ export AGT_ARCH="${AGT_ARCH:-armhf}"
     pack.links.pop(ssl_bundle, None)
     pack.add_link(ssl_bundle, "../../tls/cert.pem")
 
+    # faccessat road for musl inside Android app seccomp, see
+    # the layout note at the top and agtaccessfix.c. Every shim
+    # preloads it through the loader, never through LD_PRELOAD,
+    # so bionic children never see a musl shaped library.
+    pack.add_bytes(
+        "lib/libagtaccessfix.so",
+        repo_source(
+            "native-binaries/libagtaccessfix-armeabi-v7a.so"),
+        0o755)
+
     # Loader path file for direct loader invocations that do not
     # pass a library path. Shims always pass one explicitly.
     pack.add_bytes(
@@ -723,8 +748,15 @@ Linux v3.22 armhf packages. Entries are relative to the AGT
 prefix. Real musl binaries and libraries sit under usr, the musl
 loader at lib/ld-musl-armhf.so.1, and bin holds /system/bin/sh
 shims that exec the loader explicitly with a library path of
-prefix lib and prefix usr/lib. PATH order is bin first, then
-usr/bin, set by etc/profile and etc/agt-shell/armv7-env.sh.
+prefix lib and prefix usr/lib. Every shim also preloads
+lib/libagtaccessfix.so through the loader, never through
+LD_PRELOAD: musl faccessat with AT_EACCESS probes the
+faccessat2 syscall, Android app seccomp answers SIGSYS
+instead of ENOSYS, and bash would die on its first external
+command PATH lookup. The preload answers faccessat and its
+kin with the plain faccessat syscall Android allows. PATH
+order is bin first, then usr/bin, set by etc/profile and
+etc/agt-shell/armv7-env.sh.
 
 Helpers execed by path, such as git-core dashed commands and apt
 methods, are shims in place with the real file under a .agt-real
@@ -876,6 +908,7 @@ def verify(pack, out_path):
         "bin/agt-shell-setup", "usr/bin/bash", "usr/bin/python3.12",
         "usr/bin/node", "usr/bin/git", "usr/bin/apt", "usr/bin/dpkg",
         "usr/bin/busybox", "lib/ld-musl-armhf.so.1",
+        "lib/libagtaccessfix.so",
         "libexec/agt-pkg/engine.py", "libexec/agt-distro/engine.py",
         "libexec/agt-shell/setup.py", "etc/profile",
         "etc/agt-shell/armv7-env.sh", "etc/agt-shell/agt-profile.sh",
@@ -896,6 +929,11 @@ def verify(pack, out_path):
             assert text.startswith("#!/system/bin/sh"), shim
             assert "ld-musl-armhf.so.1" in text, shim
             assert "--library-path" in text, shim
+            # The faccessat road rides every loader exec, and
+            # LD_PRELOAD stays unset for bionic children.
+            assert '--preload "$PREFIX/lib/libagtaccessfix.so"' \
+                in text, shim
+            assert "LD_PRELOAD" not in text, shim
         for name in names:
             if name.startswith("bin/") or name in (
                     "etc/profile", "etc/agt-shell/armv7-env.sh",

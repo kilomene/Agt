@@ -3,10 +3,10 @@
     {
       "abi": "armeabi-v7a",
       "version": "agt-bootstrap-v7",
-      "url": "https://github.com/kilomene/Agt/releases/download/agt-bootstrap-armv7-v7/bootstrap-armv7.zip",
-      "sizeBytes": 56876239,
-      "sha256": "5009f7271c133b35db3bf073a4b84a8a00decc8f50b1cb70131205e391c1e0ca"
+      "url": "https://github.com/kilomene/Agt/releases/download/agt-bootstrap-armv7-v7r2/bootstrap-armv7.zip",
+      "sizeBytes": 56889041,
+      "sha256": "c8896d709112ac43516677b63568ac1adaa243867749487bbf6cee9bc122d641"
     }
   ],
-  "signature": "syObmndhED7dKbPCYIXqzpEhVjoihG+9E8GEXE1lTiT12o8WBAr7FZqbH+CcNNz1tvEW0I6w3NHpjiiSLDWdCg=="
+  "signature": "CM1+cXed6sI3A73V1LL7kQarNGCxaVjTA0DlNcHqgc36DinWlffmkBB1s34t25saNfqznQZA/SPe3GX5Qm+wBQ=="
 }

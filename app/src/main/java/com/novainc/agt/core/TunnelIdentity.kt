@@ -20,9 +20,12 @@ object TunnelIdentity {
     /** Plain waiting state for a node with no tunnel of its
      * own yet. The next step is pairing, named exactly. */
     const val WAITING_DETAIL =
-        "Waiting for this node activation. Pair this phone " +
-            "from the family screen to get its own tunnel. " +
-            "It will not use another phone tunnel."
+        "Waiting to join the fleet. Open Join fleet on this " +
+            "phone, show its code to the mother phone, then " +
+            "scan back the one time enrollment code made " +
+            "only for this phone. It then gets its own " +
+            "tunnel and address. It will not use the mother " +
+            "phone tunnel or address."
 
     /**
      * The tunnel token this node may run: its own activated

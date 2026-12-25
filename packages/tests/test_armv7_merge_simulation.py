@@ -34,7 +34,8 @@ FAIL = []
 REQUIRED = [
     "bin/bash", "bin/sh", "bin/pkg", "bin/agt-distro",
     "usr/bin/bash", "usr/bin/python3.12", "usr/bin/node",
-    "lib/ld-musl-armhf.so.1", "etc/profile",
+    "lib/ld-musl-armhf.so.1", "lib/libagtaccessfix.so",
+    "etc/profile",
     "etc/agt-shell/armv7-env.sh", "etc/tls/cert.pem", "tmp",
 ]
 EXEC_PREFIXES = (

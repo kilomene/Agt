@@ -11,6 +11,7 @@ import {
   canonicalAnswer,
   canonicalApprove,
   canonicalInvite,
+  canonicalPending,
   canonicalRequest,
   handleActivate,
   handleApprove,
@@ -170,18 +171,18 @@ async function bootstrapFamily(deps, nowRef) {
 
 test("label and hostname derive from the fingerprint", () => {
   const fp = "abcdef0123456789".repeat(4);
-  assert.equal(labelForFingerprint(fp), "nabcdef012345");
+  assert.equal(labelForFingerprint(fp), "agt-abcdef012345");
   assert.equal(
-    hostnameForLabel("nabcdef012345"),
-    "nabcdef012345-agt.novamail.store"
+    hostnameForLabel("agt-abcdef012345"),
+    "agt-abcdef012345.novamail.store"
   );
-  assert.ok(isNodeHostname("nabcdef012345-agt.novamail.store"));
+  assert.ok(isNodeHostname("agt-abcdef012345.novamail.store"));
   assert.ok(!isNodeHostname("termux.novamail.store"));
   assert.ok(!isNodeHostname("evil-agt.novamail.store"));
 });
 
 test("ingress puts intake paths and dashboard on one hostname", () => {
-  const plan = ingressPlan("nabcdef012345-agt.novamail.store");
+  const plan = ingressPlan("agt-abcdef012345.novamail.store");
   assert.equal(plan[0].service, "http://localhost:18791");
   assert.match(plan[0].path, /jobs/);
   assert.equal(plan[1].service, "http://localhost:18790");
@@ -374,7 +375,7 @@ test("device id cannot be claimed by a different key", async () => {
   assert.equal(answer.status, 409);
 });
 
-test("revocation ends renewal and tears down provisioning", async () => {
+test("revocation ends renewal and removes the node tunnel", async () => {
   const nowRef = { now: 1_800_000_000 };
   const { deps, calls } = makeDeps(nowRef);
   const { admin, answer: adminAnswer } = await bootstrapFamily(deps, nowRef);
@@ -437,4 +438,207 @@ test("canonical request bytes are pinned for the phone side", () => {
       "-",
     ].join("\n")
   );
+});
+
+function pinMother(deps, mother) {
+  deps.config.motherFingerprint = mother.fingerprint;
+  deps.config.motherPublicKey = mother.publicKeyB64;
+}
+
+function motherInvite(mother, fresh, now, extra = {}) {
+  const invite = {
+    familyId: "family0123456789abcdef01",
+    inviterFingerprint: mother.fingerprint,
+    inviteeFingerprint: fresh.fingerprint,
+    expiresAt: now + 600,
+    nonce: "enroll-nonce-00001",
+    ...extra,
+  };
+  invite.signature = mother.sign(canonicalInvite(invite));
+  return invite;
+}
+
+test("pinned mother enrolls a fleet phone and stays separate", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps, calls } = makeDeps(nowRef);
+  const mother = makeNode("agt-mother01");
+  pinMother(deps, mother);
+  const fresh = makeNode("agt-e6bea3fc");
+  const invite = motherInvite(mother, fresh, nowRef.now);
+  const answer = await handleActivate(
+    deps,
+    request(fresh, nowRef.now, { invite }),
+    { ip: "10.0.1.1" }
+  );
+  assert.equal(answer.status, 200);
+  assert.equal(answer.body.status, "active");
+  assert.equal(answer.body.familyId, invite.familyId);
+  assert.equal(
+    answer.body.hostname,
+    hostnameForLabel(labelForFingerprint(fresh.fingerprint))
+  );
+  assert.ok(answer.body.tunnelToken);
+  assert.ok(answer.body.firebaseToken);
+  // The mother was never registered, provisioned or minted for.
+  assert.equal(await deps.store.get(`node:${mother.fingerprint}`), null);
+  assert.deepEqual(calls.tunnels, [fresh.fingerprint]);
+  assert.equal(calls.dns.length, 1);
+  assert.equal(calls.dns[0].hostname, answer.body.hostname);
+  assert.equal(calls.minted.length, 1);
+  assert.equal(calls.minted[0].uid, fresh.deviceId);
+
+  // Another phone presenting the same code is refused,
+  // because the code names the first phone only.
+  const other = makeNode("agt-fresh101");
+  const wrongPhone = await handleActivate(
+    deps,
+    request(other, nowRef.now, { invite }),
+    { ip: "10.0.1.2" }
+  );
+  assert.equal(wrongPhone.status, 403);
+  assert.match(wrongPhone.body.error, /names another node/);
+
+  // Replay dies at the burn even for the named phone once
+  // its node record is gone. The nonce was spent once.
+  await deps.store.delete(`node:${fresh.fingerprint}`);
+  const replay = await handleActivate(
+    deps,
+    request(fresh, nowRef.now, { invite }),
+    { ip: "10.0.1.2" }
+  );
+  assert.equal(replay.status, 403);
+  assert.match(replay.body.error, /invite already used/);
+
+  // The mother itself cannot activate as a node here.
+  const motherTry = await handleActivate(
+    deps,
+    request(mother, nowRef.now),
+    { ip: "10.0.1.3" }
+  );
+  assert.equal(motherTry.status, 403);
+  assert.match(motherTry.body.error, /mother phone stands separate/);
+  assert.equal(await deps.store.get(`node:${mother.fingerprint}`), null);
+});
+
+test("expired, wrong mother and revoked mother invites are refused", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps } = makeDeps(nowRef);
+  const mother = makeNode("agt-mother02");
+  pinMother(deps, mother);
+  const fresh = makeNode("agt-fresh102");
+
+  const expired = motherInvite(mother, fresh, nowRef.now, {
+    expiresAt: nowRef.now,
+    nonce: "enroll-nonce-00002",
+  });
+  const expiredAnswer = await handleActivate(
+    deps,
+    request(fresh, nowRef.now, { invite: expired }),
+    { ip: "10.0.1.4" }
+  );
+  assert.equal(expiredAnswer.status, 403);
+  assert.match(expiredAnswer.body.error, /invite expired/);
+
+  const stranger = makeNode("agt-stranger1");
+  const wrongMother = motherInvite(stranger, fresh, nowRef.now, {
+    nonce: "enroll-nonce-00003",
+  });
+  const wrongAnswer = await handleActivate(
+    deps,
+    request(fresh, nowRef.now, { invite: wrongMother }),
+    { ip: "10.0.1.5" }
+  );
+  assert.equal(wrongAnswer.status, 403);
+  assert.match(wrongAnswer.body.error, /wrong mother/);
+
+  await deps.store.put(`revoked:${mother.fingerprint}`, { at: nowRef.now });
+  const revokedInvite = motherInvite(mother, fresh, nowRef.now, {
+    nonce: "enroll-nonce-00004",
+  });
+  const revokedAnswer = await handleActivate(
+    deps,
+    request(fresh, nowRef.now, { invite: revokedInvite }),
+    { ip: "10.0.1.6" }
+  );
+  assert.equal(revokedAnswer.status, 403);
+  assert.match(revokedAnswer.body.error, /inviter revoked/);
+  assert.equal(await deps.store.get(`node:${fresh.fingerprint}`), null);
+});
+
+test("pinned mother lists and approves pending, then revokes", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps, calls } = makeDeps(nowRef);
+  const mother = makeNode("agt-mother03");
+  pinMother(deps, mother);
+  const fresh = makeNode("agt-fresh103");
+  const pendingAnswer = await handleActivate(
+    deps,
+    request(fresh, nowRef.now),
+    { ip: "10.0.1.7" }
+  );
+  assert.equal(pendingAnswer.body.status, "pending");
+  assert.equal(pendingAnswer.body.firebaseToken, undefined);
+  assert.equal(pendingAnswer.body.tunnelToken, undefined);
+
+  const familyId = "family0123456789abcdef01";
+  const listReq = {
+    v: 1,
+    familyId,
+    requesterFingerprint: mother.fingerprint,
+    nonce: "pending-nonce-0001",
+    issuedAt: nowRef.now,
+  };
+  listReq.signature = mother.sign(canonicalPending(listReq));
+  const listed = await handlePending(deps, listReq);
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.pending.length, 1);
+  assert.equal(listed.body.pending[0].deviceId, fresh.deviceId);
+
+  const approveReq = {
+    v: 1,
+    familyId,
+    approverFingerprint: mother.fingerprint,
+    subjectFingerprint: fresh.fingerprint,
+    nonce: "approve-nonce-0001",
+    issuedAt: nowRef.now,
+  };
+  approveReq.signature = mother.sign(canonicalApprove(approveReq));
+  const approved = await handleApprove(deps, approveReq);
+  assert.equal(approved.status, 200);
+  assert.equal(await deps.store.get(`node:${mother.fingerprint}`), null);
+
+  const active = await handleActivate(
+    deps,
+    request(fresh, nowRef.now),
+    { ip: "10.0.1.7" }
+  );
+  assert.equal(active.body.status, "active");
+  assert.equal(
+    active.body.hostname,
+    hostnameForLabel(labelForFingerprint(fresh.fingerprint))
+  );
+
+  const { canonicalRevoke } = await import("../src/core.mjs");
+  const revokeReq = {
+    v: 1,
+    familyId,
+    adminFingerprint: mother.fingerprint,
+    subjectFingerprint: fresh.fingerprint,
+    nonce: "revoke-nonce-00002",
+    issuedAt: nowRef.now,
+  };
+  revokeReq.signature = mother.sign(canonicalRevoke(revokeReq));
+  const revoked = await handleRevoke(deps, revokeReq);
+  assert.equal(revoked.status, 200);
+  assert.deepEqual(calls.removed, [fresh.fingerprint]);
+  const hostClaim = await deps.store.get(`host:${active.body.hostname}`);
+  assert.equal(hostClaim.fingerprint, fresh.fingerprint);
+  assert.equal(hostClaim.revoked, true);
+
+  const renew = await handleActivate(
+    deps,
+    request(fresh, nowRef.now, { kind: "renew" }),
+    { ip: "10.0.1.7" }
+  );
+  assert.equal(renew.status, 403);
 });

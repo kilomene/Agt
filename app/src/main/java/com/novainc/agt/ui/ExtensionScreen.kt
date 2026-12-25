@@ -119,7 +119,7 @@ fun ExtensionScreen() {
             )
         }
         Spacer(Modifier.height(18.dp))
-        SectionTitle("FAMILY")
+        SectionTitle("FLEET")
         Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier
@@ -135,13 +135,13 @@ fun ExtensionScreen() {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    "Family pairing",
+                    "Join fleet",
                     color = AgtColors.TextPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    "Show or scan an AGT family code",
+                    "Mother phone adds a phone. Fleet phone joins for its own tunnel and address",
                     color = AgtColors.TextDim,
                     fontSize = 12.sp
                 )

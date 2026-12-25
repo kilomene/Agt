@@ -15,7 +15,13 @@
 //                            the first node presents. Burned in
 //                            the registry after first use.
 //
-// Plain vars: CF_ACCOUNT_ID, CF_ZONE_ID.
+// Plain vars: CF_ACCOUNT_ID, CF_ZONE_ID, and the mother
+// phone public identity, MOTHER_FINGERPRINT and
+// MOTHER_PUBLIC_KEY. The mother stands separate: pinning its
+// public key lets it sign enrollment invites and approvals
+// without registering as a node, so this service never gives
+// it a hostname, tunnel or Firebase key and never touches
+// its own tunnel or address.
 //
 // Deploy shape is in README.md beside this folder. Nothing here
 // runs until the owner deploys it and the app build carries the
@@ -223,6 +229,15 @@ function provisioner(env) {
       if (!record) {
         await cfCall(env, "POST", `/zones/${zone}/dns_records`, body);
       } else if (record.content !== target || !record.proxied) {
+        // Only a tunnel record for this node hostname shape
+        // may be pointed at this node tunnel, for the tunnel
+        // recreated case. A record pointing anywhere else is
+        // never overwritten by joining or renewal.
+        if (!String(record.content || "").endsWith(".cfargotunnel.com")) {
+          throw new Error(
+            "dns record for node hostname points elsewhere, left untouched"
+          );
+        }
         await cfCall(
           env,
           "PUT",
@@ -232,21 +247,10 @@ function provisioner(env) {
       }
     },
     async removeNode(node) {
-      if (node.hostname) {
-        const existing = await cfCall(
-          env,
-          "GET",
-          `/zones/${zone}/dns_records?type=CNAME&name=${node.hostname}`
-        );
-        const record = Array.isArray(existing) ? existing[0] : null;
-        if (record) {
-          await cfCall(
-            env,
-            "DELETE",
-            `/zones/${zone}/dns_records/${record.id}`
-          );
-        }
-      }
+      // Revocation removes the node tunnel only. The DNS
+      // record is left standing, always. Managed DNS is
+      // deleted only when the owner personally names the
+      // exact deletion, never by this service on its own.
       if (node.tunnelId) {
         await cfCall(
           env,
@@ -302,7 +306,11 @@ async function buildDeps(env) {
   return {
     store: kvStore(env.REGISTRY),
     nowSec: () => Math.floor(Date.now() / 1000),
-    config: { bootstrapHash: env.BOOTSTRAP_HASH || "" },
+    config: {
+      bootstrapHash: env.BOOTSTRAP_HASH || "",
+      motherFingerprint: env.MOTHER_FINGERPRINT || "",
+      motherPublicKey: env.MOTHER_PUBLIC_KEY || "",
+    },
     crypto: {
       verify: verifyEd25519,
       signIssuer: await issuerSigner(env.ISSUER_SEED_B64),

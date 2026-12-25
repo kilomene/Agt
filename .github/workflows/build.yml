@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@v4
 
       # Armv7 Linux bootstrap pack, published once to the
-      # agt-bootstrap-armv7-v7 release. The pack is too large
+      # agt-bootstrap-armv7-v7r2 release. The pack is too large
       # for the git blob road and must never ride inside the
       # APK. The app downloads it from the release asset
       # named in the signed manifest at
@@ -60,13 +60,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view agt-bootstrap-armv7-v7 --json assets --jq '.assets[].name' | grep -qx 'bootstrap-armv7.zip'; then
+          if gh release view agt-bootstrap-armv7-v7r2 --json assets --jq '.assets[].name' | grep -qx 'bootstrap-armv7.zip'; then
             echo "armv7 bootstrap pack asset already published, keeping pinned bytes"
           else
             python3 tools/packages/build_armv7_pack.py --out "$RUNNER_TEMP/bootstrap-armv7.zip" --cache-dir "$RUNNER_TEMP/armv7-pack-cache" --work-dir "$RUNNER_TEMP/armv7-pack-work"
             ls -l "$RUNNER_TEMP/bootstrap-armv7.zip"
             sha256sum "$RUNNER_TEMP/bootstrap-armv7.zip"
-            gh release upload agt-bootstrap-armv7-v7 "$RUNNER_TEMP/bootstrap-armv7.zip"
+            gh release upload agt-bootstrap-armv7-v7r2 "$RUNNER_TEMP/bootstrap-armv7.zip"
             echo "armv7 bootstrap pack published, manifest must pin the size and sha256 printed above"
           fi
 

@@ -89,7 +89,7 @@ class AgtWidget : AppWidgetProvider() {
             views.setTextViewText(
                 R.id.widget_detail,
                 if (tunnelHostname.isBlank()) {
-                    "Tunnel $tunnelState · waiting for activation"
+                    "Tunnel $tunnelState · waiting to join fleet"
                 } else {
                     "Tunnel $tunnelState · $tunnelHostname"
                 }

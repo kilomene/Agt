@@ -535,7 +535,13 @@ object MeshPairingPayload {
         if (fingerprint == ownFingerprint) {
             return Result.Refused(Refusal.OWN_CODE)
         }
-        if (ownFamilyId.isNotEmpty() && familyId != ownFamilyId) {
+        // An empty family id means the showing phone is ready
+        // to join the family of the phone scanning it, so an
+        // established mother accepts it. Only a code bound to
+        // a different named family is refused here.
+        if (familyId.isNotEmpty() && ownFamilyId.isNotEmpty() &&
+            familyId != ownFamilyId
+        ) {
             return Result.Refused(Refusal.WRONG_FAMILY)
         }
         if (issuedAt > nowSeconds + CLOCK_SLACK_SECONDS) {

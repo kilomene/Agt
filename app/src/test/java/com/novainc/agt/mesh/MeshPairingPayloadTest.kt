@@ -235,6 +235,16 @@ class MeshPairingPayloadTest {
             judge(peerCode(familyId = "other_family_9"))
                 is MeshPairingPayload.Result.Accepted
         )
+        // A fresh phone names no family yet. The established
+        // mother phone scanning it accepts the empty family
+        // code, because empty means ready to join her family.
+        // Refusing it was the Join fleet dead end.
+        assertTrue(
+            judge(
+                peerCode(familyId = ""),
+                ownFamilyId = "nova_family_01"
+            ) is MeshPairingPayload.Result.Accepted
+        )
     }
 
     @Test
