@@ -13,6 +13,6 @@
   },
   "name": "agt-distro",
   "proof": "apt-distro --version",
-  "proofExpect": "agt-distro 1.0.7",
-  "version": "1.0.7"
+  "proofExpect": "agt-distro 1.0.10",
+  "version": "1.0.10"
 }

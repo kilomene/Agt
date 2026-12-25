@@ -30,7 +30,7 @@ command_not_found_handle() {
       printf 'Did you mean: agt-distro login alpine\n' >&2
       printf 'Aliases work too: apt-distro login alpine, proot-distro login alpine\n' >&2
       return 127 ;;
-    alphine|alpin|ubantu|ubunto|debain)
+    aphin|aphine|alphine|alpin|ubantu|ubunto|debain|debian13)
       printf 'Did you mean: agt-distro login %s\n' "$1" >&2
       return 127 ;;
   esac

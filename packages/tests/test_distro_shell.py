@@ -37,10 +37,54 @@ class DistroShellTests(unittest.TestCase):
 
     def test_alias_spelling_normalization(self):
         distro = load("agt_distro_alias", os.path.join(ROOT, "packages/agt-distro"))
-        self.assertEqual(distro.normalize_distro_name("alphine"), "alpine")
-        self.assertEqual(distro.normalize_distro_name("ubantu"), "ubuntu")
-        self.assertEqual(distro.normalize_argv(["login", "alphine"]), ["login", "alpine"])
+        spellings = {
+            "aphin": "alpine", "aphine": "alpine",
+            "alphine": "alpine", "alpin": "alpine",
+            "alpine": "alpine", "ubantu": "ubuntu",
+            "ubunto": "ubuntu", "ubuntu": "ubuntu",
+            "debain": "debian", "debian13": "debian",
+            "debian": "debian",
+        }
+        for spelling, canonical in spellings.items():
+            self.assertEqual(distro.normalize_distro_name(spelling), canonical)
+            for command in ("login", "doctor", "install", "remove"):
+                self.assertEqual(
+                    distro.normalize_argv([command, spelling]),
+                    [command, canonical])
         self.assertEqual(distro.normalize_argv(["run", "debain", "--", "id"]), ["run", "debian", "--", "id"])
+        calls = []
+        real_doctor = distro.doctor
+        distro.run_distro = lambda name: calls.append(("login", name)) or 0
+        distro.doctor = lambda name=None: calls.append(("doctor", name)) or 0
+        distro.install = lambda name, force=False: calls.append(("install", name)) or 0
+        distro.remove = lambda name, assume_yes=False: calls.append(("remove", name)) or 0
+        for spelling, canonical in spellings.items():
+            for command in ("login", "doctor", "install", "remove"):
+                self.assertEqual(distro.main([command, spelling]), 0)
+                self.assertEqual(calls[-1], (command, canonical))
+        err = io.StringIO()
+        with __import__("contextlib").redirect_stderr(err):
+            code = distro.main(["login", "alpnie"])
+        self.assertEqual(code, 2)
+        self.assertIn("Closest match: alpine", err.getvalue())
+        self.assertIn("Try: agt-distro login alpine", err.getvalue())
+        self.assertNotIn("usage:", err.getvalue())
+        self.assertNotIn("invalid choice", err.getvalue())
+        distro.doctor = real_doctor
+        with tempfile.TemporaryDirectory() as tmp:
+            old_env = os.environ.get("AGT_DISTRO_HOME")
+            os.environ["AGT_DISTRO_HOME"] = tmp
+            distro.detect_arch = lambda: "armhf"
+            out = io.StringIO()
+            try:
+                with __import__("contextlib").redirect_stdout(out):
+                    self.assertEqual(distro.main(["doctor", "aphine"]), 0)
+            finally:
+                if old_env is None:
+                    os.environ.pop("AGT_DISTRO_HOME", None)
+                else:
+                    os.environ["AGT_DISTRO_HOME"] = old_env
+            self.assertIn("alpine\t3.25.1\tnot installed", out.getvalue())
         import json
         defn = json.load(open(os.path.join(ROOT, "packages/defs/agt-distro.json")))
         self.assertEqual(defn["links"]["bin/apt-distro"], "agt-distro")
@@ -342,7 +386,7 @@ class DistroShellTests(unittest.TestCase):
         asset = open(os.path.join(
             ROOT, "app/src/main/assets/agt-distro-engine.py"), "rb").read()
         self.assertEqual(package, asset)
-        self.assertIn(b'VERSION = "1.0.9"', package)
+        self.assertIn(b'VERSION = "1.0.10"', package)
 
     def test_armhf_proot_shim_interpreter_is_prefix_sh(self):
         builder = load(

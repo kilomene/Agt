@@ -11,6 +11,7 @@ provided.
 """
 import argparse
 import contextlib
+import difflib
 import hashlib
 import json
 import os
@@ -26,7 +27,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.9"
+VERSION = "1.0.10"
 PREFIX = "/data/data/com.novainc.agt/files/usr"
 DISTROS = {
     "alpine": {
@@ -185,6 +186,8 @@ def _shell_for(name):
 
 
 DISTRO_ALIASES = {
+    "aphin": "alpine",
+    "aphine": "alpine",
     "alphine": "alpine",
     "alpin": "alpine",
     "ubantu": "ubuntu",
@@ -195,15 +198,42 @@ DISTRO_ALIASES = {
 
 
 def normalize_distro_name(name):
-    return DISTRO_ALIASES.get(str(name).strip().lower(), str(name).strip().lower())
+    cleaned = str(name).strip().lower().replace(" ", "").replace("-", "").replace("_", "")
+    return DISTRO_ALIASES.get(cleaned, cleaned)
+
+
+def closest_distro_name(name):
+    cleaned = normalize_distro_name(name)
+    if cleaned in DISTROS:
+        return cleaned
+    candidates = list(DISTROS) + list(DISTRO_ALIASES)
+    matches = difflib.get_close_matches(cleaned, candidates, n=1, cutoff=0.45)
+    if not matches:
+        return None
+    return DISTRO_ALIASES.get(matches[0], matches[0])
+
+
+def unknown_distro_message(name, command="login"):
+    closest = closest_distro_name(name)
+    lines = ["agt-distro: I do not know distro '%s'." % name]
+    if closest:
+        lines.append("Closest match: %s" % closest)
+        lines.append("Try: agt-distro %s %s" % (command, closest))
+    lines.append("Choose one: alpine, ubuntu, debian")
+    return "\n".join(lines)
 
 
 def normalize_argv(argv):
     argv = list(argv or [])
-    commands = {"install", "login", "remove", "backup", "proof", "repair", "run", "restore", "exec"}
-    if len(argv) >= 2 and argv[0] in commands:
+    commands = {"install", "login", "remove", "backup", "proof", "repair", "run", "restore", "exec", "doctor"}
+    if len(argv) >= 2 and argv[0] in commands and not argv[1].startswith("-"):
         argv[1] = normalize_distro_name(argv[1])
     return argv
+
+
+class PlainArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
 
 
 def home_dir():
@@ -991,7 +1021,7 @@ def restore(name, archive):
     return 0
 
 
-def doctor():
+def doctor(selected=None):
     print("agt-distro " + VERSION)
     print("data root " + data_root())
     try:
@@ -1013,8 +1043,11 @@ def doctor():
         "present" if os.path.isfile(
             os.path.join(PREFIX, "lib", "libagtaccessfix.so"))
         else "absent"))
-    print("free disk " + human(shutil.disk_usage(data_root()).free))
-    for name in ("alpine", "ubuntu", "debian"):
+    disk_path = data_root()
+    while not os.path.exists(disk_path) and os.path.dirname(disk_path) != disk_path:
+        disk_path = os.path.dirname(disk_path)
+    print("free disk " + human(shutil.disk_usage(disk_path).free))
+    for name in ((selected,) if selected else ("alpine", "ubuntu", "debian")):
         if installed(name):
             root = rootfs_dir(name)
             shell = distro_info(name)["shell"].lstrip("/")
@@ -1025,32 +1058,47 @@ def doctor():
                 "present" if os.path.isfile(
                     os.path.join(root, GUEST_ACCESSFIX)) else "absent",
                 os.path.join(data_root(), "logs", name + "-last.log")))
+    if selected:
+        info = distro_info(selected)
+        state = "installed" if installed(selected) else "not installed"
+        print("%s\t%s\t%s" % (selected, info["version"], state))
+        return 0
     return list_distros()
 
 
 def main(argv=None):
     argv = normalize_argv(sys.argv[1:] if argv is None else argv)
-    parser = argparse.ArgumentParser(prog="agt-distro")
+    parser = PlainArgumentParser(prog="agt-distro")
     parser.add_argument("--version", action="store_true")
-    sub = parser.add_subparsers(dest="command")
+    sub = parser.add_subparsers(dest="command", parser_class=PlainArgumentParser)
     for command in ("install", "login", "remove", "backup", "proof", "repair"):
         item = sub.add_parser(command)
-        item.add_argument("name", choices=sorted(DISTROS))
+        item.add_argument("name")
         item.add_argument("--yes", action="store_true")
         item.add_argument("--force", action="store_true")
         item.add_argument("--output")
     run = sub.add_parser("run")
-    run.add_argument("name", choices=sorted(DISTROS))
+    run.add_argument("name")
     run.add_argument("args", nargs=argparse.REMAINDER)
     exec_parser = sub.add_parser("exec")
-    exec_parser.add_argument("name", choices=sorted(DISTROS))
+    exec_parser.add_argument("name")
     exec_parser.add_argument("args", nargs=argparse.REMAINDER)
     restore_parser = sub.add_parser("restore")
-    restore_parser.add_argument("name", choices=sorted(DISTROS))
+    restore_parser.add_argument("name")
     restore_parser.add_argument("archive")
     sub.add_parser("list")
-    sub.add_parser("doctor")
-    args = parser.parse_args(argv)
+    doctor_parser = sub.add_parser("doctor")
+    doctor_parser.add_argument("name", nargs="?")
+    try:
+        args = parser.parse_args(argv)
+    except ValueError as exc:
+        print("agt-distro: %s" % exc, file=sys.stderr)
+        print("Try: agt-distro login alpine", file=sys.stderr)
+        print("Choose one: alpine, ubuntu, debian", file=sys.stderr)
+        return 2
+    if getattr(args, "name", None) and args.name not in DISTROS:
+        print(unknown_distro_message(args.name, args.command or "login"), file=sys.stderr)
+        return 2
     try:
         if args.version:
             print("agt-distro " + VERSION)
@@ -1087,7 +1135,7 @@ def main(argv=None):
         if args.command == "restore":
             return restore(args.name, args.archive)
         if args.command == "doctor":
-            return doctor()
+            return doctor(args.name)
         return list_distros()
     except DistroError as exc:
         print("agt-distro: " + str(exc), file=sys.stderr)

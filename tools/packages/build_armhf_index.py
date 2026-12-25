@@ -534,11 +534,11 @@ def lite_packages():
     # architecture free, so armhf ships the same files the
     # arm64 catalog ships, at the current source version.
     specs.append({
-        "name": "agt-distro", "version": "1.0.9",
+        "name": "agt-distro", "version": "1.0.10",
         "depends": "proot, python, ca-certificates, busybox",
         "replaces": "",
         "proof": "agt-distro --version",
-        "expect": "agt-distro 1.0.9",
+        "expect": "agt-distro 1.0.10",
         "description": "AGT core distro manager for Alpine Ubuntu Debian through proot, arm64 and armhf rootfs roads, apt-distro and proot-distro aliases included",
         "road": "native", "alpine": "",
         "files": [
