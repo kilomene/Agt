@@ -87,6 +87,19 @@ export PS1
 
 command_not_found_handle() {
   printf '%s: command not found\n' "$1" >&2
+  case "$1" in
+    agt-ditro|agt-disto|agt-distr|agt-distroo|apt-ditro|proot-ditro|distroo|agt_distro)
+      printf 'Did you mean: agt-distro login alpine\n' >&2
+      printf 'Aliases work too: apt-distro login alpine, proot-distro login alpine\n' >&2
+      return 127 ;;
+    pk|pkgg|agt-pk|agt-pkgg)
+      printf 'Did you mean: pkg search %s\n' "$1" >&2
+      return 127 ;;
+    alphine|alpin|ubantu|ubunto|debain)
+      printf 'Did you mean: agt-distro login %s\n' "$1" >&2
+      printf 'Spelling is forgiven there: alphine, ubantu and debain all work.\n' >&2
+      return 127 ;;
+  esac
   printf 'Try: pkg search %s\n' "$1" >&2
   printf 'Or enter a distro: agt-distro login alpine | ubuntu | debian\n' >&2
   printf 'Aliases work too: apt-distro login alpine, proot-distro login alpine\n' >&2

@@ -115,6 +115,7 @@ class NativeLinux(
     ): List<String> = when (arch) {
         DeviceArch.ARMV7 -> listOf(
             "bin/bash", "bin/sh", "bin/pkg", "bin/agt-distro",
+            "bin/apt-distro", "bin/proot-distro",
             "usr/bin/bash", "usr/bin/python3.12", "usr/bin/node",
             "lib/ld-musl-armhf.so.1", "lib/libagtaccessfix.so",
             "etc/profile",
@@ -122,7 +123,8 @@ class NativeLinux(
         )
         DeviceArch.ARM64 -> listOf(
             "bin/bash", "bin/busybox", "bin/pkg",
-            "bin/agt-distro", "etc/profile", "etc/tls/cert.pem", "tmp"
+            "bin/agt-distro", "bin/apt-distro", "bin/proot-distro",
+            "etc/profile", "etc/tls/cert.pem", "tmp"
         )
         else -> emptyList()
     }
@@ -151,6 +153,8 @@ class NativeLinux(
      * newer engine stands. */
     fun syncCoreEngineAsset() {
         try {
+            syncShellProfileAssets()
+            ensureDistroCommandLinks()
             val asset = context.assets
                 .open("agt-distro-engine.py").use { it.readBytes() }
             val target = File(prefixDir, "libexec/agt-distro/engine.py")
@@ -178,6 +182,104 @@ class NativeLinux(
         }
     }
 
+    /** Shell profile overlay, same reason as the engine
+     * overlay: the cached pack etc/profile predates the
+     * command road fix, and Alpine bash login reads host
+     * /etc/profile which Android does not carry, so a fresh
+     * fleet shell opened with a bare bash prompt, no
+     * aliases and no command guidance. The APK carries both
+     * profile files and this sync writes them into the
+     * prefix whenever they differ. The armv7 environment
+     * source line is re appended when that file stands. */
+    private fun syncShellProfileAssets() {
+        try {
+            val profileDir = File(prefixDir, "etc/agt-shell")
+            if (!profileDir.isDirectory) return
+            val agtProfile = context.assets
+                .open("agt-profile.sh").use { it.readBytes() }
+            val agtTarget = File(profileDir, "agt-profile.sh")
+            if (!agtTarget.isFile ||
+                !agtTarget.readBytes().contentEquals(agtProfile)
+            ) {
+                agtTarget.writeBytes(agtProfile)
+            }
+            var etcProfile = context.assets
+                .open("agt-etc-profile.sh").use {
+                    String(it.readBytes(), Charsets.UTF_8)
+                }
+            if (File(profileDir, "armv7-env.sh").isFile) {
+                etcProfile += "\n# armv7 native layer paths, " +
+                    "musl tree under usr.\n" +
+                    "[ -f \"$PREFIX/etc/agt-shell/armv7-env.sh\" ] && " +
+                    ". \"$PREFIX/etc/agt-shell/armv7-env.sh\"\n"
+            }
+            val etcTarget = File(prefixDir, "etc/profile")
+            if (!etcTarget.isFile ||
+                etcTarget.readText() != etcProfile
+            ) {
+                etcTarget.parentFile?.mkdirs()
+                etcTarget.writeText(etcProfile)
+            }
+        } catch (e: Exception) {
+            // Profile overlay never blocks the shell. Spawn
+            // PATH still carries prefix bin first.
+        }
+    }
+
+    /** Distro command names as real links in prefix bin.
+     * Profile aliases alone failed the owner: profile not
+     * loaded meant apt-distro and proot-distro did not
+     * exist as commands at all. Links resolve through PATH
+     * in app console, web terminal and job shells alike,
+     * profile loaded or not. Existing real files stand. */
+    private fun ensureDistroCommandLinks() {
+        try {
+            if (!binDir.isDirectory) return
+            val wrapper = File(binDir, "agt-distro")
+            if (!wrapper.exists()) {
+                wrapper.writeText(
+                    "#!" + File(binDir, "python3").absolutePath +
+                        "\nimport os, sys\n" +
+                        "_engine = os.path.join(os.path.dirname(" +
+                        "os.path.dirname(os.path.abspath(__file__))), " +
+                        "\"libexec\", \"agt-distro/engine.py\")\n" +
+                        "os.execv(sys.executable, " +
+                        "[sys.executable, _engine] + sys.argv[1:])\n"
+                )
+                wrapper.setExecutable(true, false)
+            } else if (!wrapper.canExecute()) {
+                wrapper.setExecutable(true, false)
+            }
+            for alias in listOf(
+                "apt-distro", "proot-distro", "aptdistro", "agtdistro"
+            )) {
+                val link = File(binDir, alias)
+                val broken = try {
+                    java.nio.file.Files.isSymbolicLink(link.toPath()) &&
+                        !link.exists()
+                } catch (e: Exception) { false }
+                if (broken) link.delete()
+                if (!link.exists()) {
+                    try {
+                        java.nio.file.Files.createSymbolicLink(
+                            link.toPath(),
+                            java.nio.file.Paths.get("agt-distro")
+                        )
+                    } catch (e: Exception) {
+                        // Filesystem without links: a copy of
+                        // the wrapper still answers the name.
+                        wrapper.copyTo(link, overwrite = false)
+                        link.setExecutable(true, false)
+                    }
+                } else if (!link.canExecute()) {
+                    link.setExecutable(true, false)
+                }
+            }
+        } catch (e: Exception) {
+            // Command link repair never blocks the shell.
+        }
+    }
+
     fun shellPreflightMissing(workdir: File = homeDir): List<String> {
         ensureBaseDirs()
         syncCoreEngineAsset()
@@ -196,6 +298,7 @@ class NativeLinux(
         message: String = ""
     ): BootstrapState {
         ensureBaseDirs()
+        syncCoreEngineAsset()
         bootstrapNotShippedMessage()?.let {
             return BootstrapState(
                 BootstrapStage.NOT_SHIPPED, 0, it,
@@ -918,13 +1021,18 @@ class NativeLinux(
         return proc
     }
 
-    /** A persistent interactive shell for the console: native bash
-     * (a login shell, so it reads the prefix's own etc/profile,
-     * the path compiled into this bash at build time) on a real
-     * pty, wrapped in the keeper session the console has always
-     * used. Sessions are raised per working directory: the
-     * console's home session in the home directory, a deployment's
-     * session in the deployment's own directory. */
+    /** A persistent interactive shell for the console: native
+     * bash on a real pty, wrapped in the keeper session the
+     * console has always used. Startup names the prefix
+     * etc/profile as rcfile explicitly, because Alpine bash
+     * login reads host /etc/profile which Android does not
+     * carry, and a fresh fleet shell opened bare: default
+     * prompt, no aliases, no command guidance, distro alias
+     * names missing. The rcfile sources the AGT profile and
+     * the owner home bashrc, so every CPU opens the same
+     * shell. Sessions are raised per working directory: the
+     * console home session, a deployment session in its own
+     * directory. Web terminal rides this same road. */
     fun startShell(workdir: File = homeDir): ShellSession {
         return ShellSession { startShellProcess(workdir) }
     }
@@ -940,7 +1048,10 @@ class NativeLinux(
         }
         return NativePty.create(
             cmd = bashPath,
-            argv = listOf(bashPath, "-l"),
+            argv = listOf(
+                bashPath, "--rcfile",
+                File(prefixDir, "etc/profile").absolutePath, "-i"
+            ),
             env = environmentFor(workdir, emptyMap()),
             cwd = workdir.absolutePath
         )
@@ -989,7 +1100,11 @@ class NativeLinux(
         // answers builtins but dies on ls is not ready.
         val probe = try {
             runOneShot(
-                "pwd; echo AGT_LINUX_OK; ls >/dev/null && echo AGT_EXTERNAL_OK",
+                "pwd; echo AGT_LINUX_OK; " +
+                    "ls >/dev/null && echo AGT_EXTERNAL_OK; " +
+                    "for c in pkg agt-distro apt-distro proot-distro; do " +
+                    "command -v \$c || echo MISSING_\$c; done; " +
+                    "echo PATH=\$PATH",
                 timeoutSec = 20
             )
         } catch (e: Exception) {
@@ -998,15 +1113,26 @@ class NativeLinux(
                 "native shell probe failed to start: ${e.message}".take(160))
         }
         val externalOk = probe.stdout.contains("AGT_EXTERNAL_OK")
+        val commandsOk = listOf(
+            "bin/pkg", "bin/agt-distro",
+            "bin/apt-distro", "bin/proot-distro"
+        ).all { probe.stdout.contains(it) } &&
+            !probe.stdout.contains("MISSING_")
+        val pathFirst = probe.stdout.lineSequence()
+            .firstOrNull { it.startsWith("PATH=") }
+            ?.removePrefix("PATH=")
+            ?.startsWith(binDir.absolutePath + ":") == true
         val ok = probe.exitCode == 0 && probe.stdout.contains("AGT_LINUX_OK") &&
-            externalOk &&
+            externalOk && commandsOk && pathFirst &&
             probe.stdout.contains("files/home") && !probe.stderr.contains("getcwd")
         val heard = (probe.stdout + probe.stderr).replace(Regex("\\s+"), " ").trim().take(110)
         lines += "N probe exit=${probe.exitCode} pwdOk=${probe.stdout.contains("files/home")} " +
-            "externalOk=$externalOk " +
+            "externalOk=$externalOk commandsOk=$commandsOk " +
+            "pathFirst=$pathFirst " +
             "stderrClean=${!probe.stderr.contains("getcwd")} out='$heard'"
         val detail = if (ok) {
-            "native shell answered AGT_LINUX_OK and external ls ran"
+            "native shell answered, external ls ran, pkg and " +
+                "distro commands resolve, prefix bin first on PATH"
         } else {
             "native shell probe exit=${probe.exitCode} out='$heard'".take(160)
         }
@@ -1061,6 +1187,8 @@ class NativeLinux(
             when (abi) {
                 "armeabi-v7a" -> listOf(
                     "bin/bash", "bin/sh", "bin/pkg", "bin/agt-distro",
+                    "bin/apt-distro", "bin/proot-distro",
+            "bin/apt-distro", "bin/proot-distro",
                     "usr/bin/bash", "usr/bin/python3.12", "usr/bin/node",
                     "lib/ld-musl-armhf.so.1", "lib/libagtaccessfix.so",
                     "etc/profile",
@@ -1068,7 +1196,9 @@ class NativeLinux(
                 )
                 "arm64-v8a" -> listOf(
                     "bin/bash", "bin/busybox", "bin/pkg",
-                    "bin/agt-distro", "etc/profile", "etc/tls/cert.pem", "tmp"
+                    "bin/agt-distro", "bin/apt-distro",
+                    "bin/proot-distro", "etc/profile",
+                    "etc/tls/cert.pem", "tmp"
                 )
                 else -> emptyList()
             }

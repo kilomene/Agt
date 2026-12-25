@@ -341,5 +341,51 @@ class DistroShellTests(unittest.TestCase):
             "#!/data/data/com.novainc.agt/files/usr/bin/sh\n"))
 
 
+    def test_shell_profile_assets_match_and_suggest_closest(self):
+        for package_rel, asset_rel in (
+            ("packages/shell/etc-profile.sh",
+             "app/src/main/assets/agt-etc-profile.sh"),
+            ("packages/shell/agt-profile.sh",
+             "app/src/main/assets/agt-profile.sh"),
+        ):
+            self.assertEqual(
+                open(os.path.join(ROOT, package_rel), "rb").read(),
+                open(os.path.join(ROOT, asset_rel), "rb").read(),
+                asset_rel)
+        etc = open(os.path.join(
+            ROOT, "packages/shell/etc-profile.sh")).read()
+        self.assertIn("etc/agt-shell/agt-profile.sh", etc)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, HOME=tmp,
+                       AGT_PREFIX=os.path.join(tmp, "usr"))
+            script = (
+                "shopt -s expand_aliases; . "
+                + os.path.join(ROOT, "packages/shell/agt-profile.sh")
+                + "; type apt-distro; type proot-distro; "
+                + "agt-ditro login alpine; echo code=$?")
+            result = subprocess.run(
+                ["bash", "-c", script], env=env,
+                capture_output=True, text=True, timeout=30)
+            out = result.stdout + result.stderr
+            self.assertIn("apt-distro is aliased", out)
+            self.assertIn("proot-distro is aliased", out)
+            self.assertIn("Did you mean: agt-distro login alpine", out)
+            self.assertIn("code=127", out)
+
+    def test_pack_builders_carry_distro_alias_links(self):
+        for rel in ("tools/packages/build_armv7_pack.py",
+                    "tools/packages/build_bootstrap.py"):
+            text = open(os.path.join(ROOT, rel)).read()
+            for alias in ("apt-distro", "proot-distro",
+                          "aptdistro", "agtdistro"):
+                self.assertIn(alias, text, rel + " " + alias)
+        native = open(os.path.join(
+            ROOT,
+            "app/src/main/java/com/novainc/agt/linux/NativeLinux.kt")).read()
+        self.assertIn('"--rcfile"', native)
+        self.assertIn("ensureDistroCommandLinks", native)
+        self.assertIn("command -v", native)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

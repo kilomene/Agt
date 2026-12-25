@@ -94,6 +94,9 @@ def main():
     entries["bin/pkg"] = source("packages/bin/pkg")
     entries["libexec/agt-pkg/engine.py"] = source("packages/pkg")
     entries["bin/agt-distro"] = source("packages/bin/agt-distro")
+    for alias in ("apt-distro", "proot-distro",
+                  "aptdistro", "agtdistro"):
+        links["bin/" + alias] = "agt-distro"
     entries["libexec/agt-distro/engine.py"] = source("packages/agt-distro")
     entries["bin/agt-shell-setup"] = source("packages/bin/agt-shell-setup")
     entries["libexec/agt-shell/setup.py"] = source("packages/shell/agt-shell-setup")
@@ -151,10 +154,11 @@ def main():
     for required in [
         "bin/pkg", "bin/apt", "bin/dpkg", "bin/pip", "bin/python3.12",
         "bin/node", "bin/agt-distro", "bin/proot",
+        "bin/apt-distro", "bin/proot-distro",
         "libexec/agt-pkg/engine.py", "etc/agt-pkg/trusted.pub",
         "etc/profile",
     ]:
-        assert required in entries, required
+        assert required in entries or required in links, required
     print("core bootstrap proof entries present")
     return 0
 

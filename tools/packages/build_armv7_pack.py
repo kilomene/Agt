@@ -708,6 +708,13 @@ export AGT_ARCH="${AGT_ARCH:-armhf}"
                 "packages/defs/payload/python/"
                 "pip-25.0.1-py3-none-any.whl"), 0o644)
 
+    # Distro command aliases as real links, never profile
+    # aliases alone. A fresh shell whose profile did not
+    # load still resolves every spelling through PATH.
+    for alias in ("apt-distro", "proot-distro",
+                  "aptdistro", "agtdistro"):
+        pack.add_link("bin/" + alias, "agt-distro")
+
     # Compat links for engine paths written against the arm64
     # flat layout, notably Dir::Bin::methods at prefix/lib/apt.
     pack.add_link("lib/apt", "../usr/lib/apt")
