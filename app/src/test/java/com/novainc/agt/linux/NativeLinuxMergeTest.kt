@@ -198,4 +198,177 @@ class NativeLinuxMergeTest {
             roots.forEach { it.deleteRecursively() }
         }
     }
+
+    /** Armv7 pack shape from the Infinix 1.7.43 failure:
+     * compat directory symlinks lib/apt, lib/python3.12
+     * and lib/node_modules point into usr/lib, and the
+     * real tree carries .agt-real helpers under
+     * usr/lib/apt. The old merge walked through the
+     * links, tried to write lib/apt/.agt-real through a
+     * dangling symlink before usr/lib/apt merged, and
+     * died ENOENT at 92 percent every retry. */
+    private fun armv7Staging(root: File): File {
+        val staging = File(root, "staging")
+        write(staging, "bin/bash", "SHIM\n")
+        write(staging, "lib/ld-musl-armhf.so.1", "LOADER\n")
+        write(
+            staging,
+            "usr/lib/apt/.agt-real/apt-extracttemplates",
+            "REAL-EXTRACT\n"
+        )
+        write(
+            staging, "usr/lib/apt/apt-extracttemplates",
+            "SHIM-EXTRACT\n"
+        )
+        write(
+            staging, "usr/lib/apt/methods/https", "SHIM-HTTPS\n"
+        )
+        write(
+            staging,
+            "usr/lib/apt/methods/.agt-real/https", "REAL-HTTPS\n"
+        )
+        write(staging, "usr/lib/python3.12/__init__.py", "PY\n")
+        write(
+            staging,
+            "usr/lib/node_modules/npm/bin/npm-cli.js", "NPM\n"
+        )
+        write(
+            staging,
+            "usr/libexec/git-core/git-remote-https", "SHIM-GIT\n"
+        )
+        link(
+            staging,
+            "usr/libexec/git-core/.agt-real/git-remote-https",
+            "../../libexec/git-core/git-remote-https"
+        )
+        link(staging, "lib/apt", "../usr/lib/apt")
+        link(staging, "lib/python3.12", "../usr/lib/python3.12")
+        link(staging, "lib/node_modules", "../usr/lib/node_modules")
+        return staging
+    }
+
+    @Test
+    fun armv7CompatDirLinksMergeOnceUnderRealPaths() {
+        val root = tempRoot()
+        try {
+            val staging = armv7Staging(root)
+            // The walk itself must never descend a
+            // symlinked directory.
+            val walked = NativeLinux.bootstrapTreeEntries(staging)
+                .map { it.relativeTo(staging).path }
+            assertFalse(walked.any { it.startsWith("lib/apt/") })
+            assertFalse(
+                walked.any { it.startsWith("lib/python3.12/") }
+            )
+            assertFalse(
+                walked.any { it.startsWith("lib/node_modules/") }
+            )
+            assertTrue(walked.contains("lib/apt"))
+            val prefix = File(root, "usr")
+            merge(staging, prefix)
+            assertEquals(
+                "REAL-EXTRACT\n",
+                File(
+                    prefix,
+                    "usr/lib/apt/.agt-real/apt-extracttemplates"
+                ).readText()
+            )
+            assertEquals(
+                "SHIM-EXTRACT\n",
+                File(prefix, "usr/lib/apt/apt-extracttemplates")
+                    .readText()
+            )
+            assertEquals(
+                "REAL-HTTPS\n",
+                File(prefix, "usr/lib/apt/methods/.agt-real/https")
+                    .readText()
+            )
+            assertEquals(
+                "PY\n",
+                File(prefix, "usr/lib/python3.12/__init__.py")
+                    .readText()
+            )
+            assertEquals(
+                "NPM\n",
+                File(
+                    prefix,
+                    "usr/lib/node_modules/npm/bin/npm-cli.js"
+                ).readText()
+            )
+            // Compat links stand and resolve into the
+            // merged real tree.
+            for ((linkPath, target) in listOf(
+                "lib/apt" to "../usr/lib/apt",
+                "lib/python3.12" to "../usr/lib/python3.12",
+                "lib/node_modules" to "../usr/lib/node_modules"
+            )) {
+                val file = File(prefix, linkPath)
+                assertTrue(
+                    "$linkPath is a compat link",
+                    Files.isSymbolicLink(file.toPath()) &&
+                        Files.readSymbolicLink(file.toPath())
+                            .toString() == target &&
+                        file.isDirectory
+                )
+            }
+            // Idempotent: merging again over the finished
+            // prefix changes nothing and never throws.
+            merge(staging, prefix)
+            assertEquals(
+                "REAL-EXTRACT\n",
+                File(
+                    prefix,
+                    "usr/lib/apt/.agt-real/apt-extracttemplates"
+                ).readText()
+            )
+        } finally {
+            roots.forEach { it.deleteRecursively() }
+        }
+    }
+
+    @Test
+    fun partialPrefixWithDanglingCompatLinksHeals() {
+        val root = tempRoot()
+        try {
+            val staging = armv7Staging(root)
+            val prefix = File(root, "usr")
+            // The 92 percent partial shape: compat links
+            // landed, usr tree mostly missing, one real
+            // file already merged, a stale .agt-new left
+            // behind by the failed write.
+            link(prefix, "lib/apt", "../usr/lib/apt")
+            link(prefix, "lib/python3.12", "../usr/lib/python3.12")
+            write(prefix, "bin/bash", "SHIM\n")
+            write(
+                prefix,
+                "usr/lib/apt/.agt-real/apt-helper.agt-new",
+                "STALE\n"
+            )
+            merge(staging, prefix)
+            assertEquals(
+                "REAL-EXTRACT\n",
+                File(
+                    prefix,
+                    "usr/lib/apt/.agt-real/apt-extracttemplates"
+                ).readText()
+            )
+            assertTrue(File(prefix, "lib/apt").isDirectory)
+            assertEquals(
+                "PY\n",
+                File(prefix, "lib/python3.12/__init__.py")
+                    .readText()
+            )
+            // Repair merge again: still clean.
+            merge(staging, prefix)
+            assertEquals(
+                "NPM\n",
+                File(
+                    prefix,
+                    "lib/node_modules/npm/bin/npm-cli.js"
+                ).readText()
+            )
+        } finally {
+            roots.forEach { it.deleteRecursively() }
+        }
+    }
 }

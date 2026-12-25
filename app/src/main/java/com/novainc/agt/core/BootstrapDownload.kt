@@ -384,7 +384,15 @@ class BootstrapDownloader(
         /** Fetch and parse the signed manifest. Null on any
          * network or shape failure; the caller states the
          * plain not published or offline words. */
-        fun fetchManifest(url: String): BootstrapManifest.Manifest? {
+        fun fetchManifest(url: String): BootstrapManifest.Manifest? =
+            fetchManifestText(url)?.let { BootstrapManifest.parse(it) }
+
+        /** Raw manifest text, so the caller can cache the
+         * signed bytes beside the pack and reuse them
+         * offline. Signature verification happens in
+         * BootstrapManifest.choose on every use, cached
+         * or fresh, so the cache carries no trust. */
+        fun fetchManifestText(url: String): String? {
             if (!url.startsWith("https://")) return null
             return try {
                 val conn = URL(url).openConnection()
@@ -394,10 +402,9 @@ class BootstrapDownloader(
                 conn.instanceFollowRedirects = true
                 conn.connect()
                 if (conn.responseCode !in 200..299) return null
-                val text = conn.inputStream.use {
+                conn.inputStream.use {
                     it.readBytes().toString(Charsets.UTF_8)
                 }
-                BootstrapManifest.parse(text)
             } catch (e: Exception) {
                 null
             }

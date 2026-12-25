@@ -86,15 +86,28 @@ class NativeLinux(
      * bash ENOENT while bootstrap was still installing: home
      * was only created after a successful install. */
     fun ensureBaseDirs() {
-        homeDir.mkdirs()
-        File(homeDir, ".local/bin").mkdirs()
-        File(homeDir, "bin").mkdirs()
-        prefixDir.mkdirs()
-        binDir.mkdirs()
-        libDir.mkdirs()
-        tmpDir.mkdirs()
-        addonsBinDir.mkdirs()
-        addonsLibDir.mkdirs()
+        // ensureDirectory, not mkdirs: a partial merge can
+        // leave a dangling compat symlink where a parent
+        // belongs, and mkdirs fails silently through it.
+        val boundary = context.filesDir
+        ensureDirectory(homeDir, boundary)
+        ensureDirectory(File(homeDir, ".local/bin"), boundary)
+        ensureDirectory(File(homeDir, "bin"), boundary)
+        ensureDirectory(prefixDir, boundary)
+        ensureDirectory(binDir, boundary)
+        ensureDirectory(libDir, boundary)
+        ensureDirectory(tmpDir, boundary)
+        ensureDirectory(addonsBinDir, boundary)
+        ensureDirectory(addonsLibDir, boundary)
+        // The armv7 pack git shim names this template
+        // directory, and the Alpine closure ships no
+        // templates package, so the empty directory is
+        // created here instead of republishing the pack
+        // and making every phone download it again.
+        ensureDirectory(
+            File(prefixDir, "usr/share/git-core/templates"),
+            boundary
+        )
     }
 
     fun requiredBootstrapPaths(
@@ -253,12 +266,34 @@ class NativeLinux(
         onProgress: (Int, String) -> Unit
     ): ByteArray {
         onProgress(2, "Reading the signed bootstrap list")
-        val manifest = BootstrapDownloader.fetchManifest(
+        // The signed manifest is cached beside the pack.
+        // Signature verification in choose() still guards
+        // every use, so a cached copy is exactly as safe
+        // as a fresh fetch, and a repair after an APK
+        // upgrade can reuse the downloaded pack offline
+        // instead of paying the pack bytes again.
+        val packDir = File(context.filesDir, "bootstrap-packs")
+        val manifestCache = File(packDir, "manifest.json")
+        val fetchedText = BootstrapDownloader.fetchManifestText(
             AgtConfig.BOOTSTRAP_MANIFEST_URL
-        ) ?: throw IllegalStateException(
+        )
+        val manifestText = fetchedText ?: try {
+            if (manifestCache.isFile) {
+                manifestCache.readText(Charsets.UTF_8)
+            } else null
+        } catch (e: Exception) { null }
+        val manifest = manifestText?.let {
+            BootstrapManifest.parse(it)
+        } ?: throw IllegalStateException(
             "Bootstrap list could not be read. Check the " +
                 "network, then retry. Nothing was installed."
         )
+        if (fetchedText != null) {
+            try {
+                packDir.mkdirs()
+                manifestCache.writeText(fetchedText, Charsets.UTF_8)
+            } catch (e: Exception) { }
+        }
         val choice = BootstrapManifest.choose(
             manifest,
             arch,
@@ -293,14 +328,25 @@ class NativeLinux(
                     "space, then retry."
             )
         }
-        onProgress(5, "Downloading Linux for " + arch.abi +
-            " (0 of " + entry.sizeBytes + " bytes, 0%)")
+        val cachedPack = File(packDir, entry.abi + ".zip")
+        if (cachedPack.isFile &&
+            cachedPack.length() == entry.sizeBytes &&
+            BootstrapDownloader.sha256Of(cachedPack) ==
+                entry.sha256.lowercase()
+        ) {
+            onProgress(55, "Using the signed Linux pack " +
+                "already downloaded on this phone. " +
+                "No download again.")
+        } else {
+            onProgress(5, "Downloading Linux for " + arch.abi +
+                " (0 of " + entry.sizeBytes + " bytes, 0%)")
+        }
         val downloader = BootstrapDownloader(
             BootstrapDownloader.httpTransport()
         )
         val result = downloader.fetch(
             entry,
-            File(context.filesDir, "bootstrap-packs")
+            packDir
         ) { held, total ->
             if (total > 0L) {
                 val pct = (held * 100 / total).toInt()
@@ -474,8 +520,9 @@ class NativeLinux(
             // Executables and libraries get their exec bit here,
             // not from zip metadata: bin/ and lib/ are runnable by
             // construction of the bootstrap itself.
-            stagingDir.walkTopDown().forEach { f ->
-                if (f.isFile) {
+            bootstrapTreeEntries(stagingDir).forEach { f ->
+                if (f.isFile &&
+                    !java.nio.file.Files.isSymbolicLink(f.toPath())) {
                     val rel = f.relativeTo(stagingDir).path
                     if (isExecutableBootstrapPath(rel)) {
                         try { Os.chmod(f.absolutePath, 493) } catch (e: Exception) { }
@@ -953,6 +1000,99 @@ class NativeLinux(
                 else -> emptyList()
             }
         /**
+         * Every staging entry in deterministic order,
+         * descending real directories only. A symlink to
+         * a directory is one entry, never a doorway:
+         * following it walks the target tree again under
+         * the link path and writes through a link whose
+         * target may not have merged yet.
+         */
+        internal fun bootstrapTreeEntries(root: File): List<File> {
+            val out = mutableListOf<File>()
+            fun visit(dir: File) {
+                val children = dir.listFiles()
+                    ?.sortedBy { it.name } ?: return
+                for (child in children) {
+                    out += child
+                    val isLink = try {
+                        java.nio.file.Files
+                            .isSymbolicLink(child.toPath())
+                    } catch (e: Exception) { false }
+                    if (child.isDirectory && !isLink) visit(child)
+                }
+            }
+            visit(root)
+            return out
+        }
+
+        /**
+         * Create [dir] and every ancestor down to
+         * [boundary], healing the shapes a partial merge
+         * leaves behind. An ancestor that is a symlink to
+         * a directory inside the boundary gets its target
+         * created, so writing through the link lands in
+         * the real tree. A dangling link whose target
+         * cannot be created, and a regular file standing
+         * where a directory belongs, are replaced by the
+         * directory: both are broken partial state, and
+         * mkdirs alone silently fails on either, which
+         * is how the next file write died with ENOENT.
+         */
+        internal fun ensureDirectory(
+            dir: File,
+            boundary: File,
+            depth: Int = 0
+        ) {
+            val chain = mutableListOf<File>()
+            var cursor: File? = dir
+            val stop = boundary.absolutePath
+            while (cursor != null &&
+                cursor.absolutePath != stop &&
+                cursor.absolutePath.startsWith(stop)
+            ) {
+                chain += cursor
+                cursor = cursor.parentFile
+            }
+            if (cursor != null) chain += cursor
+            for (part in chain.asReversed()) {
+                val isLink = try {
+                    java.nio.file.Files
+                        .isSymbolicLink(part.toPath())
+                } catch (e: Exception) { false }
+                if (part.isDirectory) continue
+                if (isLink) {
+                    // Symlink ancestor: create its target
+                    // when the target sits inside the
+                    // boundary, then the link resolves and
+                    // writes through it land correctly.
+                    val target = try {
+                        val raw = java.nio.file.Files
+                            .readSymbolicLink(part.toPath())
+                        val resolved = if (raw.isAbsolute) raw
+                            else part.parentFile.toPath()
+                                .resolve(raw)
+                        resolved.normalize().toFile()
+                    } catch (e: Exception) { null }
+                    if (target != null && depth < 8 &&
+                        target.absolutePath.startsWith(stop) &&
+                        target.absolutePath != part.absolutePath
+                    ) {
+                        ensureDirectory(target, boundary, depth + 1)
+                    }
+                    if (part.isDirectory) continue
+                    part.delete()
+                } else if (part.exists()) {
+                    part.delete()
+                }
+                part.mkdir()
+                check(part.isDirectory) {
+                    "Linux setup could not create directory " +
+                        part.absolutePath
+                }
+            }
+        }
+
+        /**
          * Merge a verified bootstrap staging tree into the live
          * prefix without deleting or downgrading installed
          * packages. Fresh install and upgrade take the same
@@ -988,11 +1128,23 @@ class NativeLinux(
                 try { Os.chmod(file.absolutePath, 493) } catch (e: Exception) { }
             }
         ) {
-            prefix.mkdirs()
+            ensureDirectory(prefix, prefix.parentFile ?: prefix)
             // Ownership is read before a single staging file
             // lands, from the live prefix's own dpkg database.
             val owned = dpkgOwnedPaths(prefix)
-            staging.walkTopDown().forEach { src ->
+            // Never descend a symlinked directory. The armv7
+            // pack carries compat links lib/apt,
+            // lib/python3.12 and lib/node_modules pointing
+            // into usr/lib. walkTopDown follows them, so
+            // 2896 usr entries were walked a second time
+            // under lib paths, and the first one tried to
+            // create lib/apt/.agt-real through a dangling
+            // symlink before usr/lib/apt had merged:
+            // ENOENT at 92 percent on the Infinix, every
+            // retry identical. The link itself merges as
+            // one entry; its target tree merges once,
+            // under its real usr path.
+            bootstrapTreeEntries(staging).forEach { src ->
                 val rel = src.relativeTo(staging).path
                 if (rel.isEmpty()) return@forEach
                 val dest = File(prefix, rel)
@@ -1000,14 +1152,15 @@ class NativeLinux(
                     java.nio.file.Files.isSymbolicLink(src.toPath())
                 } catch (e: Exception) { false }
                 if (src.isDirectory && !isLink) {
-                    if (dest.exists() && !dest.isDirectory) dest.delete()
-                    dest.mkdirs()
+                    ensureDirectory(dest, prefix)
                 } else {
                     // The catalog owns this path. The bootstrap
                     // entry, applet symlink or real file alike,
                     // does not land on it.
                     if (rel in owned) return@forEach
-                    dest.parentFile?.mkdirs()
+                    dest.parentFile?.let {
+                        ensureDirectory(it, prefix)
+                    }
                     if (dest.isDirectory &&
                         !java.nio.file.Files.isSymbolicLink(dest.toPath())) {
                         dest.deleteRecursively()

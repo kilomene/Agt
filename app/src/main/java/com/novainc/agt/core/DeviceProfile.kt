@@ -338,6 +338,59 @@ object BootstrapAutoStart {
     /** Missing paths summary for owner screens. Count and
      * next step plain, exact paths stay in Settings and
      * telemetry, never a wall across Console. */
+    /** Failure shape for the auto retry road. A network
+     * drop, a manifest fetch failure or a download stop
+     * can heal on its own, so those retry. An extraction
+     * or merge defect fails identically every attempt:
+     * the Infinix 1.7.43 merge died at the same
+     * .agt-new ENOENT every 20 seconds, reextracting
+     * the whole pack each time and never progressing.
+     * Deterministic failures get a bounded number of
+     * automatic attempts, then stop with the exact
+     * error standing and Repair in the owner hand. A
+     * Repair tap, or an APK update carrying a fixed
+     * algorithm, starts the count fresh. */
+    enum class FailureKind { TRANSIENT, DETERMINISTIC }
+
+    const val MAX_DETERMINISTIC_ATTEMPTS = 3
+
+    fun failureKind(message: String): FailureKind {
+        val text = message.lowercase()
+        val deterministic = listOf(
+            ".agt-new",
+            "open failed: enoent",
+            "link extraction failed",
+            "extracted incomplete",
+            "install incomplete",
+            "checksum mismatch",
+            "checksum did not match",
+            "escapes the prefix",
+            "could not create directory",
+            "signature did not verify",
+            "signature is unreadable",
+            "not https",
+            "impossible size",
+            "no valid checksum pin"
+        )
+        return if (deterministic.any { it in text }) {
+            FailureKind.DETERMINISTIC
+        } else {
+            FailureKind.TRANSIENT
+        }
+    }
+
+    /** [sameFailureCount] counts consecutive attempts
+     * that failed with this exact message, this attempt
+     * included. Transient failures always retry.
+     * Deterministic failures retry only while the count
+     * is under the bound. */
+    fun shouldAutoRetry(
+        message: String,
+        sameFailureCount: Int
+    ): Boolean =
+        failureKind(message) == FailureKind.TRANSIENT ||
+            sameFailureCount < MAX_DETERMINISTIC_ATTEMPTS
+
     fun missingSummary(missingCount: Int): String =
         if (missingCount <= 0) "" else
             "Missing " + missingCount + " Linux files. " +

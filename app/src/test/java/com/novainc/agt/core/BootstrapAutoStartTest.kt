@@ -2,6 +2,7 @@ package com.novainc.agt.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BootstrapAutoStartTest {
@@ -75,5 +76,41 @@ class BootstrapAutoStartTest {
         )
         assertFalse(text.contains("/data/"))
         assertEquals("", BootstrapAutoStart.missingSummary(0))
+    }
+
+    @Test fun deterministicExtractionFailureStopsRetrying() {
+        // Exact Infinix 1.7.43 failure shape.
+        val message = "/data/user/0/com.novainc.agt/files/" +
+            "usr/lib/apt/.agt-real/" +
+            "apt-extracttemplates.agt-new: open failed: " +
+            "ENOENT (No such file or directory)"
+        assertEquals(
+            BootstrapAutoStart.FailureKind.DETERMINISTIC,
+            BootstrapAutoStart.failureKind(message)
+        )
+        assertTrue(BootstrapAutoStart.shouldAutoRetry(message, 1))
+        assertTrue(BootstrapAutoStart.shouldAutoRetry(message, 2))
+        assertFalse(BootstrapAutoStart.shouldAutoRetry(message, 3))
+        assertFalse(BootstrapAutoStart.shouldAutoRetry(message, 9))
+    }
+
+    @Test fun transientNetworkFailureAlwaysRetries() {
+        val message = "Bootstrap download could not reach " +
+            "the network. 1200 of 56876239 bytes are held " +
+            "and the download resumes from there when " +
+            "the network returns."
+        assertEquals(
+            BootstrapAutoStart.FailureKind.TRANSIENT,
+            BootstrapAutoStart.failureKind(message)
+        )
+        assertTrue(BootstrapAutoStart.shouldAutoRetry(message, 3))
+        assertTrue(BootstrapAutoStart.shouldAutoRetry(message, 50))
+        assertEquals(
+            BootstrapAutoStart.FailureKind.TRANSIENT,
+            BootstrapAutoStart.failureKind(
+                "Bootstrap list could not be read. Check " +
+                    "the network, then retry."
+            )
+        )
     }
 }

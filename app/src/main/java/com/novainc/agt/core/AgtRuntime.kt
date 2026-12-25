@@ -1710,6 +1710,14 @@ class AgtRuntime private constructor(private val context: Context) {
     @Volatile
     private var setupForceRepair: Boolean = false
 
+    // Consecutive identical bootstrap failures. A
+    // deterministic extraction or merge defect fails the
+    // same way every attempt, so automatic retry stops
+    // at the BootstrapAutoStart bound instead of
+    // reextracting forever. Repair tap resets the count.
+    private var bootstrapFailureSignature: String = ""
+    private var bootstrapFailureCount: Int = 0
+
     /** Owner pause: the download stops at the next progress
      * tick, held bytes stay on disk, resume continues from
      * the held partial through the Range road. */
@@ -2132,6 +2140,8 @@ class AgtRuntime private constructor(private val context: Context) {
         _linuxConsoleOk.value = false
         setupPauseRequested = false
         _setupPaused.value = false
+        bootstrapFailureSignature = ""
+        bootstrapFailureCount = 0
         installLinux(forceRepair = true)
     }
 
@@ -2224,7 +2234,21 @@ class AgtRuntime private constructor(private val context: Context) {
                 _installStatus.value = status
                 refreshBootstrapState()
             }, forceRepair = forceRepair)
+            var autoRetry = true
             result.onFailure { e ->
+                val failureMessage =
+                    e.message ?: e.javaClass.simpleName
+                if (failureMessage == bootstrapFailureSignature) {
+                    bootstrapFailureCount += 1
+                } else {
+                    bootstrapFailureSignature = failureMessage
+                    bootstrapFailureCount = 1
+                }
+                autoRetry =
+                    com.novainc.agt.core.BootstrapAutoStart
+                        .shouldAutoRetry(
+                            failureMessage, bootstrapFailureCount
+                        )
                 _installStatus.value = if (setupPauseRequested) {
                     "Linux setup paused. Downloaded bytes are " +
                         "held, tap Resume setup to continue " +
@@ -2234,10 +2258,24 @@ class AgtRuntime private constructor(private val context: Context) {
                         "Linux repair failed: "
                     } else {
                         "Install failed: "
-                    }) + (e.message ?: e.javaClass.simpleName) +
+                    }) + failureMessage + if (autoRetry) {
                         " Retrying automatically, held bytes resume."
+                    } else {
+                        " Automatic retry stopped after " +
+                            bootstrapFailureCount +
+                            " identical failures, so the phone " +
+                            "is not reextracting the same defect " +
+                            "forever. The downloaded pack is " +
+                            "kept on this phone. Tap Repair " +
+                            "Linux to try again, or update AGT " +
+                            "for a fixed setup road."
+                    }
                 }
                 _linuxDetail.value = _installStatus.value.take(160)
+            }
+            if (result.isSuccess) {
+                bootstrapFailureSignature = ""
+                bootstrapFailureCount = 0
             }
             _installing.value = false
             refreshBootstrapState()
@@ -2251,12 +2289,14 @@ class AgtRuntime private constructor(private val context: Context) {
                 _installStatus.value = "Linux bootstrap ready"
                 refreshBootstrapState()
                 runLinuxSelfTest()
-            } else if (!setupPauseRequested &&
+            } else if (!setupPauseRequested && autoRetry &&
                 linux.bootstrapNotShippedMessage() == null) {
-                // Network drop, manifest failure or extract
-                // failure: retry on its own, held partial
-                // bytes resume through the Range road, no
-                // owner tap needed. Pause is the only stop.
+                // Transient failure, network drop or
+                // manifest failure: retry on its own, held
+                // partial bytes resume through the Range
+                // road, no owner tap needed. A deterministic
+                // extraction defect stops at the bound
+                // above with its exact error standing.
                 delay(20_000)
                 if (!setupPauseRequested && !linux.isInstalled()) {
                     installLinux(forceRepair = forceRepair)
