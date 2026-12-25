@@ -41,19 +41,22 @@ object AgtConfig {
     // TunnelIdentity. A Universal node answers only as its own
     // activated node hostname, or waits with no hostname.
     const val TUNNEL_HOSTNAME = "termux.novamail.store"
-    // Node self activation. The issuer is the always on service
-    // that registers a fresh node, mints its Firebase key, and
-    // provisions its own tunnel and family dashboard hostname,
-    // so no keeper on another machine is in the road. The app
-    // carries the issuer public key only. The Firebase service
-    // account and the Cloudflare API token live in the issuer
-    // alone and never ship in the APK. An empty public key means
-    // the issuer is not deployed for this build yet, and the
-    // activation loop stays dormant while the legacy roads
-    // carry the phone exactly as before. Setting this key is
-    // the deliberate switch that turns self activation on.
-    const val ACTIVATION_BASE_URL = "https://activate.novamail.store"
-    const val ACTIVATION_ISSUER_PUBLIC_KEY = ""
+    // Node activation through the mother gate office. The
+    // gate office runs inside the mother AGT and fleet
+    // phones reach it through the existing mother tunnel
+    // at this hostname. The client appends the fleet
+    // paths for activate, renew, approve, pending and
+    // revoke. There is no hosted activation service and
+    // no separate activation address to set up. The
+    // mother signs every answer with the mother identity.
+    // A fleet phone learns the mother public key from
+    // its enrollment code, stores it in settings, and
+    // verifies every answer against that stored key.
+    // The Cloudflare limited token and the Firebase
+    // service account are entered on the mother phone
+    // and stored encrypted there. They never ship in
+    // the APK and no mother public key ships in it.
+    const val ACTIVATION_BASE_URL = "https://agt.novamail.store"
     // The arm64 Linux bootstrap ships inside the APK as a
     // single asset (the armv7 pack downloads, see the signed
     // manifest below):

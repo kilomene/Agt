@@ -9,13 +9,13 @@ import org.junit.Test
 /**
  * Socket free proof of the activation protocol half that runs on
  * the phone. The canonical byte strings are pinned to the exact
- * literals the issuer core tests pin, so the two sides cannot
+ * literals the mother gate core tests pin, so the two sides cannot
  * drift apart silently.
  */
 class NodeActivationTest {
 
     private val seed = ByteArray(32) { (it + 1).toByte() }
-    private val issuerSeed = ByteArray(32) { (it + 101).toByte() }
+    private val motherSeed = ByteArray(32) { (it + 101).toByte() }
 
     @Test
     fun hostnameDerivesFromFingerprint() {
@@ -90,20 +90,20 @@ class NodeActivationTest {
             signatureB64 = ""
         )
         val signature = DeviceIdentity.sign(
-            issuerSeed,
+            motherSeed,
             unsigned.canonical().toByteArray(Charsets.UTF_8)
         )
         return unsigned.copy(signatureB64 = NodeActivation.encode64(signature))
     }
 
-    private fun issuerPublicKeyB64(): String =
-        NodeActivation.encode64(DeviceIdentity.derivePublicKey(issuerSeed))
+    private fun motherPublicKeyB64(): String =
+        NodeActivation.encode64(DeviceIdentity.derivePublicKey(motherSeed))
 
     @Test
     fun verifiedAnswerIsAccepted() {
         val verdict = NodeActivation.verifyAnswer(
             answer = signedAnswer(),
-            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            motherPublicKeyB64 = motherPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
             ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
@@ -117,7 +117,7 @@ class NodeActivationTest {
         val answer = signedAnswer().copy(firebaseToken = "swapped-token")
         val verdict = NodeActivation.verifyAnswer(
             answer = answer,
-            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            motherPublicKeyB64 = motherPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
             ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
@@ -134,7 +134,7 @@ class NodeActivationTest {
     fun wrongNonceAndWrongNodeAreRefused() {
         val wrongNonce = NodeActivation.verifyAnswer(
             answer = signedAnswer(nonce = "nonce-000000000099"),
-            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            motherPublicKeyB64 = motherPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
             ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
@@ -146,7 +146,7 @@ class NodeActivationTest {
         )
         val wrongNode = NodeActivation.verifyAnswer(
             answer = signedAnswer(deviceId = "agt-other999"),
-            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            motherPublicKeyB64 = motherPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
             ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
@@ -162,7 +162,7 @@ class NodeActivationTest {
     fun deadKeyAndBadHostnameAreRefused() {
         val dead = NodeActivation.verifyAnswer(
             answer = signedAnswer(firebaseExpiresAtSec = 1799990000),
-            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            motherPublicKeyB64 = motherPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
             ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
@@ -174,7 +174,7 @@ class NodeActivationTest {
         )
         val badHost = NodeActivation.verifyAnswer(
             answer = signedAnswer(hostname = "termux.novamail.store"),
-            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            motherPublicKeyB64 = motherPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
             ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
@@ -196,7 +196,7 @@ class NodeActivationTest {
                 firebaseExpiresAtSec = 0,
                 tunnelToken = null
             ),
-            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            motherPublicKeyB64 = motherPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
             ownFingerprint = "abcdef0123456789".repeat(4),
             requestNonce = "nonce-000000000001",
@@ -238,7 +238,7 @@ class NodeActivationTest {
         val own = "abcdef0123456789".repeat(4)
         val wrongFamily = NodeActivation.verifyAnswer(
             answer = signedAnswer(),
-            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            motherPublicKeyB64 = motherPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
             ownFingerprint = own,
             requestNonce = "nonce-000000000001",
@@ -255,7 +255,7 @@ class NodeActivationTest {
             answer = signedAnswer(
                 hostname = "agt-0123456789ab.novamail.store"
             ),
-            issuerPublicKeyB64 = issuerPublicKeyB64(),
+            motherPublicKeyB64 = motherPublicKeyB64(),
             ownDeviceId = "agt-1234abcd",
             ownFingerprint = own,
             requestNonce = "nonce-000000000001",

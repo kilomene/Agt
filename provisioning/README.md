@@ -1,89 +1,100 @@
-# AGT node activation issuer
+# AGT fleet activation, mother local gate
 
-The always on service that registers a fresh AGT node, mints
-its Firebase key, and provisions its own Cloudflare tunnel and
-family dashboard hostname. Design record: docs/NODE-ACTIVATION.md
-in the repo root.
+Fleet activation lives inside the mother AGT. There is no
+separate activation service to deploy, and this folder holds
+documentation only. The protocol and its tests live in the app,
+in the Kotlin activation package.
 
-## Layout
+Cloudflare carries Tunnel and DNS only for AGT fleet work. No
+Cloudflare Worker, no KV, no Workers Routes and no activate
+subdomain take any part in fleet activation, pairing, issuing,
+registry or node traffic. That ban is the owner law for this
+road, and nothing here may be rebuilt on a Worker.
 
-src/core.mjs is the whole decision surface, pure of transport,
-with storage, cryptography, tunnel provisioning and Firebase
-minting injected as adapters. test/core.test.mjs proves it with
-socket free tests and real Ed25519 signatures. src/worker.mjs
-is the Cloudflare Worker adapter that wires KV, WebCrypto and
-the Cloudflare API.
+## The road a joining phone takes
 
-Run the tests with node --test test/core.test.mjs. No network,
-no sockets, no secrets.
+1. The fleet phone sends its signed activation request to the
+   existing mother hostname. The request reaches the Cloudflare
+   edge through the existing mother tunnel, cloudflared on the
+   mother phone carries it in, and the mother AGT answers it at
+   its local gate endpoint, /fleet/activate. The gate is a local
+   endpoint inside the mother app, reached only through the
+   mother tunnel that already exists. No new public hostname is
+   created for activation.
+2. The mother proves family membership before anything is
+   issued: a one time enrollment code from the Join fleet scan,
+   bound to the joining phone, or a pending registration the
+   mother approves in Join fleet. The request itself is signed
+   by the joining node Ed25519 key, carries a fresh nonce and a
+   timestamp inside a five minute window, and nonces are
+   remembered on the mother so a captured request cannot replay.
+3. After mother approval, and only then, the mother gate uses
+   the Cloudflare API for management only: it creates that fleet
+   phone its own tunnel and its own subdomain DNS record under
+   novamail.store, and it mints that phone its own Firebase key.
+   The answer back to the fleet phone is signed by the mother,
+   echoes the request nonce, and binds the secret values by
+   hash, and the fleet phone verifies the mother fingerprint it
+   confirmed during pairing before it stores anything.
+4. From that moment the fleet phone stands on its own. It runs
+   its own cloudflared with its own tunnel token, answers on
+   its own subdomain, and renews its Firebase key through the
+   mother gate with the same signed request. No step shares the
+   mother tunnel, the mother tunnel token or the mother
+   subdomain, and the mother own roads stay untouched.
 
-## Secrets and vars
+The node registry, pending list, used enrollment codes, nonces
+and revocation markers live in the mother AGT local store.
+Nothing about the fleet registry sits in Cloudflare storage.
 
-Worker secrets, set with wrangler secret put, never committed:
+## Credentials, and where they live
 
-ISSUER_SEED_B64 is the Ed25519 seed, base64, 32 bytes. Generate
-it once, keep it only in the Worker secret store, and bake the
-matching raw public key, base64, into AgtConfig
-ACTIVATION_ISSUER_PUBLIC_KEY in the app build. That bake is the
-switch that turns self activation on.
+The Cloudflare API token is a limited token with Tunnel Edit
+and DNS Edit on novamail.store and nothing wider. It is entered
+by hand in the mother Family setup screen and stored encrypted
+on the mother phone only. It never ships in the APK, it is
+never sent to a fleet phone, and it is used only for management
+calls that create a fleet tunnel and a fleet DNS record. It
+carries no Workers scope of any kind.
 
-FIREBASE_SERVICE_ACCOUNT is the Firebase service account JSON,
-whole, the same account the keeper mints with today. Moving it
-here is what retires the keeper.
+The Firebase service account is imported in the mother Family
+setup screen and stored encrypted on the mother phone only, and
+the mother gate mints each fleet phone a short lived Firebase
+custom token for its own uid from it. Where the service account
+has not been imported, the mother mint road must be configured
+on the mother before Firebase keys can be issued, and activation
+waits in plain words until then. The service account never
+ships in the APK and is never sent to a fleet phone. A fleet
+phone receives only its own short lived Firebase key.
 
-CF_API_TOKEN is a Cloudflare API token scoped to tunnel edit on
-the account and DNS edit on the novamail.store zone, nothing
-wider.
+Nothing secret ships in the APK. Extracting the APK yields no
+credential that can mint Firebase keys or create tunnels.
 
-BOOTSTRAP_HASH is the SHA-256 hex of a one time code the owner
-chooses. The first node presents the code once, becomes family
-admin, and the code is burned in the registry. Rotate or delete
-the secret after bootstrap for cleanliness. The burn stands
-either way.
+## Revocation and DNS
 
-Plain vars: CF_ACCOUNT_ID and CF_ZONE_ID, plus the mother
-phone fingerprint as MOTHER_FINGERPRINT, fingerprint only.
-The mother public key is presented inside each signed
-enrollment invite and each signed mother request, and the
-issuer trusts it only when its hash equals the pinned
-fingerprint, so no key value is copied by hand and a fake
-mother key claiming the pin is refused. Pinning the mother
-fingerprint lets it sign one time
-enrollment invites and pending approvals without registering
-as a node here. The issuer gives the mother no hostname, no
-tunnel and no Firebase key, and its own tunnel and address
-stay untouched. An invite from any other unregistered signer
-is refused as the wrong mother. The first valid mother
-invite or approval claims the family id the mother phone
-names, and every later one must match it. One KV namespace
-bound as REGISTRY holds the node registry, pending list, used
-invites, nonces, revocation markers and rate counters.
+Revocation is mother signed. It ends renewal at once, which
+ends Firebase access inside the hour, and it removes that node
+own tunnel through the same limited management token. Its DNS
+record is never deleted by AGT. The record stands, and the
+hostname claim stands marked revoked so no other node can take
+that address. A DNS record comes out only when the owner
+personally names the exact deletion, outside this system.
+Joining likewise creates only the joining node own record and
+never overwrites a record pointing elsewhere.
 
-## Deploy shape
+## When the mother is offline
 
-Copy wrangler.toml.example to wrangler.toml, fill the account
-and KV ids, fill the mother public identity vars, set the
-secrets, deploy, and route activate.novamail.store to the
-Worker. That hostname sits outside the managed deployment
-suffix on purpose, so the domain reconciler never touches it.
-Check GET /healthz answers, then bake the issuer public key
-into the app build. The mother phone does not activate and
-needs no bootstrap code on the pinned mother road. A fleet
-phone joins from Join fleet: the mother scans its code,
-confirms family trust, shows back the one time enrollment
-code, and the fleet phone scans and confirms it. The issuer
-then provisions that phone own tunnel, address and Firebase
-key. A phone with no code can also register as pending and
-wait for mother approval in Join fleet. The bootstrap code
-road remains only for a deployment with no pinned mother.
-No step shares the mother tunnel token or subdomain, and
-this service never deletes a DNS record. Joining creates
-only the joining node own record and never overwrites a
-record pointing elsewhere. Revocation removes that node
-own tunnel and ends renewal. Its DNS record stands until
-the owner personally names the exact deletion.
+Pairing, approval, activation and Firebase renewal wait while
+the mother phone is offline, because the gate is the mother
+itself. A pending registration stays pending and a joining
+phone retries when the mother returns. Existing fleet phones
+keep working in the meantime: each one already holds its own
+tunnel, its own subdomain and its own identity, so its
+dashboard, deployments and local work continue without the
+mother. Only the roads that need the mother, a new pairing, a
+new approval and a Firebase key renewal, wait for her return.
 
-## Firebase rules the issuer assumes
+## Firebase rules the gate assumes
 
 Custom tokens carry uid equal to the device id and claims agt,
 family and node fingerprint. Realtime Database rules should
@@ -106,21 +117,15 @@ Wake, alert and feature pointer writes by Phoenix need their
 own rule path or an admin road. Read the live rules before
 changing them. This repo does not change live rules.
 
-## Security notes
+## Setup shape
 
-Nothing secret ships in the APK. The app carries the issuer
-public key only, so extracting the APK yields no credential
-that can mint Firebase keys or create tunnels. Requests are
-signed by the node key with a fresh nonce and a five minute
-timestamp window, and nonces are remembered, so captured
-requests cannot replay. Answers are issuer signed with the
-secret values bound by hash, and the phone verifies before
-storing. Unknown nodes get a pending registration and no
-secrets. Enrollment invites minted in the app live ten
-minutes, name the one phone allowed to use them, and burn
-after one use. Expired, replayed, wrong phone, wrong mother
-and revoked signer cases are refused in the core and proven
-in its tests. Rate limits guard both address and fingerprint.
-Revocation ends renewal at once and removes that node own
-tunnel. Its DNS record is left standing for the owner exact
-word. Token values are never logged on either side.
+There is nothing to deploy. On the mother phone, open Family
+setup, enter the limited Cloudflare token, import the Firebase
+service account, and confirm the mother fingerprint shown
+there. A fleet phone then joins from Join fleet: the mother
+scans its code, confirms family trust, shows back the one time
+enrollment code, and the fleet phone scans and confirms it, or
+the fleet phone registers as pending and waits for mother
+approval. Token values are never logged on either side.
+
+Design record: docs/NODE-ACTIVATION.md in the repo root.

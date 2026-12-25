@@ -11,7 +11,7 @@ import java.util.Base64
  * Socket free proof of the Join fleet enrollment code on the
  * joining phone. Expiry, replay, wrong mother, revoked mother,
  * wrong phone and bad signature all refuse before anything is
- * stored. The issuer repeats the checks with its registry and
+ * stored. The mother gate repeats the checks with its registry and
  * burns the nonce globally, proven in the provisioning tests.
  */
 class FleetEnrollmentTest {
@@ -92,7 +92,7 @@ class FleetEnrollmentTest {
             accepted.invite.inviteeFingerprint
         )
         // The stored invite is the one fixed spelling the
-        // activation request hashes and the issuer rehashes.
+        // activation request hashes and the mother gate rehashes.
         assertTrue(
             accepted.inviteJson.startsWith(
                 "{\"familyId\":\"" + familyId +
@@ -100,7 +100,7 @@ class FleetEnrollmentTest {
             )
         )
         // No mother address and no credential rides in the code.
-        // The presented mother key rides to the issuer, which
+        // The presented mother key rides to the mother gate, which
         // trusts it only when its hash equals the pinned
         // mother fingerprint. No hand copied key in config.
         assertTrue(
@@ -161,7 +161,7 @@ class FleetEnrollmentTest {
         )
         // A code signed by a stranger mother is a true code
         // for that stranger, and the pinned mother check is
-        // what refuses it here. The issuer pin refuses it
+        // what refuses it here. The mother gate pin refuses it
         // there as the wrong mother.
         val strangerCode = code(
             invite(signerSeed = otherSeed),

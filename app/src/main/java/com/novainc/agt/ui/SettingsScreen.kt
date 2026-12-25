@@ -36,11 +36,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Settings is a status page, not a setup form. The tunnel token and
- * the Supabase anon key live in the repo's GitHub secrets and are
- * baked into the build by CI; the Phoenix trust key ships inside the
- * app; the Firebase key is delivered by Phoenix on its own. There is
- * nothing here for the owner to paste, type, or configure.
+ * Settings is a status page, not a setup form. The mother
+ * tunnel token and the Supabase anon key live in the repo
+ * GitHub secrets and ship in the owner build by CI. The
+ * Phoenix trust key ships inside the app. Fleet phones get
+ * their own tunnel, address and Firebase key from the
+ * mother gate office running locally on the mother phone,
+ * reached through the mother phone own tunnel. There is no
+ * hosted activation service. Mother gate setup itself
+ * lives in Join fleet on the mother phone, where the owner
+ * own Cloudflare and Firebase credentials are entered and
+ * stored encrypted. Nothing secret is pasted here.
  */
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
@@ -96,6 +102,9 @@ fun SettingsScreen(onBack: () -> Unit) {
                     runtime.dashboardStore.setupCode()
                 )
             }
+            settings = withContext(Dispatchers.IO) {
+                runtime.store.loadSettings()
+            }
             deskState = runtime.deskSupervisor.state.value
             deskError = runtime.deskSupervisor.lastError.value
             dashboardPasswordSet = dash.first
@@ -117,14 +126,23 @@ fun SettingsScreen(onBack: () -> Unit) {
             Text("CONNECTION CONFIG", color = AgtColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "The mother phone build carries its tunnel " +
-                    "baked in and stands separate. Every fleet " +
-                    "phone gets its own tunnel, address and " +
-                    "Firebase key through Join fleet, and never " +
-                    "uses the mother phone tunnel or address. " +
-                    "The NovaBase desk " +
-                    "inside the app makes its own key on this phone. " +
-                    "No pasting, no typing, nothing to set up.",
+                "The mother phone stands separate with its " +
+                    "own tunnel. The mother gate office runs " +
+                    "locally on the mother phone and fleet " +
+                    "phones reach it through the mother " +
+                    "phone own tunnel. Every fleet phone " +
+                    "gets its own tunnel, address and " +
+                    "Firebase key through Join fleet, signed " +
+                    "by the mother identity and verified " +
+                    "against the mother public key learned " +
+                    "from its enrollment code. It never " +
+                    "uses the mother phone tunnel or " +
+                    "address. There is no hosted activation " +
+                    "service. Mother gate credentials are " +
+                    "entered on the mother phone in Join " +
+                    "fleet and stored encrypted there. The " +
+                    "NovaBase desk inside the app makes its " +
+                    "own key on this phone.",
                 color = AgtColors.TextPrimary, fontSize = 13.sp
             )
             Spacer(Modifier.height(10.dp))
@@ -141,7 +159,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     !settings.nodeTunnelToken.isNullOrBlank() ->
                         "This node own tunnel token"
                     ownerFlavor && AgtConfig.TUNNEL_TOKEN.isNotEmpty() ->
-                        "Baked into this owner build"
+                        "Ships in this owner build"
                     ownerFlavor -> "Missing from this build"
                     else -> "Waiting to join the fleet"
                 },
@@ -180,7 +198,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             )
             StatusRow(
                 "Phoenix trust key",
-                "Baked into this build",
+                "Ships in this build",
                 AgtColors.Emerald
             )
         }
@@ -206,38 +224,38 @@ fun SettingsScreen(onBack: () -> Unit) {
                     motherFlavor ->
                         "This is the mother phone. It stands " +
                             "separate and never shares its " +
-                            "tunnel or address. Add a fleet " +
-                            "phone here. That phone gets its " +
-                            "own tunnel, address and Firebase " +
-                            "key."
+                            "tunnel or address. The mother " +
+                            "gate office runs locally on " +
+                            "this phone and fleet phones " +
+                            "reach it through this phone own " +
+                            "tunnel. Add a fleet phone here " +
+                            "and finish the mother gate " +
+                            "setup in Join fleet. That phone " +
+                            "then gets its own tunnel, " +
+                            "address and Firebase key. If " +
+                            "this phone goes offline, " +
+                            "deployments already running on " +
+                            "fleet phones keep running " +
+                            "through their own tunnels."
                     !settings.activationInvite.isNullOrBlank() ->
-                        "Enrollment from the mother phone is " +
-                            "stored here. " +
-                            if (runtime.activation.issuerConfigured()) {
-                                "This phone is registering for " +
-                                    "its own tunnel and " +
-                                    "Firebase key at " +
-                                    com.novainc.agt.activation
-                                        .NodeActivation
-                                        .expectedHostname(
-                                            ownFingerprint
-                                        ) + "."
-                            } else {
-                                "Activation waits for the " +
-                                    "issuer service to be " +
-                                    "deployed and its public " +
-                                    "key baked into a build. " +
-                                    "Then this phone registers " +
-                                    "for its own tunnel and " +
-                                    "Firebase key at " +
-                                    com.novainc.agt.activation
-                                        .NodeActivation
-                                        .expectedHostname(
-                                            ownFingerprint
-                                        ) + ". Scan a fresh code " +
-                                    "if the stored code life " +
-                                    "passes first."
-                            }
+                        "Enrollment from the mother phone " +
+                            "and the mother public key from " +
+                            "the code are stored here. This " +
+                            "phone is registering with the " +
+                            "mother gate office through " +
+                            "the mother phone own tunnel " +
+                            "for its own tunnel and " +
+                            "Firebase key at " +
+                            com.novainc.agt.activation
+                                .NodeActivation
+                                .expectedHostname(
+                                    ownFingerprint
+                                ) + ". If the mother phone " +
+                            "is offline, this phone keeps " +
+                            "retrying on its own. Scan a " +
+                            "fresh code if the stored code " +
+                            "life passes before the mother " +
+                            "phone answers."
                     else ->
                         "This phone waits to join the fleet. " +
                             "Join fleet shows its code to " +
@@ -267,17 +285,36 @@ fun SettingsScreen(onBack: () -> Unit) {
                     AgtColors.Amber
                 }
             )
+            val canMintHere = motherFlavor ||
+                !settings.nodeFamilyId.isNullOrBlank()
+            val motherGateStatus = remember(
+                settings.motherGateEnabled,
+                settings.nodeFamilyId
+            ) {
+                if (canMintHere) {
+                    runtime.motherGateSetupStatus()
+                } else {
+                    ""
+                }
+            }
+            val gateReadyHere = remember(settings) {
+                runtime.activation.gateReady()
+            }
             StatusRow(
-                "Activation issuer",
-                if (runtime.activation.issuerConfigured()) {
-                    "Configured in this build"
-                } else {
-                    "Not deployed in this build yet"
+                "Mother gate office",
+                when {
+                    canMintHere -> motherGateStatus
+                    gateReadyHere ->
+                        "Mother key stored on this phone. " +
+                            "Signed answers verify here"
+                    else ->
+                        "Scan an enrollment code from " +
+                            "the mother phone in Join fleet"
                 },
-                if (runtime.activation.issuerConfigured()) {
-                    AgtColors.Emerald
-                } else {
-                    AgtColors.Amber
+                when {
+                    canMintHere -> AgtColors.TextPrimary
+                    gateReadyHere -> AgtColors.Emerald
+                    else -> AgtColors.Amber
                 }
             )
             Spacer(Modifier.height(10.dp))
@@ -512,7 +549,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             Text("AGENT IDENTITY", color = AgtColors.Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Pairing is optional: the Phoenix key is baked into this build, so signed jobs " +
+                "Pairing is optional: the Phoenix key ships in this build, so signed jobs " +
                     "verify from the first minute. The code below only names the link if you want it named.",
                 color = AgtColors.TextPrimary, fontSize = 13.sp
             )

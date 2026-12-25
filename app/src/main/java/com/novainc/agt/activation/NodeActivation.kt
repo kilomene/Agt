@@ -14,21 +14,21 @@ import java.util.Base64
  * signs a registration request with the Ed25519 identity it
  * generated on device, proves family membership with a signed
  * invite from an active family node or a family approval of its
- * pending registration, and the activation issuer answers with a
+ * pending registration, and the mother gate office answers with a
  * short lived Firebase token for this node alone, this node's
  * own tunnel token, and this node's own family dashboard
  * hostname. Renewal is the same signed request, so the Firebase
  * key refreshes itself for the life of the node.
  *
  * Nothing secret is baked into the app for this road. The app
- * carries the issuer public key only, and every answer is
+ * carries the mother gate office public key only, and every answer is
  * verified against it, nonce echo and secret hashes included,
  * before a single value is stored. The Firebase service account
- * and the Cloudflare API token live in the issuer alone, so
+ * and the Cloudflare API token live in the mother gate office alone, so
  * extracting the APK yields no credential that can mint keys or
  * create tunnels.
  *
- * The canonical bytes here match the issuer core in
+ * The canonical bytes here match the mother gate office core in
  * provisioning/src/core.mjs line for line. Fixed field lines,
  * never JSON, so the two sides cannot drift on escaping or key
  * order. The unit tests pin the exact strings on both sides.
@@ -57,8 +57,8 @@ object NodeActivation {
     private val HEX64 = Regex("^[0-9a-f]{64}$")
     private val NODE_HOSTNAME = Regex("^agt-[0-9a-f]{12,60}\\.novamail\\.store$")
 
-    /** Where this node stands with the issuer. DORMANT is the
-     * honest state of a build that carries no issuer public key
+    /** Where this node stands with the mother gate office. DORMANT is the
+     * honest state of a build that carries no mother public key
      * yet: the legacy roads carry the phone exactly as before. */
     enum class State { DORMANT, REGISTERING, PENDING, ACTIVE, ERROR }
 
@@ -74,7 +74,7 @@ object NodeActivation {
             .joinToString("") { "%02x".format(it) }
 
     /** The short label this fingerprint earns, and the family
-     * dashboard hostname built from it. The issuer confirms the
+     * dashboard hostname built from it. The mother gate office confirms the
      * label is unclaimed and may lengthen it on the rare
      * collision, so the stored hostname from the answer is the
      * truth and this derivation is the expectation. */
@@ -138,7 +138,7 @@ object NodeActivation {
 
     /** A family invite, signed by an active family node. The
      * invitee fingerprint may be empty for a code shown before
-     * the fresh node exists, and the issuer still burns the
+     * the fresh node exists, and the mother gate office still burns the
      * nonce after one use either way. */
     data class Invite(
         val familyId: String,
@@ -147,10 +147,10 @@ object NodeActivation {
         val expiresAtSec: Long,
         val nonce: String,
         val signatureB64: String = "",
-        /** Presented signer public key. The issuer trusts it
+        /** Presented signer public key. The mother gate office trusts it
          * only when its hash equals the pinned mother
          * fingerprint, so no key value is copied by hand
-         * into issuer config. */
+         * into mother gate config. */
         val inviterPublicKeyB64: String = ""
     ) {
         fun canonical(): String = listOf(
@@ -191,7 +191,7 @@ object NodeActivation {
         issuedAtSec.toString()
     ).joinToString("\n")
 
-    /** The issuer answer, as parsed from the wire. Secret fields
+    /** The mother gate office answer, as parsed from the wire. Secret fields
      * are present only on an active answer, and the tunnel token
      * only when this node asked for it. */
     data class Answer(
@@ -240,25 +240,25 @@ object NodeActivation {
     }
 
     /** Verify one answer end to end before anything is stored:
-     * issuer signature, this node, this request nonce, hostname
+     * mother signature, this node, this request nonce, hostname
      * shape, and a Firebase key that is present and alive on an
-     * active answer. The issuer public key is the raw 32 byte
+     * active answer. The mother gate office public key is the raw 32 byte
      * form, base64, exactly as baked in the build config. */
     fun verifyAnswer(
         answer: Answer,
-        issuerPublicKeyB64: String,
+        motherPublicKeyB64: String,
         ownDeviceId: String,
         ownFingerprint: String,
         requestNonce: String,
         nowMs: Long,
         expectedFamilyId: String? = null
     ): Verdict {
-        val issuerKey = decode64(issuerPublicKeyB64)
+        val motherKey = decode64(motherPublicKeyB64)
             ?: return Verdict.Refused(Refusal.BAD_SIGNATURE)
         val signature = decode64(answer.signatureB64)
             ?: return Verdict.Refused(Refusal.BAD_SIGNATURE)
         val signed = DeviceIdentity.verify(
-            issuerKey,
+            motherKey,
             answer.canonical().toByteArray(Charsets.UTF_8),
             signature
         )

@@ -133,8 +133,7 @@ class AgtRuntime private constructor(private val context: Context) {
         flavorName = com.novainc.agt.BuildConfig.FLAVOR_NAME
     )
 
-    /** Node self activation. Dormant in a build with no issuer
-     * public key. Once the key is baked, this loop registers
+    /** Node self activation. Dormant in a build with no mother key learned yet. Once an enrollment code teaches the mother key, this loop registers
      * the node, lands its Firebase key, its own tunnel and its
      * family dashboard hostname, and renews the key for the
      * life of the node with nobody else in the road. */
@@ -144,6 +143,114 @@ class AgtRuntime private constructor(private val context: Context) {
         deviceId = { deviceId() },
         onBundle = { answer -> applyActivationBundle(answer) }
     ) }
+
+    /** Mother local gate office. It lives inside this AGT
+     * service and answers only through this phone existing
+     * Cloudflare Tunnel dashboard door at /fleet/activate and
+     * its signed sibling paths. Cloudflare carries Tunnel and
+     * DNS only for AGT. No hosted activation service stands
+     * between mother and fleet. The limited Cloudflare API
+     * token and Firebase service account JSON are entered by
+     * the owner in Family setup and stored in this phone
+     * Android Keystore vault under mother-gate. They never
+     * ship in the APK and never appear in a report. */
+    val motherGate by lazy {
+        val secretProvider: (String) -> String? = { name ->
+            vault.get("mother-gate", name)
+        }
+        com.novainc.agt.activation.MotherGateOffice(
+            identity = identity,
+            registryFile = File(
+                context.applicationContext.filesDir,
+                "agt/mother-gate-registry.json"
+            ),
+            enabled = {
+                com.novainc.agt.BuildConfig.FLAVOR_NAME ==
+                    BuildGuard.FLAVOR_REDMI10C ||
+                    store.loadSettings().motherGateEnabled == true
+            },
+            provisioner = com.novainc.agt.activation
+                .CloudflareFleetProvisioner(secretProvider),
+            firebaseMinter = com.novainc.agt.activation
+                .FirebaseServiceAccountMinter(secretProvider)
+        )
+    }
+
+    /** Save mother gate secrets from Family setup. Either
+     * field may be blank to keep the stored value already on
+     * this phone. Values go straight into the Android
+     * Keystore vault and are never returned or logged. */
+    fun saveMotherGateSecrets(
+        cloudflareToken: String,
+        firebaseServiceAccountJson: String
+    ): Boolean {
+        val token = cloudflareToken.trim()
+        val firebase = firebaseServiceAccountJson.trim()
+        if (token.isEmpty() && firebase.isEmpty()) return false
+        if (firebase.isNotEmpty()) {
+            val parsed = try {
+                com.google.gson.JsonParser.parseString(firebase)
+                    .asJsonObject
+            } catch (e: Exception) {
+                return false
+            }
+            val email = parsed.get("client_email")
+                ?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            val key = parsed.get("private_key")
+                ?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            if (!email.contains("@") ||
+                !key.contains("PRIVATE KEY")
+            ) {
+                return false
+            }
+        }
+        var ok = true
+        if (token.isNotEmpty()) {
+            ok = vault.set(
+                "mother-gate", "cloudflare-token", token
+            ) && ok
+        }
+        if (firebase.isNotEmpty()) {
+            ok = vault.set(
+                "mother-gate", "firebase-service-account", firebase
+            ) && ok
+        }
+        if (ok) {
+            store.updateSettings {
+                it.copy(motherGateEnabled = true)
+            }
+        }
+        return ok
+    }
+
+    /** Setup state in plain words, names only. Stored secret
+     * values are never shown back. */
+    fun motherGateSetupStatus(): String {
+        val names = vault.names("mother-gate").toSet()
+        val cloudflare = "cloudflare-token" in names
+        val firebase = "firebase-service-account" in names
+        return when {
+            cloudflare && firebase ->
+                "Mother gate setup saved on this phone. " +
+                    "Cloudflare limited token saved. Firebase " +
+                    "service account saved. Values stay hidden."
+            cloudflare ->
+                "Cloudflare limited token saved. Firebase " +
+                    "service account still needed before a " +
+                    "fleet phone can receive its Firebase key."
+            firebase ->
+                "Firebase service account saved. Cloudflare " +
+                    "limited token still needed before a fleet " +
+                    "phone can receive its own tunnel and DNS " +
+                    "record."
+            else ->
+                "Mother gate setup needed on this phone: " +
+                    "enter the Cloudflare limited token and " +
+                    "Firebase service account JSON once. They " +
+                    "are encrypted on this phone and never " +
+                    "shown again."
+        }
+    }
 
     /** Store one verified activation bundle and light the legs
      * with it in the same moment. The invite and the bootstrap
@@ -1112,6 +1219,9 @@ class AgtRuntime private constructor(private val context: Context) {
             "/fleet/request" -> fleetService.handleRequestJson(body)
             "/fleet/poll" -> fleetService.handlePollJson(body)
             "/fleet/result" -> fleetService.handleResultJson(body)
+            "/fleet/activate", "/fleet/renew",
+            "/fleet/approve", "/fleet/pending",
+            "/fleet/revoke" -> motherGate.handle(path, body)
             else -> 404 to
                 "{\"ok\":false,\"error\":\"fleet_auth\"}"
         }

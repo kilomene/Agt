@@ -10,7 +10,7 @@ import java.util.Base64
  *
  * Shape: the fixed scheme word, a dot, then base64url of one
  * JSON envelope. The envelope carries the mother public key and
- * the signed family invite the activation issuer already
+ * the signed family invite the mother gate office already
  * speaks. The invite signature covers the family, the mother
  * fingerprint, the one phone allowed to use it, the expiry and
  * the nonce, so no field can be swapped after the mother signs.
@@ -19,13 +19,13 @@ import java.util.Base64
  * stored. It refuses an expired code, a code for another phone,
  * a code from the wrong mother once a mother is pinned, a code
  * from a revoked mother, and a nonce this phone already spent.
- * The issuer repeats every check with its registry and burns
+ * The mother gate office repeats every check with its registry and burns
  * the nonce globally after one use, so replay on a second phone
  * dies there even when this local check cannot see it.
  *
  * The code carries no tunnel token, no Firebase key and no
  * mother address. Those are issued to the joining node alone by
- * the issuer, under the joining node own hostname.
+ * the mother gate office, under the joining node own hostname.
  */
 object FleetEnrollment {
 
@@ -54,7 +54,7 @@ object FleetEnrollment {
         val invite: NodeActivation.Invite,
         val motherPublicKeyB64: String,
         /** The invite alone, in the one fixed key order the
-         * activation request hashes and the issuer rehashes. */
+         * activation request hashes and the mother gate office rehashes. */
         val inviteJson: String
     ) {
         val motherFingerprint: String get() = invite.inviterFingerprint
@@ -153,7 +153,7 @@ object FleetEnrollment {
 
     /** The invite in the one fixed key order. The activation
      * request signature binds the hash of exactly these bytes
-     * and the issuer hashes the invite it received, so this
+     * and the mother gate office hashes the invite it received, so this
      * spelling is the contract both sides keep. */
     fun inviteJson(invite: NodeActivation.Invite): String {
         val invitee = invite.inviteeFingerprint?.let {
@@ -211,7 +211,7 @@ object FleetEnrollment {
      * owner compares the mother fingerprint on screen before
      * confirming. [usedNonces] holds nonces this phone already
      * spent. [revokedMotherFingerprints] holds mothers known
-     * revoked to this phone. The issuer registry stays the
+     * revoked to this phone. The mother gate office registry stays the
      * final word on replay and revocation.
      */
     fun validate(
@@ -311,7 +311,7 @@ object FleetEnrollment {
             return Result.Refused(Refusal.MOTHER_KEY_MISMATCH)
         }
         // The presented mother key rides inside the invite
-        // to the issuer, which trusts it only when its hash
+        // to the mother gate office, which trusts it only when its hash
         // equals the pinned mother fingerprint. Codes minted
         // before this field fall back to the envelope key,
         // already hash checked against the inviter below.

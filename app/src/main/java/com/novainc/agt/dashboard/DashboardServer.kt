@@ -2113,7 +2113,10 @@ class DashboardServer(
         private const val MAX_FLEET_BODY_BYTES = 1024 * 1024
         private val FLEET_DOOR_PATHS = setOf(
             "/fleet/hello", "/fleet/request",
-            "/fleet/poll", "/fleet/result"
+            "/fleet/poll", "/fleet/result",
+            "/fleet/activate", "/fleet/renew",
+            "/fleet/approve", "/fleet/pending",
+            "/fleet/revoke"
         )
         private val KNOWN_PATHS =
             setOf(
