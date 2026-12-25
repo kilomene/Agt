@@ -3,6 +3,8 @@ package com.novainc.agt.linux
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -10,6 +12,78 @@ import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicInteger
 
 class BootstrapGateTest {
+    @Test
+    fun interactiveShellArgvRestoresWorkingLoginRoad() {
+        // 1.7.45 console worked with login bash. 1.7.46
+        // rcfile profile startup died signal 31 on Infinix
+        // before prompt. Pin exact argv so profile startup
+        // cannot return through spawn again.
+        assertEquals(
+            listOf("/prefix/bin/bash", "-l"),
+            NativeLinux.shellArgv("/prefix/bin/bash")
+        )
+    }
+
+    @Test
+    fun requiredPathsCarryRealDistroLinksOnBothAbis() {
+        for (abi in listOf("armeabi-v7a", "arm64-v8a")) {
+            val required = NativeLinux.requiredPathsForAbi(abi)
+            assertTrue("$abi apt-distro", "bin/apt-distro" in required)
+            assertTrue("$abi proot-distro", "bin/proot-distro" in required)
+            assertEquals("$abi duplicates", required.distinct(), required)
+        }
+    }
+
+    @Test
+    fun distroLinkRepairHealsCachedPackBin() {
+        val bin = Files.createTempDirectory("agt-bin").toFile()
+        try {
+            NativeLinux.ensureDistroCommandLinksIn(
+                bin, File(bin, "python3").absolutePath
+            )
+            val wrapper = File(bin, "agt-distro")
+            assertTrue(wrapper.isFile)
+            assertTrue(wrapper.canExecute())
+            for (alias in listOf(
+                "apt-distro", "proot-distro", "aptdistro", "agtdistro"
+            )) {
+                val link = File(bin, alias)
+                assertTrue(alias, link.exists())
+                assertTrue(alias, link.canExecute())
+                assertEquals(
+                    alias,
+                    "agt-distro",
+                    Files.readSymbolicLink(link.toPath()).toString()
+                )
+            }
+            // Idempotent second run.
+            NativeLinux.ensureDistroCommandLinksIn(
+                bin, File(bin, "python3").absolutePath
+            )
+            // Broken link healed, real file preserved.
+            val broken = File(bin, "apt-distro")
+            broken.delete()
+            Files.createSymbolicLink(
+                broken.toPath(),
+                java.nio.file.Paths.get("missing-target")
+            )
+            val real = File(bin, "proot-distro")
+            real.delete()
+            real.writeText("owner real file")
+            real.setExecutable(true, false)
+            NativeLinux.ensureDistroCommandLinksIn(
+                bin, File(bin, "python3").absolutePath
+            )
+            assertEquals(
+                "agt-distro",
+                Files.readSymbolicLink(broken.toPath()).toString()
+            )
+            assertEquals("owner real file", real.readText())
+        } finally {
+            bin.deleteRecursively()
+        }
+    }
+
     @Test
     fun armv7RequiredPathsNameShellLoaderAndHomeTools() {
         val required = NativeLinux.requiredPathsForAbi("armeabi-v7a")

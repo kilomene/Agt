@@ -4,7 +4,12 @@ import importlib.util
 import io
 import os
 import shutil
+import pty
+import re
+import select
+import signal
 import subprocess
+import time
 import tarfile
 import tempfile
 import unittest
@@ -145,14 +150,22 @@ class DistroShellTests(unittest.TestCase):
         self.assertIn("external commands such as id and", text)
 
     def test_shell_profile_features(self):
+        # Minimal safe profile after Infinix signal 31.
+        # Static prompt, aliases and guidance only. Heavy
+        # startup hooks are banned by regression test.
         text = open(os.path.join(ROOT, "packages/shell/agt-profile.sh"), encoding="utf-8").read()
         for needle in [
-            "HISTFILE", "histappend", "checkwinsize", "alias ll", "grep --color=auto",
-            "MANPATH", "EDITOR", "C.UTF-8", "command_not_found_handle", "alias apt-distro", "alias proot-distro",
-            "_agt_pkg_complete", "_agt_distro_complete", "complete -F _agt_simple_complete apt apt-get dpkg pip pip3 git",
-            "[agt:$(agt_context)]",
+            "alias ll", "command_not_found_handle",
+            "alias apt-distro", "alias proot-distro",
+            "[agt:native]",
         ]:
             self.assertIn(needle, text)
+        for banned in [
+            "HISTFILE", "histappend", "PROMPT_COMMAND",
+            "command -v nano", "complete -F",
+            "[agt:$(agt_context)]",
+        ]:
+            self.assertNotIn(banned, text)
 
     def test_shell_setup_idempotent(self):
         setup = load("agt_shell_setup", os.path.join(ROOT, "packages/shell/agt-shell-setup"))
@@ -354,7 +367,16 @@ class DistroShellTests(unittest.TestCase):
                 asset_rel)
         etc = open(os.path.join(
             ROOT, "packages/shell/etc-profile.sh")).read()
-        self.assertIn("etc/agt-shell/agt-profile.sh", etc)
+        profile = open(os.path.join(
+            ROOT, "packages/shell/agt-profile.sh")).read()
+        # Regression pin after Infinix signal 31: startup
+        # files stay minimal. No prompt command, prompt
+        # substitution, editor lookup, completion, history
+        # hooks or home bashrc chain may return.
+        for banned in ("PROMPT_COMMAND", "$(agt_context)",
+                       "command -v nano", "complete -F",
+                       "history -a", ".bashrc"):
+            self.assertNotIn(banned, etc + profile, banned)
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, HOME=tmp,
                        AGT_PREFIX=os.path.join(tmp, "usr"))
@@ -379,13 +401,145 @@ class DistroShellTests(unittest.TestCase):
             for alias in ("apt-distro", "proot-distro",
                           "aptdistro", "agtdistro"):
                 self.assertIn(alias, text, rel + " " + alias)
+        armv7 = open(os.path.join(
+            ROOT, "tools/packages/build_armv7_pack.py")).read()
+        bootstrap = open(os.path.join(
+            ROOT, "tools/packages/build_bootstrap.py")).read()
+        self.assertIn(
+            'pack.add_link("bin/" + alias, "agt-distro")', armv7)
+        self.assertIn(
+            'links["bin/" + alias] = "agt-distro"', bootstrap)
         native = open(os.path.join(
             ROOT,
             "app/src/main/java/com/novainc/agt/linux/NativeLinux.kt")).read()
-        self.assertIn('"--rcfile"', native)
+        self.assertNotIn('"--rcfile"', native)
+        self.assertIn('listOf(bashPath, "-l")', native)
+        self.assertIn("AGT_INTERACTIVE_OK", native)
+        self.assertIn("AGT_INTERACTIVE_EXTERNAL_OK", native)
         self.assertIn("ensureDistroCommandLinks", native)
         self.assertIn("command -v", native)
 
+    def test_interactive_login_pty_distro_links(self):
+        # Owner path proof shape: real PTY, argv derived
+        # from Kotlin spawn seam, prompt answers, external
+        # ls runs, distro names resolve as real prefix bin
+        # links, shell stays alive, clean exit. Android
+        # seccomp cannot run here, so argv pin plus PTY
+        # road together form regression gate.
+        native = open(os.path.join(
+            ROOT,
+            "app/src/main/java/com/novainc/agt/linux/NativeLinux.kt")
+        ).read()
+        self.assertNotIn('"--rcfile"', native)
+        self.assertIn("argv = shellArgv(bashPath)", native)
+        match = re.search(
+            r"fun shellArgv\(bashPath: String\): List<String> =\s*"
+            r"listOf\(([^)]*)\)", native)
+        self.assertIsNotNone(match, "shellArgv seam missing")
+        host_bash = shutil.which("bash") or "/bin/bash"
+        tokens = [t.strip() for t in match.group(1).split(",")]
+        argv = [host_bash if t == "bashPath" else t.strip('"')
+                for t in tokens]
+        self.assertEqual(argv, [host_bash, "-l"])
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home")
+            prefix = os.path.join(tmp, "usr")
+            bindir = os.path.join(prefix, "bin")
+            os.makedirs(home)
+            os.makedirs(bindir)
+            wrapper = os.path.join(bindir, "agt-distro")
+            with open(wrapper, "w") as handle:
+                handle.write("#!/bin/sh\necho agt-distro-test \"$@\"\n")
+            os.chmod(wrapper, 0o755)
+            aliases = ("apt-distro", "proot-distro",
+                       "aptdistro", "agtdistro")
+            for alias in aliases:
+                os.symlink("agt-distro", os.path.join(bindir, alias))
+                self.assertEqual(
+                    os.readlink(os.path.join(bindir, alias)),
+                    "agt-distro")
+            env = {
+                "HOME": home,
+                "PWD": home,
+                "PREFIX": prefix,
+                "AGT_PREFIX": prefix,
+                "PATH": bindir + ":/usr/bin:/bin",
+                "TERM": "xterm-256color",
+                "SHELL": host_bash,
+                "LANG": "C.UTF-8",
+            }
+            pid, fd = pty.fork()
+            if pid == 0:
+                os.chdir(home)
+                os.execve(host_bash, argv, env)
+            output = b""
+            commands = (
+                b"echo AGT_PTY_DONE_$((40+2)):$?\n"
+                b"ls >/dev/null && echo AGT_PTY_EXTERNAL_$((20+22))\n"
+                b"type apt-distro proot-distro aptdistro agtdistro\n"
+                b"apt-distro --version\n"
+            )
+            deadline = time.time() + 15
+            sent = False
+            status = None
+            try:
+                while time.time() < deadline:
+                    ready, _, _ = select.select([fd], [], [], 0.2)
+                    if ready:
+                        try:
+                            chunk = os.read(fd, 4096)
+                        except OSError:
+                            chunk = b""
+                        if chunk:
+                            output += chunk
+                            if not sent and (b"$" in output or
+                                             b"#" in output):
+                                os.write(fd, commands)
+                                sent = True
+                    if sent and b"agt-distro-test --version" in output:
+                        done, status = os.waitpid(pid, os.WNOHANG)
+                        self.assertEqual(done, 0,
+                                         "shell died mid session")
+                        os.write(fd, b"exit\n")
+                        _, status = os.waitpid(pid, 0)
+                        break
+                    done, status = os.waitpid(pid, os.WNOHANG)
+                    if done:
+                        break
+                else:
+                    os.kill(pid, signal.SIGKILL)
+                    _, status = os.waitpid(pid, 0)
+                    self.fail("interactive PTY timed out: " +
+                              output.decode(errors="replace"))
+                # Drain final output after exit.
+                while True:
+                    ready, _, _ = select.select([fd], [], [], 0.1)
+                    if not ready:
+                        break
+                    try:
+                        chunk = os.read(fd, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    output += chunk
+            finally:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            text = output.decode(errors="replace")
+            self.assertTrue(sent, text)
+            self.assertTrue(os.WIFEXITED(status), text)
+            self.assertEqual(os.WEXITSTATUS(status), 0, text)
+            self.assertIn("AGT_PTY_DONE_42:0", text)
+            self.assertIn("AGT_PTY_EXTERNAL_42", text)
+            for alias in aliases:
+                self.assertIn(
+                    alias + " is " + os.path.join(bindir, alias),
+                    text)
+            self.assertNotIn("aliased", text)
+            self.assertIn("agt-distro-test --version", text)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

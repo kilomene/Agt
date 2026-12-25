@@ -54,7 +54,7 @@ def main():
             changed.append(name)
     print("AGT shell profile installed at " + dest)
     print("Profile files wired: " + (", ".join(changed) if changed else "already current"))
-    print("Fresh terminal will show [agt:native] prompt, history, aliases and completion.")
+    print("Fresh terminal will show [agt:native] prompt and aliases.")
     return 0
 
 

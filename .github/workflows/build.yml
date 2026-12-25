@@ -241,6 +241,16 @@ jobs:
       # universal is the other phones build. Both flavors run
       # the unit tests and both APKs are proved and signed in
       # this one run.
+      # Shell regression gate. Python tests were invisible
+      # to CI when rcfile profile startup shipped and died
+      # signal 31 on Infinix while probe stayed green.
+      # PTY login road, distro links and accessfix road
+      # must pass before Gradle tests and APK build.
+      - name: Run shell and distro regression tests
+        run: |
+          python3 packages/tests/test_distro_shell.py
+          python3 packages/tests/test_armv7_accessfix_simulation.py
+
       - name: Run unit tests for both flavors
         env:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
