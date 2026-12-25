@@ -9,13 +9,15 @@ import java.io.FileOutputStream
 import java.util.UUID
 
 /**
- * The mother local gate office.
+ * The retired mother local gate office core.
  *
- * This office lives inside the mother AGT app and is reached
- * through the mother phone existing tunnel door. Cloudflare is
- * used only for Tunnel and DNS management through the injected
- * provisioner. There is no hosted activation service, no hosted
- * registry and no extra activation hostname in this road.
+ * Delivered Universal builds never run this office and never
+ * ask the owner for a secret. Automatic provisioning rides
+ * the jobs intake to the Phoenix provisioner, Cloudflare
+ * carrying Tunnel and DNS only with no Worker in the road,
+ * and FleetProvisioning is the live wire contract. This core
+ * stays compiling, unused, with its fake seam tests, until a
+ * later cleanup removes it whole.
  *
  * The registry is one app private JSON file on the mother
  * phone. It holds the claimed family, active and revoked

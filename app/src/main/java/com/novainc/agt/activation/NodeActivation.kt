@@ -5,33 +5,25 @@ import java.security.MessageDigest
 import java.util.Base64
 
 /**
- * Node self activation, the pure protocol half.
+ * Node identity and fleet enrollment shapes shared by the
+ * automatic provisioning road in FleetProvisioning and the
+ * scan and approve enrollment code in FleetEnrollment.
  *
- * A fresh phone used to wait on Phoenix for its Firebase key,
- * because the key was minted on another machine by a keeper that
- * knew one device id, and every install shared one baked tunnel
- * token and hostname. This protocol ends both waits. The node
- * signs a registration request with the Ed25519 identity it
- * generated on device, proves family membership with a signed
- * invite from an active family node or a family approval of its
- * pending registration, and the mother gate office answers with a
- * short lived Firebase token for this node alone, this node's
- * own tunnel token, and this node's own family dashboard
- * hostname. Renewal is the same signed request, so the Firebase
- * key refreshes itself for the life of the node.
+ * A fresh phone proves family membership with a signed invite
+ * from the mother phone, and the Phoenix provisioner answers
+ * through the jobs intake with a short lived Firebase token
+ * for this node alone, this node own tunnel token, and this
+ * node own family dashboard hostname, sealed to the node
+ * credential key. Renewal is the same signed request, so the
+ * Firebase key refreshes itself for the life of the node.
+ * Nobody enters a secret on any phone: scan and approve is
+ * the whole owner step, and no credential that can mint keys
+ * or create tunnels ships in the app.
  *
- * Nothing secret is baked into the app for this road. The phone
- * learns the mother public key from the enrollment code, stores
- * it, and verifies every answer against it, nonce echo and
- * secret hashes included, before a single value is stored. The
- * Firebase service account and the Cloudflare API token live
- * encrypted on the mother phone alone, so extracting the APK
- * yields no credential that can mint keys or create tunnels.
- *
- * The canonical bytes here match MotherGateOffice.kt line for
- * line. Fixed field lines,
- * never JSON, so the two sides cannot drift on escaping or key
- * order. The unit tests pin the exact strings on both sides.
+ * The request and answer shapes below are the enrollment and
+ * bundle vocabulary the runtime applies. The live wire
+ * contract is FleetProvisioning, whose canonical lines the
+ * unit tests pin exactly.
  */
 object NodeActivation {
     const val REQUEST_SCHEME = "AGT_NODE_ACTIVATION_1"
@@ -57,9 +49,9 @@ object NodeActivation {
     private val HEX64 = Regex("^[0-9a-f]{64}$")
     private val NODE_HOSTNAME = Regex("^agt-[0-9a-f]{12,60}\\.novamail\\.store$")
 
-    /** Where this node stands with the mother gate office. DORMANT is the
-     * honest state of a build that carries no mother public key
-     * yet: the legacy roads carry the phone exactly as before. */
+    /** Where this node stands with automatic provisioning.
+     * DORMANT is the honest state before enrollment is stored:
+     * scan an enrollment code is the one owner step. */
     enum class State { DORMANT, REGISTERING, PENDING, ACTIVE, ERROR }
 
     /** The fingerprint names the node by its public key, the same
@@ -74,10 +66,11 @@ object NodeActivation {
             .joinToString("") { "%02x".format(it) }
 
     /** The short label this fingerprint earns, and the family
-     * dashboard hostname built from it. The mother gate office confirms the
-     * label is unclaimed and may lengthen it on the rare
-     * collision, so the stored hostname from the answer is the
-     * truth and this derivation is the expectation. */
+     * dashboard hostname built from it. The provisioner
+     * confirms the label is unclaimed and may lengthen it on
+     * the rare collision, so the stored hostname from the
+     * answer is the truth and this derivation is the
+     * expectation. */
     fun labelForFingerprint(fingerprint: String, length: Int = 12): String =
         "agt-" + fingerprint.take(length)
 
@@ -138,8 +131,8 @@ object NodeActivation {
 
     /** A family invite, signed by an active family node. The
      * invitee fingerprint may be empty for a code shown before
-     * the fresh node exists, and the mother gate office still burns the
-     * nonce after one use either way. */
+     * the fresh node exists, and the provisioner still burns
+     * the nonce after one use either way. */
     data class Invite(
         val familyId: String,
         val inviterFingerprint: String,
@@ -147,10 +140,9 @@ object NodeActivation {
         val expiresAtSec: Long,
         val nonce: String,
         val signatureB64: String = "",
-        /** Presented signer public key. The mother gate office trusts it
-         * only when its hash equals the pinned mother
-         * fingerprint, so no key value is copied by hand
-         * into mother gate config. */
+        /** Presented signer public key. It is trusted only
+         * when its hash equals the pinned mother fingerprint,
+         * so no key value is copied by hand anywhere. */
         val inviterPublicKeyB64: String = ""
     ) {
         fun canonical(): String = listOf(
@@ -191,9 +183,10 @@ object NodeActivation {
         issuedAtSec.toString()
     ).joinToString("\n")
 
-    /** The mother gate office answer, as parsed from the wire. Secret fields
-     * are present only on an active answer, and the tunnel token
-     * only when this node asked for it. */
+    /** One verified provisioning bundle, ready for the runtime
+     * to apply. Secret fields are present only on an active
+     * answer, and the tunnel token only when this node asked
+     * for it. */
     data class Answer(
         val status: String,
         val familyId: String?,
@@ -239,11 +232,13 @@ object NodeActivation {
         data class Refused(val refusal: Refusal) : Verdict()
     }
 
-    /** Verify one answer end to end before anything is stored:
-     * mother signature, this node, this request nonce, hostname
-     * shape, and a Firebase key that is present and alive on an
-     * active answer. The mother gate office public key is the raw 32 byte
-     * form, base64, exactly as baked in the build config. */
+    /** Verify one legacy shaped answer end to end before
+     * anything is stored: signer signature, this node, this
+     * request nonce, hostname shape, and a Firebase key that
+     * is present and alive on an active answer. The live
+     * provisioning road verifies through
+     * FleetProvisioning.verifyAndOpen; this stays for the
+     * bundle vocabulary and its tests. */
     fun verifyAnswer(
         answer: Answer,
         motherPublicKeyB64: String,

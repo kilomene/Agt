@@ -25,15 +25,18 @@ import java.util.concurrent.TimeUnit
  * Realtime Database REST API. Firebase is presence and doorbell only,
  * never the database of record: Supabase Postgres stays the truth.
  *
- * Auth: the app uses a Firebase custom token that Phoenix mints with the
- * service account and delivers as a signed Supabase job (kind
- * firebase_token). The job verifies against the Phoenix public key
- * baked into the build, so the token lands on its own with no pairing
- * and nothing for the owner to set up. Until it arrives the leg
- * reports NOT_CONFIGURED and the doorbell falls back to the poll.
+ * Auth: the app uses a Firebase custom token for this node
+ * alone. Automatic provisioning delivers it Phoenix signed and
+ * sealed to this phone credential key after scan and approve
+ * enrollment, and the activation loop renews it the same way
+ * before it dies. A legacy signed Supabase job (kind
+ * firebase_token) can still land one, verified against the
+ * Phoenix public key baked into the build. Nobody enters a
+ * secret on the phone. Until a token arrives the leg reports
+ * NOT_CONFIGURED and the doorbell falls back to the poll.
  *
- * A custom token dies 1 hour after it is minted. Phoenix runs an
- * always-on keeper that sends a fresh token well before that, and
+ * A custom token dies 1 hour after it is minted. The
+ * provisioning loop asks for a fresh one well before that, and
  * JobEngine pokes refreshNow() the moment a new token is saved, so
  * the leg applies it instantly. A stored token whose own expiry has
  * passed is treated as no token at all: the leg waits for the fresh

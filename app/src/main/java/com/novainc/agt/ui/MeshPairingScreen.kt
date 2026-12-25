@@ -38,8 +38,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,20 +46,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -88,21 +81,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Join fleet, inside Extension and Settings. The mother phone
- * stands separate with its own tunnel and address. The mother
- * gate office runs locally inside the mother AGT and fleet
- * phones reach it through the mother phone own tunnel. Every
- * fleet phone joins under its own identity and gets its own
- * tunnel, its own address and its own Firebase key from that
- * local gate office. There is no hosted activation service.
- * No fleet phone ever shares the mother subdomain.
- *
- * The road on screen: the joining phone shows its code, the
- * mother phone scans it and confirms family trust, the mother
- * phone then shows a one time enrollment code bound to that
- * joining phone, and the joining phone scans that code and
- * confirms the mother fingerprint. Only then is the invite
- * stored and activation asked to run.
+ * Join fleet, inside Extension and Settings. Scan and approve
+ * is the whole owner step. The mother phone scans the joining
+ * phone code, confirms family trust, and shows back a one
+ * time enrollment code bound to that joining phone. The
+ * joining phone scans that code and confirms the mother
+ * fingerprint. Provisioning then runs automatically through
+ * the Phoenix provisioner: this phone gets its own Cloudflare
+ * tunnel and DNS record, Cloudflare carrying Tunnel and DNS
+ * only, its own Firebase key sealed to this phone alone, and
+ * NovaBase stays live inside the app. Nobody enters a secret
+ * on any phone, and no fleet phone ever shares the mother
+ * subdomain, tunnel or address.
  *
  * The strict rule of this screen: AGT family pairing codes and
  * AGT Join fleet enrollment codes are the only codes it reads.
@@ -252,8 +242,6 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
                 expectedHostname = expectedHostname,
                 enrolled = !settingsNow.activationInvite.isNullOrBlank(),
                 gateReady = runtime.activation.gateReady(),
-                canMint = canMint,
-                mintFamilyId = mintFamilyId,
                 runtime = runtime,
                 onShow = { step = PairingStep.Show },
                 onScan = { step = PairingStep.Scan },
@@ -288,29 +276,24 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
                                 peerName = "This phone",
                                 trust = MeshTrustLevel.FAMILY,
                                 message =
-                                    "Enrollment accepted. The " +
-                                        "mother public key from " +
-                                        "the code is stored on " +
-                                        "this phone, and this " +
-                                        "phone is registering " +
-                                        "with the mother gate " +
-                                        "office through the " +
-                                        "mother phone own tunnel " +
-                                        "for its own tunnel, " +
-                                        "address and Firebase " +
-                                        "key. Its own address " +
-                                        "will be " +
-                                        expectedHostname + ". It " +
-                                        "never uses the mother " +
-                                        "phone address. If the " +
-                                        "mother phone is offline, " +
-                                        "this phone keeps " +
-                                        "retrying on its own. If " +
-                                        "the ten minutes pass " +
-                                        "before the mother phone " +
-                                        "answers, scan a fresh " +
-                                        "code from the mother " +
-                                        "phone.",
+                                    "Enrollment accepted. " +
+                                        "Automatic provisioning " +
+                                        "is running: Phoenix " +
+                                        "links this phone own " +
+                                        "Cloudflare tunnel and " +
+                                        "DNS record and its own " +
+                                        "Firebase key, sealed to " +
+                                        "this phone alone. Its " +
+                                        "own address will be " +
+                                        expectedHostname + ". " +
+                                        "NovaBase stays live " +
+                                        "inside the app. That " +
+                                        "scan and approval was " +
+                                        "the only step. No " +
+                                        "secrets to enter, and " +
+                                        "this phone never uses " +
+                                        "the mother phone " +
+                                        "address.",
                                 saved = true
                             )
                         }
@@ -346,15 +329,20 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
                                     "to that phone now. It works " +
                                     "once, only for that phone, " +
                                     "for ten minutes. That phone " +
-                                    "learns the mother public " +
-                                    "key from the code, then " +
-                                    "registers with the mother " +
-                                    "gate office through this " +
-                                    "phone own tunnel and gets " +
-                                    "its own tunnel, its own " +
-                                    "address and its own " +
-                                    "Firebase key. It never " +
-                                    "shares this phone address."
+                                    "scans it, confirms this " +
+                                    "mother fingerprint, and " +
+                                    "provisioning then runs " +
+                                    "automatically: its own " +
+                                    "Cloudflare tunnel and DNS " +
+                                    "record, its own address " +
+                                    "and its own Firebase key, " +
+                                    "sealed to that phone " +
+                                    "alone. Scan and approve " +
+                                    "is the only step. No " +
+                                    "secrets are entered on " +
+                                    "either phone, and it " +
+                                    "never shares this phone " +
+                                    "address."
                             outcome.saved && canMint &&
                                 trust != MeshTrustLevel.FAMILY ->
                                 " No enrollment code was made, " +
@@ -401,8 +389,6 @@ private fun PairingHome(
     expectedHostname: String,
     enrolled: Boolean,
     gateReady: Boolean,
-    canMint: Boolean,
-    mintFamilyId: String,
     runtime: AgtRuntime,
     onShow: () -> Unit,
     onScan: () -> Unit,
@@ -418,45 +404,50 @@ private fun PairingHome(
         Spacer(Modifier.height(8.dp))
         Text(
             "Create my fleet: this phone becomes the mother " +
-                "for your own fleet. The mother gate office " +
-                "runs locally on the mother phone, inside " +
-                "this app, and fleet phones reach it " +
-                "through the mother phone own tunnel. Your " +
-                "own Cloudflare and Firebase credentials " +
-                "are entered on the mother phone and stored " +
-                "encrypted there. There is no hosted " +
-                "activation account or service to deploy, " +
-                "and no mother token, address or secret " +
-                "rides inside the Universal app. Cloudflare " +
-                "is used only for tunnels and DNS records, " +
-                "so each fleet phone gets its own tunnel " +
-                "and its own address.\n\n" +
+                "for your own fleet. The mother gate stands " +
+                "ready and adding a phone is scan and approve " +
+                "only. Provisioning then runs automatically " +
+                "through Phoenix: each fleet phone gets its " +
+                "own Cloudflare tunnel and its own DNS " +
+                "record, Cloudflare carrying Tunnel and DNS " +
+                "only, plus its own Firebase key sealed to " +
+                "that phone alone. NovaBase stays live inside " +
+                "the app. Nobody enters a secret on any " +
+                "phone, and no mother token, address or " +
+                "secret rides inside the Universal app.\n\n" +
                 "Join existing fleet: scan the mother phone " +
-                "invite. The mother approves this phone, " +
-                "then the mother gate office on the mother " +
-                "phone gives this phone its own agt " +
-                "address, tunnel token and Firebase key, " +
-                "signed with the mother identity. This " +
-                "phone verifies that answer with the mother " +
-                "public key it learned from the enrollment " +
-                "code. The invite code works once and " +
-                "expires. It is never the permanent " +
-                "address.\n\n" +
+                "invite and confirm the mother fingerprint. " +
+                "That approval is the whole step. This phone " +
+                "then receives its own agt address, tunnel " +
+                "token and Firebase key automatically, " +
+                "Phoenix signed and sealed to this phone. " +
+                "The invite code works once and expires. It " +
+                "is never the permanent address.\n\n" +
                 "Standalone this phone only: shell, desk and " +
                 "deployments work on this phone and local " +
                 "network or poll roads. No public subdomain " +
-                "exists until cloud setup is added.\n\n" +
+                "exists until this phone joins a fleet.\n\n" +
                 "Mother is a role the owner chooses, usually " +
                 "the strongest phone. It is not locked to one " +
                 "hardware model. One Universal app serves " +
-                "every fleet phone, with no rebuild per phone.",
+                "every fleet phone, with no rebuild per " +
+                "phone. Owning a fleet under your own " +
+                "accounts comes later with a one time sign " +
+                "in. You will never be asked to paste " +
+                "secrets.",
             color = AgtColors.TextDim,
             fontSize = 13.sp
         )
     }
-    if (motherFlavor || canMint) {
-        Spacer(Modifier.height(14.dp))
-        MotherGateSetupCard(runtime = runtime)
+    Spacer(Modifier.height(14.dp))
+    AgtCard {
+        SectionTitle("AUTOMATIC PROVISIONING")
+        Spacer(Modifier.height(8.dp))
+        Text(
+            runtime.automaticProvisioningStatus(),
+            color = AgtColors.TextPrimary,
+            fontSize = 13.sp
+        )
     }
     Spacer(Modifier.height(14.dp))
     AgtCard {
@@ -477,48 +468,69 @@ private fun PairingHome(
                 ownHostname != null ->
                     "This phone answers as " + ownHostname +
                         " on its own tunnel, with its own " +
-                        "Firebase key. Add another phone by " +
-                        "scanning the code it shows in Join " +
-                        "fleet, then show it the enrollment " +
-                        "code made here."
+                        "Firebase key. Cloudflare Tunnel " +
+                        "and DNS linked. Firebase linked " +
+                        "and renews itself automatically. " +
+                        "NovaBase live. Add another phone " +
+                        "by scanning the code it shows in " +
+                        "Join fleet, then show it the " +
+                        "enrollment code made here. Scan " +
+                        "and approve only."
                 motherFlavor ->
-                    "This mother phone stands separate with " +
-                        "its own tunnel and address. It never " +
-                        "shares them. To add a fleet phone, " +
-                        "open Join fleet on that phone, scan " +
-                        "the code it shows here, confirm " +
-                        "family trust, then show that phone " +
-                        "the one time enrollment code made " +
-                        "here. That phone then gets its own " +
-                        "tunnel, address and Firebase key."
+                    "Mother gate ready. This mother phone " +
+                        "stands separate with its own " +
+                        "tunnel and address. It never " +
+                        "shares them. Cloudflare Tunnel " +
+                        "and DNS linked. Firebase linked. " +
+                        "NovaBase live. To add a fleet " +
+                        "phone, open Join fleet on that " +
+                        "phone, scan the code it shows " +
+                        "here, confirm family trust, then " +
+                        "show that phone the one time " +
+                        "enrollment code made here. " +
+                        "Provisioning then runs " +
+                        "automatically and that phone " +
+                        "gets its own tunnel, address " +
+                        "and Firebase key. No secrets " +
+                        "to enter on either phone."
                 enrolled ->
-                    "The mother phone enrollment code and " +
-                        "the mother public key from it are " +
-                        "stored here. This phone is " +
-                        "registering with the mother gate " +
-                        "office through the mother phone " +
-                        "own tunnel for its own tunnel and " +
-                        "Firebase key. Its own address " +
-                        "will be " + expectedHostname +
-                        ". If the mother phone is offline, " +
-                        "this phone keeps retrying on its " +
-                        "own. If the code life passes " +
-                        "before the mother phone answers, " +
-                        "scan a fresh code from the mother " +
-                        "phone. It never uses the mother " +
-                        "phone tunnel or address."
+                    "Enrollment from the mother phone is " +
+                        "stored here and automatic " +
+                        "provisioning is running. Phoenix " +
+                        "is linking this phone own " +
+                        "Cloudflare tunnel and DNS record " +
+                        "and its own Firebase key, sealed " +
+                        "to this phone alone. Its own " +
+                        "address will be " +
+                        expectedHostname + ". NovaBase " +
+                        "stays live inside the app. If " +
+                        "the fleet service cannot be " +
+                        "reached, this phone keeps " +
+                        "retrying on its own. If the code " +
+                        "life passes before provisioning " +
+                        "answers, scan a fresh code from " +
+                        "the mother phone. It never uses " +
+                        "the mother phone tunnel or " +
+                        "address, and no secret needs to " +
+                        "be entered."
                 else ->
                     "Tap Join fleet and show this phone code " +
                         "to the mother phone. The mother " +
                         "phone scans it, confirms family " +
                         "trust, and shows back a one time " +
-                        "enrollment code made only for this " +
-                        "phone. Scan that code here and " +
-                        "confirm the mother fingerprint. " +
-                        "This phone then gets its own " +
-                        "tunnel, its own address " +
+                        "enrollment code made only for " +
+                        "this phone. Scan that code here " +
+                        "and confirm the mother " +
+                        "fingerprint. Provisioning then " +
+                        "runs automatically: this phone " +
+                        "gets its own Cloudflare tunnel " +
+                        "and DNS record, its own address " +
                         expectedHostname + " and its own " +
-                        "Firebase key. It never uses the " +
+                        "Firebase key, sealed to this " +
+                        "phone alone. NovaBase stays " +
+                        "live inside the app. Scan and " +
+                        "approve only. No secrets to " +
+                        "enter, and it never uses the " +
                         "mother phone tunnel or address."
             },
             color = AgtColors.TextDim,
@@ -561,27 +573,17 @@ private fun PairingHome(
         if (!gateReady && ownHostname == null && !motherFlavor) {
             Spacer(Modifier.height(12.dp))
             Text(
-                "Mother gate office: scan an enrollment " +
-                    "code from the mother phone. That code " +
-                    "teaches this phone the mother public " +
-                    "key, and every signed answer from " +
-                    "the gate office verifies against " +
-                    "that stored key. If the mother phone " +
-                    "is offline, joining waits and this " +
-                    "phone keeps retrying. Deployments " +
-                    "already running on fleet phones keep " +
-                    "running through their own tunnels.",
+                "Waiting on scan and approve only: scan an " +
+                    "enrollment code from the mother phone " +
+                    "and confirm the mother fingerprint. " +
+                    "Provisioning then runs automatically. " +
+                    "Mother gate ready, Cloudflare Tunnel " +
+                    "and DNS linked, Firebase linked, " +
+                    "NovaBase live. No secrets to enter.",
                 color = AgtColors.Amber,
                 fontSize = 12.sp
             )
         }
-    }
-    if (canMint) {
-        Spacer(Modifier.height(14.dp))
-        PendingApprovals(
-            runtime = runtime,
-            familyId = mintFamilyId
-        )
     }
     Spacer(Modifier.height(14.dp))
     AgtCard {
@@ -597,15 +599,15 @@ private fun PairingHome(
         )
         SafetyLine(
             "An enrollment code works once, only for the " +
-                "one phone it names. The mother gate " +
-                "office burns it after one use."
+                "one phone it names. The provisioner " +
+                "burns it after one use."
         )
         SafetyLine(
-            "The enrollment code teaches the joining " +
-                "phone the mother public key. Signed " +
-                "answers from the mother gate office " +
-                "verify against that stored key, and " +
-                "there is no hosted activation service."
+            "Provisioning answers are signed by Phoenix " +
+                "and sealed to the joining phone own " +
+                "credential key. A wrong key or a " +
+                "tampered answer is refused and nothing " +
+                "is stored."
         )
         SafetyLine(
             "Scanning joins nothing. You compare the " +
@@ -614,7 +616,8 @@ private fun PairingHome(
         )
         SafetyLine(
             "No code carries a tunnel token, a Firebase " +
-                "key or the mother phone address."
+                "key or the mother phone address, and no " +
+                "secret is entered on any phone."
         )
     }
     if (peers.isNotEmpty()) {
@@ -651,352 +654,6 @@ private fun PairingHome(
     }
 }
 
-/** Mother gate office setup, shown on the mother phone and
- * on a phone that can mint for its fleet. The gate office
- * runs locally inside this app and fleet phones reach it
- * through this phone own tunnel. The owner enters a limited
- * Cloudflare token and the Firebase service account JSON
- * here, on the mother phone. Both are stored encrypted by
- * the runtime and are never displayed back. The fields
- * start empty on every visit, show masked text while
- * typing, and clear as soon as a save finishes, saved or
- * not, so no secret stays on screen. Either field may be
- * left blank to keep the value already saved. */
-@Composable
-private fun MotherGateSetupCard(runtime: AgtRuntime) {
-    var cloudflareToken by remember { mutableStateOf("") }
-    var firebaseJson by remember { mutableStateOf("") }
-    var status by remember {
-        mutableStateOf(
-            "Checking mother gate setup on this phone."
-        )
-    }
-    LaunchedEffect(Unit) {
-        status = withContext(Dispatchers.IO) {
-            runtime.motherGateSetupStatus()
-        }
-    }
-    var note by remember { mutableStateOf("") }
-    var saving by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    AgtCard {
-        SectionTitle("MOTHER GATE OFFICE SETUP")
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "The mother gate office runs locally on this " +
-                "mother phone, inside AGT. Fleet phones " +
-                "reach it through this phone own tunnel " +
-                "to register, renew, wait for approval " +
-                "and be approved. Answers are signed " +
-                "with the mother identity on this phone. " +
-                "There is no hosted activation service.\n\n" +
-                "Enter your own credentials here, on the " +
-                "mother phone only. They are stored " +
-                "encrypted on this phone and never shown " +
-                "again. The Cloudflare token is used " +
-                "only to create each fleet phone own " +
-                "tunnel and DNS record. The Firebase " +
-                "service account is used only to mint " +
-                "each fleet phone own Firebase key. If " +
-                "this mother phone goes offline, " +
-                "deployments already running on fleet " +
-                "phones keep running through their own " +
-                "tunnels. Only new joins and key " +
-                "renewals wait for the mother phone.",
-            color = AgtColors.TextDim,
-            fontSize = 13.sp
-        )
-        Spacer(Modifier.height(12.dp))
-        Text(
-            status,
-            color = AgtColors.TextPrimary,
-            fontSize = 13.sp
-        )
-        Spacer(Modifier.height(14.dp))
-        SecureSecretField(
-            value = cloudflareToken,
-            onChange = { cloudflareToken = it },
-            label = "CLOUDFLARE LIMITED TOKEN",
-            placeholder = "Paste the limited token",
-            singleLine = true
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "Make a limited Cloudflare API token with " +
-                "Tunnel Edit and DNS Edit for " +
-                "novamail.store only. Nothing wider. " +
-                "Leave this blank to keep the token " +
-                "already saved on this phone.",
-            color = AgtColors.TextDim,
-            fontSize = 12.sp
-        )
-        Spacer(Modifier.height(14.dp))
-        SecureSecretField(
-            value = firebaseJson,
-            onChange = { firebaseJson = it },
-            label = "FIREBASE SERVICE ACCOUNT JSON",
-            placeholder = "Paste the whole service account JSON",
-            singleLine = false
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "Paste the whole Firebase service account " +
-                "JSON for your own Firebase project. " +
-                "Leave this blank to keep the service " +
-                "account already saved on this phone.",
-            color = AgtColors.TextDim,
-            fontSize = 12.sp
-        )
-        Spacer(Modifier.height(14.dp))
-        GoldIconButton(
-            IconKind.Check,
-            if (saving) {
-                "Saving on this phone"
-            } else {
-                "Save mother gate secrets"
-            },
-            onClick = {
-                val token = cloudflareToken
-                val json = firebaseJson
-                saving = true
-                note = ""
-                scope.launch {
-                    val saved = withContext(Dispatchers.IO) {
-                        runtime.saveMotherGateSecrets(
-                            token, json
-                        )
-                    }
-                    cloudflareToken = ""
-                    firebaseJson = ""
-                    saving = false
-                    status = withContext(Dispatchers.IO) {
-                        runtime.motherGateSetupStatus()
-                    }
-                    note = if (saved) {
-                        "Saved encrypted on this mother " +
-                            "phone. Both fields were " +
-                            "cleared. Stored values are " +
-                            "never displayed."
-                    } else {
-                        "Not saved. Check the values and " +
-                            "enter them again. Both " +
-                            "fields were cleared so no " +
-                            "secret stays on screen."
-                    }
-                }
-            },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !saving &&
-                (cloudflareToken.isNotBlank() ||
-                    firebaseJson.isNotBlank())
-        )
-        if (note.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            Text(note, color = AgtColors.TextDim, fontSize = 12.sp)
-        }
-    }
-}
-
-/** A masked secret entry field. Text is hidden while
- * typing and pasting, autocorrect stays off, and the
- * caller clears the value as soon as the save finishes.
- * Stored values are never loaded into this field. */
-@Composable
-private fun SecureSecretField(
-    value: String,
-    onChange: (String) -> Unit,
-    label: String,
-    placeholder: String,
-    singleLine: Boolean
-) {
-    Column(Modifier.fillMaxWidth()) {
-        Text(
-            label,
-            color = AgtColors.TextDim,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(Modifier.height(6.dp))
-        BasicTextField(
-            value = value,
-            onValueChange = onChange,
-            singleLine = singleLine,
-            minLines = if (singleLine) 1 else 3,
-            maxLines = if (singleLine) 1 else 6,
-            visualTransformation =
-                PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(
-                autoCorrectEnabled = false,
-                keyboardType = KeyboardType.Password
-            ),
-            textStyle = TextStyle(
-                color = AgtColors.TextPrimary,
-                fontSize = 15.sp
-            ),
-            cursorBrush = SolidColor(AgtColors.Gold),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(AgtColors.SurfaceHigh)
-                .border(
-                    1.dp,
-                    AgtColors.Stroke,
-                    RoundedCornerShape(12.dp)
-                )
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            decorationBox = { inner ->
-                if (value.isEmpty()) {
-                    Text(
-                        placeholder,
-                        color = AgtColors.TextDim,
-                        fontSize = 15.sp
-                    )
-                }
-                inner()
-            }
-        )
-    }
-}
-
-/** Pending registrations the mother phone or an active
- * fleet phone can approve. Shown whenever this phone can
- * mint for the fleet, and it reads the pending list from
- * the mother gate office endpoint through the mother phone
- * own tunnel. On the mother phone that endpoint is the
- * local gate office on this same phone. This is the second
- * road beside the enrollment code: a joining phone that
- * already holds the mother key registers as pending, gets
- * no secrets, and activates itself after approval here.
- * When the mother phone is offline the list cannot load,
- * and deployments already running on fleet phones keep
- * running through their own tunnels meanwhile. */
-@Composable
-private fun PendingApprovals(
-    runtime: AgtRuntime,
-    familyId: String
-) {
-    var pending by remember {
-        mutableStateOf<List<Pair<String, String>>>(emptyList())
-    }
-    var note by remember { mutableStateOf("") }
-    var loaded by remember { mutableStateOf(false) }
-    var refresh by remember { mutableStateOf(0) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(familyId, refresh) {
-        if (familyId.isNotBlank()) {
-            loaded = false
-            pending = withContext(Dispatchers.IO) {
-                runtime.activation.pendingNodes(familyId)
-            }
-            loaded = true
-        }
-    }
-    AgtCard {
-        SectionTitle("WAITING FOR APPROVAL")
-        Spacer(Modifier.height(8.dp))
-        Text(
-            when {
-                familyId.isBlank() ->
-                    "This phone family is not known here " +
-                        "yet, so pending phones cannot be " +
-                        "listed from the mother gate " +
-                        "office. Use the enrollment code " +
-                        "road above."
-                !loaded ->
-                    "Checking the mother gate office " +
-                        "through the mother phone own " +
-                        "tunnel for phones waiting to join."
-                pending.isEmpty() ->
-                    "No phone is waiting for approval " +
-                        "at the mother gate office. If a " +
-                        "phone should be waiting, check " +
-                        "the mother phone is online and " +
-                        "the gate office setup above is " +
-                        "saved, then check again. " +
-                        "Deployments already running on " +
-                        "fleet phones keep running " +
-                        "through their own tunnels while " +
-                        "the mother phone is offline."
-                else ->
-                    "These phones registered with the " +
-                        "mother gate office and wait. " +
-                        "They hold no tunnel, address or " +
-                        "Firebase key until you approve " +
-                        "one. Compare the fingerprint " +
-                        "with that phone screen first. " +
-                        "Approval goes to the local " +
-                        "mother gate office endpoint " +
-                        "through the mother phone own " +
-                        "tunnel."
-            },
-            color = AgtColors.TextDim,
-            fontSize = 13.sp
-        )
-        Spacer(Modifier.height(10.dp))
-        GhostButton(
-            "Check again",
-            onClick = { refresh++ },
-            modifier = Modifier.fillMaxWidth()
-        )
-        for ((fingerprint, deviceId) in pending) {
-            Spacer(Modifier.height(12.dp))
-            Text(
-                deviceId,
-                color = AgtColors.TextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                MeshPairingPayload.fingerprintForEyes(fingerprint)
-                    .take(29),
-                color = AgtColors.TextDim,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace
-            )
-            Spacer(Modifier.height(8.dp))
-            GoldIconButton(
-                IconKind.Check,
-                "Approve this phone",
-                onClick = {
-                    scope.launch {
-                        val ok = withContext(Dispatchers.IO) {
-                            runtime.activation.approveNode(
-                                fingerprint, familyId
-                            )
-                        }
-                        note = if (ok) {
-                            "Approved at the mother gate " +
-                                "office. That phone " +
-                                "activates itself on its " +
-                                "next check, with its own " +
-                                "tunnel, address and " +
-                                "Firebase key."
-                        } else {
-                            "Approval did not land. The " +
-                                "mother phone may be " +
-                                "offline, or the gate " +
-                                "office setup is not saved " +
-                                "yet. Check the mother " +
-                                "phone and try again. " +
-                                "Nothing was approved."
-                        }
-                        if (ok) {
-                            pending = pending.filter {
-                                it.first != fingerprint
-                            }
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-        if (note.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            Text(note, color = AgtColors.TextDim, fontSize = 12.sp)
-        }
-    }
-}
-
 @Composable
 private fun PairingConfirmEnroll(
     code: FleetEnrollment.Code,
@@ -1022,18 +679,17 @@ private fun PairingConfirmEnroll(
                 "about " + (left / 60) + " minutes of life. " +
                 "Nothing is stored yet. Compare the mother " +
                 "fingerprint below with the mother phone " +
-                "screen, then confirm. This phone then " +
-                "stores the mother public key from this " +
-                "code and registers with the mother gate " +
-                "office through the mother phone own " +
-                "tunnel for its own tunnel and Firebase " +
-                "key, verifying every signed answer " +
-                "against that stored mother key. If the " +
-                "mother phone is offline, this phone " +
-                "keeps retrying on its own. Its own " +
-                "address will be " + expectedHostname +
-                ". It never uses the mother phone tunnel " +
-                "or address.",
+                "screen, then confirm. Provisioning then " +
+                "runs automatically: Phoenix links this " +
+                "phone own Cloudflare tunnel and DNS " +
+                "record and its own Firebase key, " +
+                "Phoenix signed and sealed to this " +
+                "phone alone. Its own address will be " +
+                expectedHostname + ". NovaBase stays " +
+                "live inside the app. That confirm is " +
+                "the only step. No secrets to enter, " +
+                "and it never uses the mother phone " +
+                "tunnel or address.",
             color = AgtColors.TextDim,
             fontSize = 13.sp
         )
@@ -1203,12 +859,13 @@ private fun PairingShow(port: MeshPairingPort) {
             SectionTitle("MOTHER FINGERPRINT")
             Spacer(Modifier.height(6.dp))
             Text(
-                "Nothing to copy. The mother gate office " +
-                    "runs on this phone and signs answers " +
-                    "with this mother identity. The " +
+                "Nothing to copy and no secret to enter. " +
+                    "Mother gate ready. Scan and approve " +
+                    "a fleet phone and provisioning runs " +
+                    "automatically through Phoenix. The " +
                     "mother public key rides inside each " +
                     "enrollment code, the joining phone " +
-                    "stores it, and it is trusted only " +
+                    "pins it, and it is trusted only " +
                     "when its hash matches this " +
                     "fingerprint. The private key never " +
                     "leaves this phone, and joining never " +

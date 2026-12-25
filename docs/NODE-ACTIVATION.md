@@ -1,202 +1,242 @@
-# Node activation through the mother gate
+# Node activation, automatic provisioning
 
 ## Why a fresh phone waited
 
-Three facts combined into the wait. The Firebase key was minted
-by a keeper process on another machine, and the own road keeper
-knew exactly one device id and one desk address, so a fresh
-install with a new device id was invisible to it. The Firebase
-leg itself only waited, it never asked. And every install
-carried the same baked tunnel token for the same hostname, so
-two nodes could never both own the public address, and a fresh
-node had no address of its own for anyone to reach.
+Three facts combined into the wait. The Firebase key was
+minted by a keeper process on another machine, and the own
+road keeper knew exactly one device id and one desk
+address, so a fresh install with a new device id was
+invisible to it. The Firebase leg itself only waited, it
+never asked. And every install carried the same baked
+tunnel token for the same hostname, so two nodes could
+never both own the public address, and a fresh node had no
+address of its own for anyone to reach.
 
-## The mother phone is the gate
+An earlier road put a gate office inside the mother phone
+and asked the owner to enter management credentials there.
+That owner step is gone. Nobody enters a secret on any
+phone now.
 
-The Redmi mother phone keeps its own tunnel and address and
-never shares them, and the fleet gate lives inside the mother
-AGT itself. There is no separate activation service, and
-Cloudflare carries Tunnel and DNS only for this road. No
-Cloudflare Worker, no KV, no Workers Routes and no activate
-subdomain take any part in fleet activation, pairing, issuing,
-registry or node traffic. That is the owner law for AGT, and
-the gate was moved into the mother so the fleet road never
-rides a Worker.
+## Scan and approve, then automatic
 
-A joining phone reaches the gate through roads that already
-exist. Its signed activation request goes to the existing
-mother hostname, reaches the Cloudflare edge, rides the
-existing mother tunnel in through cloudflared on the mother
-phone, and lands on the mother AGT local gate endpoint,
-/fleet/activate. The mother is the family trust root. She signs
-one time Join fleet enrollment codes and pending approvals from
-her own key, and every answer the gate gives is signed by the
-mother and verified by the joining phone against the mother
-fingerprint it confirmed during pairing. An invite from any
-other signer is refused as the wrong mother. The mother never
-activates into her own gate, so the gate gives her no hostname,
-no tunnel and no Firebase key, and her own tunnel and address
-stay untouched. Every Universal fleet phone joins under its own
-identity and receives its own tunnel, its own subdomain and its
-own Firebase key.
+The mother phone keeps its own tunnel and address and never
+shares them. Mother gate ready. Cloudflare Tunnel and DNS
+linked. Firebase linked. NovaBase live. Adding a fleet
+phone is scan and approve only:
 
-The fix in one paragraph
+1. The joining phone shows its Join fleet code.
+2. The mother phone scans it, compares the fingerprint and
+   confirms family trust.
+3. The mother phone shows back a one time enrollment code
+   bound to that joining phone, alive ten minutes.
+4. The joining phone scans it, compares the mother
+   fingerprint and confirms.
 
-The mother gate holds the two credentials that must never ship
-in an APK, the Firebase service account and the limited
-Cloudflare API token, both entered in the mother Family setup
-screen and stored encrypted on the mother phone only. A node
-proves identity with the Ed25519 key it generated on device and
-proves family membership with a one time enrollment code from
-the mother, or a mother approval of its pending registration.
-After approval the gate uses the Cloudflare API for management
-only, to create that node own tunnel and its own subdomain DNS
-record under novamail.store, and it mints that node own
-Firebase key. The answer is signed by the mother and verified
-on device before anything is stored. Renewal is the same signed
-request to the mother gate, so the Firebase key refreshes
-itself for the life of the node and no keeper on any other
-machine is in the road. No step needs Phoenix by hand, and no
-step needs anything deployed outside the phones.
+Provisioning then runs automatically through the Phoenix
+provisioner. The joining phone signs a provisioning request
+with the Ed25519 identity it generated on device, presents
+the enrollment invite as family proof, and leaves the
+request as a job in the Supabase jobs intake addressed to
+the provisioner host row, device id agt-fleet-provisioner,
+kind fleet_provision_request. Phoenix checks the signature,
+the invite, the mother fingerprint and the nonce, creates
+that node own Cloudflare tunnel and its own subdomain DNS
+record, and mints that node own Firebase key. Cloudflare
+carries Tunnel and DNS only for AGT. No Cloudflare Worker,
+no KV, no Workers Routes and no activate subdomain take any
+part in fleet provisioning, pairing, issuing, registry or
+node traffic. That is the owner law for AGT. Firebase
+carries presence, wake and the per node key. NovaBase is
+the desk and backend inside the app. Supabase is only the
+intake queue.
 
-## Identity and address
+Phoenix side credentials stay on the Phoenix side. They
+never ship in the APK, are never entered on a phone, and
+are never sent to a fleet phone. A fleet phone receives
+only its own tunnel token, its own hostname and its own
+short lived Firebase key, sealed to itself as below.
+Extracting the APK yields no credential that can mint keys
+or create tunnels.
 
-The node identity is its Ed25519 public key. The fingerprint,
-the SHA256 of the raw public key, names the node in the mother
-local registry, the same rule the mesh layer already speaks.
-The device id stays as the job plane and presence name it
-already is, bound in the registry to exactly one fingerprint,
-so a different key can never claim an existing device id. The
-registry, pending list, used enrollment codes, nonces and
-revocation markers all live in the mother AGT local store.
-Nothing about the fleet registry sits in Cloudflare storage.
+Other people owning a fleet under their own accounts comes
+later, with a one time OAuth sign in. That road is a note
+only today. It will never ask anyone to paste secrets.
+
+## Identity, credential key and address
+
+The node identity is its Ed25519 public key. The
+fingerprint, the SHA256 of the raw public key, names the
+node, the same rule the mesh layer already speaks. The
+device id stays as the job plane and presence name it
+already is, and the provisioner binds it to exactly one
+fingerprint, so a different key can never claim an existing
+device id.
+
+Beside the identity, the phone generates one P256
+credential key and keeps the private half in settings on
+the phone, PKCS8 base64, with the public half SPKI base64.
+Only the public half leaves, inside the signed request.
+The provisioner seals the answer secrets to that public
+key, so the shared jobs table never holds a readable fleet
+secret, and only this phone can open its own bundle.
 
 The family dashboard hostname derives from the fingerprint.
 The label is the letters agt plus the first twelve hex
 characters of the fingerprint, joined as one label under
-novamail.store. The gate checks the label is unclaimed and
-lengthens it on the rare collision. Deployment slugs in the
-node label shape are reserved in the app, and the domain
-reconciler only deletes DNS records that point at the shared
-legacy tunnel, so node records are outside its reach. The
-dashboard owns the hostname, and the intake door answers only
-its signed paths on the same hostname, so one address per node
-carries both doors. The family dashboard address for a node is
-therefore stable for the life of its key and visible in
-telemetry as nodeHostname, with the fingerprint beside it.
+novamail.store. The provisioner checks the label is
+unclaimed and lengthens it on the rare collision. The
+phone refuses any answer whose hostname is not its own
+address in that shape, so an answer can never seat it on
+another node address or the mother address. Deployment
+slugs in the node label shape are reserved in the app, and
+the domain reconciler only deletes DNS records that point
+at the shared legacy tunnel, so node records are outside
+its reach. The dashboard owns the hostname, and the intake
+door answers only its signed paths on the same hostname,
+so one address per node carries both doors.
 
 ## Roads
 
-Activate and renew share one signed request to the mother
-gate. The node signs fixed field lines naming the kind, device
-id, fingerprint, public key, a fresh nonce, the timestamp,
-whether it needs the tunnel token, and the hash of any
-enrollment code it presents. The gate checks the signature,
-that the fingerprint matches the key, that the timestamp is
-inside five minutes, that the nonce was never used, and that
-rate limits hold. An active node gets a fresh Firebase token
-every time and its tunnel token only when it asks, so routine
-renewal does not spray the long lived tunnel credential. A
-fresh node with a valid enrollment code activates in one step.
-A fresh node with nothing registers as pending on the mother,
-receives no secrets, and polls on a minute cadence until the
-mother approves it, then activates itself. Revocation is
-mother signed, ends renewal at once, which ends Firebase
+Activate and renew share one signed request. The payload
+carries v 2, kind, deviceId, fingerprint, publicKey,
+credentialPublicKey, nonce, issuedAt, needTunnelToken,
+motherFingerprint, and invite as an object or null. The
+invite object is exactly FleetEnrollment.inviteJson parsed
+back to JSON. The fleet signature over fixed canonical
+lines rides in the jobs signature column:
+
+AGT_FLEET_PROVISION_1, kind, deviceId, fingerprint,
+publicKey, credentialPublicKey, nonce, issuedAt, need as 1
+or 0, motherFingerprint, inviteHash or a dash, joined with
+newlines. inviteHash is the sha256 hex of
+FleetEnrollment.inviteJson. motherFingerprint is the pinned
+mother fingerprint or a dash when none is pinned yet.
+
+The phone ensures its own hosts row and the provisioner
+hosts row by device id, inserts the job, and persists the
+pending job id and request nonce in settings at once. It
+polls status and result every two seconds, about a hundred
+seconds per round. Queued or claimed reads as automatic
+provisioning running. A restart resumes polling the same
+job from the persisted pointer and never files a duplicate
+request while the pointer stands. Failed clears the
+pointer and says why in plain words, and a dead enrollment
+code clears the stored invite so the phone waits for a
+fresh scan instead of looping. A vanished job clears the
+pointer and the next round files one fresh request.
+
+An active node gets a fresh Firebase token every renewal
+and its tunnel token only when it asks, so routine renewal
+does not spray the long lived tunnel credential. A fresh
+node with a valid enrollment code activates in one step.
+There is no pending approval list on the mother phone any
+more: the scan and approve enrollment is the approval, and
+the provisioner burns the invite nonce after one use.
+Revocation ends renewal at once, which ends Firebase
 access inside the hour, and removes that node own tunnel
-through the limited management token. Its DNS record is never
-deleted by AGT. It stands until the owner personally names the
-exact deletion, and the hostname claim stands marked revoked
-so no other node can take that address.
+on the provisioner side. Its DNS record is never deleted
+by AGT. It stands until the owner personally names the
+exact deletion, and the hostname claim stands marked
+revoked so no other node can take that address.
 
-Every answer is signed by the mother over fixed field lines
-that include the request nonce and the hashes of the secret
-values inside. The phone verifies the signature against the
-mother fingerprint confirmed during pairing, checks the answer
-names this node and echoes this request, checks the hostname
-shape, and checks the Firebase key is present and alive. A
-refused answer stores nothing.
+## The sealed answer
 
-## Credentials
+The job result carries status active, familyId, deviceId,
+fingerprint, hostname, firebaseExpiresAt, nonce, issuedAt,
+sealed ephemeralPublicKey, iv and ciphertext, and
+signature. The Phoenix Ed25519 signature covers fixed
+canonical lines:
 
-The Cloudflare API token is limited to Tunnel Edit and DNS
-Edit on novamail.store, nothing wider, and carries no Workers
-scope of any kind. It is entered by hand in the mother Family
-setup screen, stored encrypted on the mother only, and used
-only for management calls that create a fleet tunnel and a
-fleet DNS record. The Firebase service account is imported in
-the same Family setup screen and stored encrypted on the
-mother only, and the gate mints each fleet phone a short lived
-Firebase custom token for its own uid from it. Where the
-service account has not been imported, the mother mint road
-must be configured on the mother before Firebase keys can be
-issued, and activation waits in plain words until then.
-Neither credential ships in the APK and neither is ever sent
-to a fleet phone. A fleet phone receives only its own tunnel
-token, its own hostname and its own short lived Firebase key.
+AGT_FLEET_PROVISION_ANSWER_1, status, familyId, deviceId,
+fingerprint, hostname, nonce, issuedAt, firebaseExpiresAt,
+and the sha256 hex of ephemeralPublicKey, iv and ciphertext
+joined with dots, lines joined with newlines. The phone
+verifies it against the baked Phoenix trust key.
 
-## When the mother is offline
+The seal is ECDH on P256 between an ephemeral key and the
+phone credential public key, HKDF with SHA256, salt the
+sha256 of AGT_FLEET_CREDENTIALS_1, fingerprint and nonce on
+separate lines, info AGT_FLEET_CREDENTIALS_1, then AES 256
+GCM with additional data fingerprint, deviceId and nonce
+joined by vertical bars. The plaintext JSON carries
+firebaseToken, tunnelToken, tunnelId, hostname, familyId,
+deviceId, fingerprint, nonce and firebaseExpiresAt. The
+phone checks every plaintext field against the signed
+result around it, checks the hostname is its own address,
+the family is the joined family, the nonce echoes its
+request, and the Firebase key is present and still alive.
+A wrong credential key, a tampered ciphertext or a bad
+signature is refused, the pending pointer clears, and
+nothing is stored.
 
-Pairing, approval, activation and Firebase renewal wait while
-the mother phone is offline, because the gate is the mother
-herself. A pending registration stays pending on the mother
-store and a joining phone retries when she returns. Existing
-fleet phones keep working in the meantime. Each one already
-holds its own tunnel, its own subdomain and its own identity,
-so its dashboard, deployments and local work continue without
-the mother. Only the roads that need the mother wait for her
-return.
+## When something is offline
+
+The mother phone is needed only for the scan and approve
+step. After enrollment is stored, provisioning and renewal
+do not wait on her. If the fleet service or the
+provisioner cannot be reached, the phone keeps its pending
+job pointer, says automatic provisioning is retrying in
+plain words, and resumes the same job when the road
+returns. Existing fleet phones keep working meanwhile:
+each holds its own tunnel, subdomain and identity, so
+dashboards, deployments and local work continue. Only a
+new join and a Firebase renewal wait.
 
 ## What ships where
 
-Everything ships in the app. The phone side is the activation
-package, the mother local gate endpoint, the Family setup
-fields for the limited Cloudflare token and the Firebase
-service account import, the settings fields for the node
-tunnel, hostname, family, enrollment code, mother pin and
-spent enrollment nonces, the Join fleet screens in Extension
-and Settings, the runtime wiring that prefers the node tunnel
-over the shared baked tunnel and applies a verified bundle in
-the same moment, and telemetry that reports activation state,
-node hostname and fingerprint with no secret values. Join
-fleet is the primary action on a waiting phone. It shows its
-code to the mother phone, the mother confirms family trust and
-shows back a one time enrollment code bound to that phone, and
-the joining phone compares the mother fingerprint and confirms
-before anything is stored. The mother home in Join fleet also
-lists pending registrations for approval. The provisioning
-folder holds documentation only, provisioning/README.md, with
-the credential shape and the Firebase rules the gate assumes.
-There is no server code in this repo for activation and
-nothing to deploy.
+The phone side is the activation package:
+FleetEnrollment for the scan and approve code,
+FleetProvisioning for the canonical lines, credential key
+and sealed answer, and NodeActivationClient for the jobs
+intake transport, pending job resume and renewal loop. The
+settings fields hold the node tunnel, hostname, family,
+enrollment invite, mother pin, spent enrollment nonces,
+the credential key pair, and the pending provisioning job
+id and nonce. Join fleet and Settings show the automatic
+status and the scan and approve road only. There is no
+secret entry field, no pending approvals list, and no
+fleet endpoint on the mother phone: the old fleet paths
+answer plain and closed. The retired mother local gate
+core stays compiling unused with its fake seam tests until
+a later cleanup removes it whole. The provisioning folder
+holds documentation only, provisioning/README.md, with the
+wire contract and the Firebase rules the mint assumes.
+Telemetry reports activation state, node hostname and
+fingerprint with no secret values.
 
 ## Rollout, additive at every step
 
-A mother build with no Family setup credentials keeps the gate
-closed and names that in plain words, and every current road
-carries the live phone exactly as before, while Join fleet
-pairing and enrollment codes already work phone to phone.
-Entering the limited token and importing the Firebase service
-account in mother Family setup is the deliberate switch. The
-mother phone does not activate and needs no enrollment code.
-Fleet phones join by enrollment code or mother approval. The
-keeper then retires for activated nodes, because renewal runs
-through the mother gate. Nothing is removed until the new road
-is proven live, per the advance only rule.
+A phone with no enrollment stored stays dormant and names
+the one owner step, scan an enrollment code. Every current
+road carries an already active phone exactly as before,
+and its next renewal simply rides the automatic road. The
+mother phone does not activate and needs no enrollment
+code. Fleet phones join by scan and approve enrollment
+only. Nothing about the mother own tunnel, address or
+deployments changes, and delivery of this road is the
+Universal build. The keeper then retires for activated
+nodes, because renewal runs through the provisioner.
 
 ## Limits stated plainly
 
-The gate answers only while the mother phone is awake and her
-tunnel is up, so a first pairing and every Firebase renewal
-depend on the mother being reachable. That is the honest price
-of keeping fleet issuing inside the family and off any Worker,
-and existing fleet phones are built to ride through a mother
-outage on their own tunnels. Deployment hostnames still ride
-the shared tunnel and the domain reconciler. Moving deployment
-routes onto each node own tunnel needs a signed routes sync
-with the mother gate, which is designed for but not built
-here. Firebase database rules must scope each node to its own
-presence subtree by uid, as provisioning/README.md states, and
-the live rules were not read or changed in this work. A
-reinstall mints a new key and a new device id, so it is a new
-node and joins again by enrollment code or mother approval.
-That is the honest shape of key based identity.
+Provisioning and renewal need the jobs intake reachable
+and the Phoenix provisioner claiming its queue. That is
+the honest price of keeping management credentials off
+every phone and off any Worker, and existing fleet phones
+ride through an outage on their own tunnels. The intake
+row policies must let the baked anon key ensure hosts rows
+by device id, insert a job for the provisioner host, and
+read that job status and result back. The request and
+answer signatures, the invite burn and the seal are what
+make that open intake safe: an unsigned or replayed
+request issues nothing, and a readable secret never sits
+in the table. Deployment hostnames still ride the shared
+tunnel and the domain reconciler. Moving deployment routes
+onto each node own tunnel needs a signed routes sync,
+designed for but not built here. Firebase database rules
+must scope each node to its own presence subtree by uid,
+as provisioning/README.md states, and the live rules were
+not read or changed in this work. A reinstall mints a new
+key and a new device id, so it is a new node and joins
+again by scan and approve. That is the honest shape of key
+based identity.

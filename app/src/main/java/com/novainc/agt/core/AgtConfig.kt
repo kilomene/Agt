@@ -41,22 +41,15 @@ object AgtConfig {
     // TunnelIdentity. A Universal node answers only as its own
     // activated node hostname, or waits with no hostname.
     const val TUNNEL_HOSTNAME = "termux.novamail.store"
-    // Node activation through the mother gate office. The
-    // gate office runs inside the mother AGT and fleet
-    // phones reach it through the existing mother tunnel
-    // at this hostname. The client appends the fleet
-    // paths for activate, renew, approve, pending and
-    // revoke. There is no hosted activation service and
-    // no separate activation address to set up. The
-    // mother signs every answer with the mother identity.
-    // A fleet phone learns the mother public key from
-    // its enrollment code, stores it in settings, and
-    // verifies every answer against that stored key.
-    // The Cloudflare limited token and the Firebase
-    // service account are entered on the mother phone
-    // and stored encrypted there. They never ship in
-    // the APK and no mother public key ships in it.
-    const val ACTIVATION_BASE_URL = "https://agt.novamail.store"
+    // Automatic fleet provisioning rides the Supabase jobs
+    // intake above to the Phoenix provisioner host row.
+    // There is no activation address on the mother phone and
+    // no secret for the owner to enter anywhere. Cloudflare
+    // carries Tunnel and DNS only for AGT fleet work, with
+    // no Worker in the provisioning, pairing, issuing,
+    // registry or node traffic road. Answers are Phoenix
+    // signed and sealed to the node credential key, verified
+    // against PHOENIX_PUBLIC_KEY before anything is stored.
     // The arm64 Linux bootstrap ships inside the APK as a
     // single asset (the armv7 pack downloads, see the signed
     // manifest below):

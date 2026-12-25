@@ -10,16 +10,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
-import java.security.KeyPairGenerator
-import java.security.Signature
-import java.util.Base64
 
 /**
- * Socket free proof of the mother local gate office. The
- * provisioner and Firebase minter are mocks, so no Cloudflare
- * or Firebase call leaves the test. The signed request and
- * invite shapes are the exact shapes the fleet phone client
- * already sends.
+ * Socket free proof of the retired mother local gate core,
+ * kept compiling with fake provisioner and minter seams. The
+ * delivered Universal road provisions automatically through
+ * the Phoenix provisioner and never runs this office or asks
+ * the owner for a secret. FleetProvisioningTest pins the
+ * live wire contract.
  */
 class MotherGateOfficeTest {
 
@@ -715,69 +713,4 @@ class MotherGateOfficeTest {
         assertEquals(404, unknown.first)
     }
 
-    @Test
-    fun firebaseMinterSignsCustomTokenClaims() {
-        val keyPair = KeyPairGenerator.getInstance("RSA")
-            .apply { initialize(2048) }
-            .generateKeyPair()
-        val privateKeyPem = "-----BEGIN PRIVATE KEY-----\n" +
-            Base64.getMimeEncoder(64, "\n".toByteArray())
-                .encodeToString(keyPair.private.encoded) +
-            "\n-----END PRIVATE KEY-----\n"
-        val serviceAccount = JsonObject().apply {
-            addProperty(
-                "client_email",
-                "fleet@example.iam.gserviceaccount.com"
-            )
-            addProperty("private_key", privateKeyPem)
-        }.toString()
-        val joining = node(15)
-        val minter = FirebaseServiceAccountMinter { name ->
-            assertEquals("firebase-service-account", name)
-            serviceAccount
-        }
-        val minted = minter.mint(
-            deviceId = joining.deviceId,
-            familyId = familyId,
-            fingerprint = joining.fingerprint,
-            nowSec = nowSec
-        )
-        assertEquals(nowSec + 3600, minted.expiresAtSec)
-        val parts = minted.token.split(".")
-        assertEquals(3, parts.size)
-        val header = json(
-            String(
-                Base64.getUrlDecoder().decode(parts[0]),
-                Charsets.UTF_8
-            )
-        )
-        assertEquals("RS256", header.get("alg").asString)
-        val payload = json(
-            String(
-                Base64.getUrlDecoder().decode(parts[1]),
-                Charsets.UTF_8
-            )
-        )
-        assertEquals(joining.deviceId, payload.get("uid").asString)
-        assertEquals(nowSec, payload.get("iat").asLong)
-        assertEquals(nowSec + 3600, payload.get("exp").asLong)
-        val claims = payload.getAsJsonObject("claims")
-        assertTrue(claims.get("agt").asBoolean)
-        assertEquals(familyId, claims.get("family").asString)
-        assertEquals(
-            joining.fingerprint,
-            claims.get("node").asString
-        )
-        val verifier = Signature.getInstance("SHA256withRSA")
-        verifier.initVerify(keyPair.public)
-        verifier.update(
-            (parts[0] + "." + parts[1]).toByteArray(Charsets.UTF_8)
-        )
-        assertTrue(
-            verifier.verify(
-                Base64.getUrlDecoder().decode(parts[2])
-            )
-        )
-        assertFalse(minted.token.contains("PRIVATE KEY"))
-    }
 }

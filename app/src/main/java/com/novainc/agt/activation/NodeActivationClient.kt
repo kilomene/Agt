@@ -3,10 +3,12 @@ package com.novainc.agt.activation
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.novainc.agt.BuildConfig
 import com.novainc.agt.agent.DeviceIdentity
 import com.novainc.agt.core.AgtConfig
 import com.novainc.agt.core.AgtSettings
 import com.novainc.agt.core.AgtStore
+import com.novainc.agt.core.BuildGuard
 import com.novainc.agt.legs.FirebaseLeg
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,32 +26,36 @@ import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
 /**
- * The activation loop: this node registering and renewing
- * itself with the mother gate office.
+ * The automatic provisioning loop: this node registering and
+ * renewing itself with the Phoenix provisioner.
  *
- * The gate office runs inside the mother AGT. Fleet phones
- * reach it through the existing mother tunnel at
- * AgtConfig.ACTIVATION_BASE_URL under the fleet paths for
- * activate, renew, approve and pending. There is no hosted
- * activation service in the road.
+ * Nobody enters a secret on any phone. The owner step is scan
+ * and approve only: the mother phone scans the joining phone
+ * code, confirms family trust, and shows back a one time
+ * enrollment code bound to that phone. The joining phone
+ * scans it, confirms the mother fingerprint, and from there
+ * everything is automatic. This client signs a provisioning
+ * request with the fleet identity, leaves it as a job for the
+ * provisioner host row in the Supabase jobs intake, and polls
+ * that same job until Phoenix answers. Phoenix links this
+ * node own Cloudflare tunnel and DNS record, Cloudflare
+ * carrying Tunnel and DNS only with no Worker in the road,
+ * mints this node own Firebase key, and seals both secrets to
+ * the P256 credential key this phone generated once. The
+ * answer is Phoenix signed, and nothing is stored until the
+ * signature, the seal and every field check pass. Renewal is
+ * the same signed request, so the Firebase key refreshes
+ * itself for the life of the node.
  *
- * On a fresh phone the loop presents the stored family
- * invite from the enrollment code the owner confirmed. That
- * code also teaches this phone the mother public key, which
- * is stored in settings. The mother signs every answer with
- * the mother identity, and the answer, carrying the
- * Firebase key, the node tunnel token and the node own
- * hostname, verifies against the stored mother public key
- * before anything is stored. From then on the same loop
- * renews the Firebase key well before it dies, forever.
- *
- * The loop always starts. With no stored mother key it
- * stays dormant and says plainly to scan an enrollment
- * code from the mother phone. When the mother phone is
- * offline it retries on its own and says so plainly, while
- * deployments already running on this phone keep running
- * through its own tunnel. The loop never logs a token
- * value, and a refused answer stores nothing.
+ * The pending job id and request nonce persist in settings
+ * the moment the job lands, so a restart resumes polling the
+ * same job instead of filing a duplicate request. The loop
+ * always starts. With no enrollment stored it stays dormant
+ * and says plainly to scan an enrollment code. When the
+ * fleet service cannot be reached it retries on its own and
+ * says so plainly, while deployments already running on this
+ * phone keep running through its own tunnel. The loop never
+ * logs a token value, and a refused answer stores nothing.
  */
 class NodeActivationClient(
     private val store: AgtStore,
@@ -68,25 +74,18 @@ class NodeActivationClient(
     )
     val state: StateFlow<NodeActivation.State> = _state
 
-    private val _detail = MutableStateFlow(
-        "Scan an enrollment code from the mother phone " +
-            "in Join fleet. That code teaches this phone " +
-            "the mother public key, and this phone then " +
-            "registers with the mother gate office through " +
-            "the mother phone own tunnel. This phone never " +
-            "uses the mother phone tunnel or address."
-    )
+    private val _detail = MutableStateFlow(DORMANT_DETAIL)
     val detail: StateFlow<String> = _detail
 
     private var loop: Job? = null
     private var loopScope: CoroutineScope? = null
 
-    /** The mother public key this phone trusts for signed
-     * answers: the key stored when the enrollment code was
-     * accepted, or, on a phone enrolled before that field
-     * existed, the inviter key inside the stored invite,
-     * which came from the same enrollment code. Null when
-     * this phone has learned no mother key yet. */
+    /** The mother public key this phone pinned at enrollment,
+     * or, on a phone enrolled before that field existed, the
+     * inviter key inside the stored invite. Used only to pin
+     * which mother a later enrollment code may come from.
+     * Provisioning answers verify against the baked Phoenix
+     * trust key, never against this. */
     private fun storedMotherPublicKey(
         settings: AgtSettings
     ): String? {
@@ -103,43 +102,43 @@ class NodeActivationClient(
         }
     }
 
-    /** True when this phone can actually talk to the mother
-     * gate office and verify its signed answers: this phone
-     * is the mother gate itself, or it holds the stored
-     * mother public key learned from an enrollment code
-     * together with the invite, a pending or enrolled
-     * state, or an active fleet place of its own. The Join
-     * fleet screens read this to name the exact blocker,
-     * scan an enrollment code or wait for the mother
-     * phone, instead of promising an activation that
-     * cannot start. */
+    /** True when automatic provisioning can run or already
+     * stands: this phone is the mother, it already holds its
+     * own fleet place, or an enrollment is stored and the
+     * provisioner road is open. False names the one owner
+     * step left, scan an enrollment code. No secret entry
+     * stands behind this either way. */
     fun gateReady(): Boolean = gateReady(store.loadSettings())
 
     private fun gateReady(settings: AgtSettings): Boolean {
-        if (settings.motherGateEnabled == true) return true
-        if (storedMotherPublicKey(settings) == null) {
-            return false
-        }
+        if (motherSelf(settings)) return true
         val active = !settings.nodeFamilyId.isNullOrBlank() &&
-            NodeActivation.isNodeHostname(
-                settings.nodeTunnelHostname
-            )
+            NodeActivation.isNodeHostname(settings.nodeTunnelHostname)
         return active ||
-            !settings.nodeFamilyId.isNullOrBlank() ||
             !settings.activationInvite.isNullOrBlank() ||
+            !settings.fleetProvisionJobId.isNullOrBlank() ||
             settings.activationState == "enrolled" ||
             settings.activationState == "pending" ||
             settings.activationState == "active"
     }
 
+    /** This phone stands as the mother and does not register
+     * itself as a fleet member: the owner flavor phone, or a
+     * phone carrying the legacy mother role marker. A mother
+     * that already holds a fleet place of its own still
+     * renews below like any fleet phone. */
+    private fun motherSelf(settings: AgtSettings): Boolean =
+        BuildConfig.FLAVOR_NAME == BuildGuard.FLAVOR_REDMI10C ||
+            settings.motherGateEnabled == true
+
     fun fingerprint(): String =
         NodeActivation.fingerprint(identity.publicKeyBytes())
 
-    /** Start the loop. It always starts: dormant with a
-     * plain scan an enrollment code detail until a mother
-     * key is stored, retrying plainly while the mother
-     * phone is offline, and renewing on its own once this
-     * phone stands in the fleet. */
+    /** Start the loop. It always starts: dormant with a plain
+     * scan an enrollment code detail until enrollment is
+     * stored, retrying plainly while the fleet service is
+     * unreachable, and renewing on its own once this phone
+     * stands in the fleet. */
     fun start(scope: CoroutineScope) {
         loopScope = scope
         loop?.cancel()
@@ -153,13 +152,13 @@ class NodeActivationClient(
                 } catch (e: Exception) {
                     _state.value = NodeActivation.State.ERROR
                     _detail.value =
-                        "Mother phone offline or unreachable. " +
-                            "The mother gate office did not " +
-                            "answer, so this phone keeps " +
-                            "retrying on its own. Deployments " +
-                            "already running on this phone " +
-                            "keep running through its own " +
-                            "tunnel."
+                        "Automatic provisioning could not reach " +
+                            "the fleet service just now. This " +
+                            "phone keeps retrying on its own, " +
+                            "and deployments already running " +
+                            "here keep running through its own " +
+                            "tunnel. No secret needs to be " +
+                            "entered."
                     val wait = failureMs
                     failureMs = NodeActivation.nextFailureMs(failureMs)
                     wait
@@ -174,7 +173,7 @@ class NodeActivationClient(
         loop = null
     }
 
-    /** One registration or renewal round. Returns how long the
+    /** One provisioning or renewal round. Returns how long the
      * loop may sleep before the next round. Throws only on
      * transport failure, which the loop turns into backoff. */
     fun runOnce(): Long {
@@ -193,259 +192,473 @@ class NodeActivationClient(
         )
         if (alreadyActive && !needKey && !needTunnel) {
             _state.value = NodeActivation.State.ACTIVE
-            _detail.value =
-                "Active as ${settings.nodeTunnelHostname}. " +
-                    "The Firebase key renews itself."
+            _detail.value = activeDetail(settings.nodeTunnelHostname)
             val expiresAtSec = (expiryMs ?: nowMs) / 1000
             return NodeActivation.activeSleepMs(expiresAtSec, nowMs)
         }
 
-        if (settings.motherGateEnabled == true &&
-            !alreadyActive
-        ) {
-            // This phone is the mother and does not
-            // itself stand in a fleet as a member. The
-            // gate office runs here and fleet phones
-            // reach it through this phone own tunnel,
-            // so this phone never registers with
-            // itself. A phone that is already active in
-            // a fleet and later sets up its own gate
-            // office still renews below with the mother
-            // key it stored at enrollment. The loop
-            // stays awake on a slow check so a settings
-            // change is picked up without a restart.
+        if (motherSelf(settings) && !alreadyActive) {
+            // The mother stands separate with its own tunnel
+            // and address and never registers itself. Adding a
+            // fleet phone is scan and approve only, and the
+            // Phoenix provisioner does the rest automatically.
+            // The loop stays awake on a slow check so a
+            // settings change is picked up without a restart.
             _state.value = NodeActivation.State.ACTIVE
-            _detail.value =
-                "Mother gate office runs on this phone " +
-                    "and answers fleet phones through " +
-                    "this phone own tunnel. Fleet phones " +
-                    "register, renew and wait for " +
-                    "approval here. If this phone goes " +
-                    "offline, deployments already " +
-                    "running on fleet phones keep " +
-                    "running through their own tunnels. " +
-                    "Only new joins and key renewals wait."
+            _detail.value = MOTHER_READY_DETAIL
             return NodeActivation.PENDING_POLL_MS
         }
 
-        val motherPublicKey = storedMotherPublicKey(settings)
-        if (motherPublicKey == null) {
-            // No mother key learned yet, so no signed
-            // answer could ever verify on this phone.
-            // Stay dormant and name the one step that
-            // teaches the key. Nothing is sent anywhere.
-            _state.value = NodeActivation.State.DORMANT
-            _detail.value = if (alreadyActive) {
-                "This phone keeps running on its own " +
-                    "tunnel and its deployments continue " +
-                    "there. Firebase key renewal waits " +
-                    "until the mother public key is " +
-                    "stored from an enrollment code, " +
-                    "because renewal answers are signed " +
-                    "by the mother identity and must " +
-                    "verify before anything is stored."
-            } else {
-                "Scan an enrollment code from the " +
-                    "mother phone in Join fleet. That " +
-                    "code teaches this phone the mother " +
-                    "public key. This phone then " +
-                    "registers with the mother gate " +
-                    "office through the mother phone " +
-                    "own tunnel and verifies every " +
-                    "signed answer with the stored " +
-                    "mother key. Nothing joins until " +
-                    "you confirm the mother fingerprint, " +
-                    "and this phone never uses the " +
-                    "mother phone tunnel or address."
-            }
-            return NodeActivation.PENDING_POLL_MS
-        }
-
+        val pendingJobId = settings.fleetProvisionJobId
+            ?.takeIf { it.isNotBlank() }
+        val pendingNonce = settings.fleetProvisionNonce
+            ?.takeIf { it.isNotBlank() }
         val inviteJson = canonicalInviteJson(settings.activationInvite)
+        val enrolled = inviteJson != null ||
+            settings.activationState == "enrolled" ||
+            settings.activationState == "pending" ||
+            settings.activationState == "active"
+        if (!alreadyActive && !enrolled && pendingJobId == null) {
+            // Nothing enrolled yet, so there is nothing the
+            // provisioner may issue to this phone. Stay dormant
+            // and name the one owner step. Nothing is sent.
+            _state.value = NodeActivation.State.DORMANT
+            _detail.value = DORMANT_DETAIL
+            return NodeActivation.PENDING_POLL_MS
+        }
+
+        if (AgtConfig.SUPABASE_ANON_KEY.isBlank()) {
+            _state.value = NodeActivation.State.ERROR
+            _detail.value =
+                "Automatic provisioning is not configured in " +
+                    "this build, so this phone cannot reach the " +
+                    "fleet service. Deployments already running " +
+                    "here keep running. No secret needs to be " +
+                    "entered."
+            return NodeActivation.PENDING_POLL_MS
+        }
+
+        val credential = ensureCredentialKey(settings)
+
+        if (pendingJobId != null && pendingNonce != null) {
+            // Resume the same job. A restart, a network gap or
+            // a long provisioner queue never files a duplicate
+            // request while this pointer stands.
+            return pollProvisionJob(
+                jobId = pendingJobId,
+                nonce = pendingNonce,
+                settings = settings,
+                credential = credential,
+                inviteJson = inviteJson,
+                needTunnel = needTunnel
+            )
+        }
+
         val nonce = freshNonce()
-        val request = NodeActivation.Request(
+        val request = FleetProvisioning.Request(
             kind = if (alreadyActive) "renew" else "activate",
             deviceId = deviceId(),
             fingerprint = fingerprint(),
             publicKeyB64 = NodeActivation.encode64(identity.publicKeyBytes()),
+            credentialPublicKeyB64 = credential.publicSpkiB64,
             nonce = nonce,
             issuedAtSec = nowMs / 1000,
             needTunnelToken = needTunnel,
-            inviteJson = inviteJson,
-            bootstrap = settings.activationBootstrap?.takeIf { it.isNotBlank() }
+            motherFingerprint = settings.activationMotherFingerprint
+                ?.takeIf { it.isNotBlank() }
+                ?: inviteInviterFingerprint(inviteJson)
+                ?: "-",
+            inviteJson = inviteJson
         )
         val signature = identity.sign(
             request.canonical().toByteArray(Charsets.UTF_8)
         )
-        val body = JsonObject().apply {
-            addProperty("v", 1)
-            addProperty("kind", request.kind)
-            addProperty("deviceId", request.deviceId)
-            addProperty("fingerprint", request.fingerprint)
-            addProperty("publicKey", request.publicKeyB64)
-            addProperty("nonce", request.nonce)
-            addProperty("issuedAt", request.issuedAtSec)
-            addProperty("needTunnelToken", request.needTunnelToken)
-            if (inviteJson != null) {
-                add("invite", JsonParser.parseString(inviteJson))
-            }
-            if (request.bootstrap != null) {
-                addProperty("bootstrap", request.bootstrap)
-            }
-            addProperty("signature", NodeActivation.encode64(signature))
+        _state.value = NodeActivation.State.REGISTERING
+        _detail.value = PROVISIONING_DETAIL
+        val jobId = insertProvisionJob(
+            request,
+            NodeActivation.encode64(signature)
+        )
+        // Persist the pending pointer before polling, so any
+        // death from here resumes this exact job and nonce.
+        store.updateSettings { current ->
+            current.copy(
+                fleetProvisionJobId = jobId,
+                fleetProvisionNonce = nonce
+            )
         }
-        val path = if (request.kind == "renew") {
-            "/fleet/renew"
-        } else {
-            "/fleet/activate"
-        }
-        val httpRequest = Request.Builder()
-            .url(AgtConfig.ACTIVATION_BASE_URL + path)
-            .post(gson.toJson(body).toRequestBody("application/json".toMediaType()))
-            .build()
-        val answer = client.newCall(httpRequest).execute().use { response ->
-            val text = response.body?.string() ?: ""
-            if (!response.isSuccessful) {
-                if (response.code in listOf(502, 503, 504)) {
-                    // The mother tunnel edge answered but
-                    // the mother phone behind it did not.
-                    // That is mother offline, not a
-                    // refusal. Keep the enrollment code,
-                    // say it plainly, and retry.
+        return pollProvisionJob(
+            jobId = jobId,
+            nonce = nonce,
+            settings = settings,
+            credential = credential,
+            inviteJson = inviteJson,
+            needTunnel = needTunnel
+        )
+    }
+
+    /** Poll one provisioning job every two seconds for about
+     * a hundred seconds inside this round. Queued or claimed
+     * reads as automatic provisioning running. Failed clears
+     * the pending pointer and says why in plain words. Done
+     * verifies and opens the sealed answer, and only then
+     * hands the bundle to the runtime. */
+    private fun pollProvisionJob(
+        jobId: String,
+        nonce: String,
+        settings: AgtSettings,
+        credential: FleetProvisioning.CredentialKey,
+        inviteJson: String?,
+        needTunnel: Boolean
+    ): Long {
+        val deadlineMs = System.currentTimeMillis() +
+            FleetProvisioning.POLL_WINDOW_MS
+        while (true) {
+            val row = fetchJob(jobId)
+            val status = row?.get("status")
+                ?.takeIf { it.isJsonPrimitive }?.asString
+            when (
+                FleetProvisioning.pendingAction(jobId, nonce, status)
+            ) {
+                FleetProvisioning.PendingAction.POLL_SAME_JOB -> {
+                    _state.value = NodeActivation.State.PENDING
+                    _detail.value = PROVISIONING_DETAIL
+                    if (System.currentTimeMillis() +
+                        FleetProvisioning.POLL_INTERVAL_MS > deadlineMs
+                    ) {
+                        // Still queued after the window. Sleep
+                        // briefly, then resume polling this same
+                        // job from the persisted pointer.
+                        return RESUME_POLL_MS
+                    }
+                    Thread.sleep(FleetProvisioning.POLL_INTERVAL_MS)
+                }
+                FleetProvisioning.PendingAction.CLEAR_STALE -> {
+                    clearPending()
                     _state.value = NodeActivation.State.ERROR
                     _detail.value =
-                        "Mother phone offline. The mother " +
-                            "gate office cannot be reached " +
-                            "through the mother tunnel right " +
-                            "now, so this phone keeps " +
-                            "retrying on its own. " +
-                            "Deployments already running on " +
-                            "this phone keep running " +
-                            "through its own tunnel."
-                    return NodeActivation.PENDING_POLL_MS
+                        "The automatic provisioning job could " +
+                            "not be found, so this phone will " +
+                            "file a fresh request on its own. " +
+                            "Nothing was stored and no secret " +
+                            "needs to be entered."
+                    return NodeActivation.FAILURE_FIRST_MS
                 }
-                val gateWord = try {
-                    JsonParser.parseString(text).asJsonObject
-                        .get("error")?.asString
-                        ?.filter { it.code in 32..126 }?.take(80)
-                } catch (e: Exception) {
-                    null
-                }
-                val inviteDead = gateWord != null &&
-                    (gateWord.contains("invite") ||
-                        gateWord.contains("enroll") ||
-                        gateWord.contains("mother"))
-                if (inviteDead) {
-                    // A dead enrollment code must not loop
-                    // forever. Clear it, keep the stored
-                    // mother key and fingerprint pin, and
-                    // the next round registers as pending
-                    // for mother approval while the owner
-                    // can also scan a fresh code from
-                    // Join fleet.
-                    try {
-                        store.updateSettings { current ->
-                            current.copy(
-                                activationInvite = null,
-                                activationState = "pending"
-                            )
-                        }
-                    } catch (e: Exception) {
-                    }
-                }
-                _state.value = NodeActivation.State.ERROR
-                _detail.value = "Mother gate office refused" +
-                    (gateWord?.let { ": $it" }
-                        ?: " with HTTP ${response.code}") +
-                    ". Nothing was stored." +
-                    if (inviteDead) {
-                        " Scan a fresh enrollment code from " +
-                            "the mother phone in Join fleet, or " +
-                            "wait for mother approval."
+                FleetProvisioning.PendingAction.CLEAR_FAILED -> {
+                    val error = row?.get("result")
+                        ?.takeIf { it.isJsonObject }?.asJsonObject
+                        ?.get("error")
+                        ?.takeIf { it.isJsonPrimitive }?.asString
+                        ?.filter { it.code in 32..126 }?.trim()
+                        ?.take(160)
+                    val inviteDead = error != null &&
+                        (error.contains("invite", ignoreCase = true) ||
+                            error.contains("enroll", ignoreCase = true) ||
+                            error.contains("expired", ignoreCase = true))
+                    clearPending(clearInvite = inviteDead)
+                    _state.value = NodeActivation.State.ERROR
+                    _detail.value =
+                        "Automatic provisioning failed" +
+                            (error?.takeIf { it.isNotBlank() }
+                                ?.let { ": $it" } ?: "") +
+                            ". Nothing was stored." +
+                            if (inviteDead) {
+                                " Scan a fresh enrollment code " +
+                                    "from the mother phone in " +
+                                    "Join fleet. That scan and " +
+                                    "approval is the only step."
+                            } else {
+                                " This phone will try again on " +
+                                    "its own. No secret needs " +
+                                    "to be entered."
+                            }
+                    return if (inviteDead) {
+                        NodeActivation.PENDING_POLL_MS
                     } else {
-                        ""
+                        NodeActivation.FAILURE_FIRST_MS
                     }
-                return if (inviteDead) {
-                    NodeActivation.PENDING_POLL_MS
-                } else {
-                    NodeActivation.FAILURE_FIRST_MS
                 }
-            }
-            parseAnswer(text)
-        } ?: run {
-            _state.value = NodeActivation.State.ERROR
-            _detail.value =
-                "Mother gate office answer was unreadable. " +
-                    "Nothing was stored."
-            return NodeActivation.FAILURE_FIRST_MS
-        }
-
-        val verdict = NodeActivation.verifyAnswer(
-            answer = answer,
-            motherPublicKeyB64 = motherPublicKey,
-            ownDeviceId = request.deviceId,
-            ownFingerprint = request.fingerprint,
-            requestNonce = nonce,
-            nowMs = System.currentTimeMillis(),
-            expectedFamilyId = inviteFamilyId(inviteJson)
-                ?: settings.nodeFamilyId
-        )
-        return when (verdict) {
-            is NodeActivation.Verdict.Refused -> {
-                _state.value = NodeActivation.State.ERROR
-                _detail.value = verdict.refusal.message
-                NodeActivation.FAILURE_FIRST_MS
-            }
-            is NodeActivation.Verdict.Accepted -> {
-                val accepted = verdict.answer
-                // Cement the mother key this answer just
-                // verified against, so a phone enrolled
-                // before the stored key field existed
-                // keeps verifying renewals from settings
-                // alone after its invite is spent.
-                try {
-                    store.updateSettings { current ->
-                        if (current.activationMotherPublicKey
-                                .isNullOrBlank()
-                        ) {
-                            current.copy(
-                                activationMotherPublicKey =
-                                    motherPublicKey
+                FleetProvisioning.PendingAction.OPEN_RESULT -> {
+                    val result = row?.get("result")
+                        ?.takeIf { it.isJsonObject }?.asJsonObject
+                        ?.let { parseResult(it) }
+                    if (result == null) {
+                        clearPending()
+                        _state.value = NodeActivation.State.ERROR
+                        _detail.value =
+                            "Automatic provisioning answer was " +
+                                "unreadable. Nothing was stored. " +
+                                "This phone will file a fresh " +
+                                "request on its own."
+                        return NodeActivation.FAILURE_FIRST_MS
+                    }
+                    val verdict = FleetProvisioning.verifyAndOpen(
+                        result = result,
+                        phoenixPublicKeyB64 =
+                            AgtConfig.PHOENIX_PUBLIC_KEY,
+                        credentialPrivatePkcs8B64 =
+                            credential.privatePkcs8B64,
+                        ownDeviceId = deviceId(),
+                        ownFingerprint = fingerprint(),
+                        requestNonce = nonce,
+                        expectedFamilyId = inviteFamilyId(inviteJson)
+                            ?: settings.nodeFamilyId,
+                        needTunnelToken = needTunnel,
+                        nowMs = System.currentTimeMillis()
+                    )
+                    return when (verdict) {
+                        is FleetProvisioning.Verdict.Refused -> {
+                            clearPending()
+                            _state.value = NodeActivation.State.ERROR
+                            _detail.value = verdict.message +
+                                " This phone will file a fresh " +
+                                "automatic request on its own."
+                            NodeActivation.FAILURE_FIRST_MS
+                        }
+                        is FleetProvisioning.Verdict.Accepted -> {
+                            val accepted = verdict.answer
+                            clearPending()
+                            recordSpentInviteNonce(
+                                settings.activationInvite
                             )
-                        } else {
-                            current
+                            _state.value = NodeActivation.State.ACTIVE
+                            _detail.value =
+                                activeDetail(accepted.hostname)
+                            onBundle(accepted)
+                            NodeActivation.activeSleepMs(
+                                accepted.firebaseExpiresAtSec,
+                                System.currentTimeMillis()
+                            )
                         }
                     }
-                } catch (e: Exception) {
                 }
-                if (accepted.status == "pending") {
-                    _state.value = NodeActivation.State.PENDING
-                    _detail.value =
-                        "This phone is registered with the " +
-                            "mother gate office and waiting " +
-                            "for mother approval. It " +
-                            "activates itself the moment " +
-                            "approval lands. If the mother " +
-                            "phone goes offline meanwhile, " +
-                            "this phone keeps checking and " +
-                            "deployments already running " +
-                            "here keep running through its " +
-                            "own tunnel."
-                    persistState("pending", accepted.familyId)
-                    NodeActivation.PENDING_POLL_MS
-                } else {
-                    recordSpentInviteNonce(settings.activationInvite)
-                    _state.value = NodeActivation.State.ACTIVE
-                    _detail.value =
-                        "Active as ${accepted.hostname}. " +
-                            "The Firebase key renews itself."
-                    onBundle(accepted)
-                    NodeActivation.activeSleepMs(
-                        accepted.firebaseExpiresAtSec,
-                        System.currentTimeMillis()
-                    )
+                FleetProvisioning.PendingAction.INSERT_NEW -> {
+                    // Unreachable: a job id and nonce are in
+                    // hand here. Treat it as a stale pointer so
+                    // the next round files one clean request.
+                    clearPending()
+                    return NodeActivation.FAILURE_FIRST_MS
                 }
             }
+        }
+    }
+
+    /** This phone credential key, generated once and kept.
+     * A stored pair that no longer parses is replaced before
+     * anything is sent, so the provisioner never seals an
+     * answer to a public key this phone cannot open. */
+    private fun ensureCredentialKey(
+        settings: AgtSettings
+    ): FleetProvisioning.CredentialKey {
+        if (FleetProvisioning.isUsableCredentialKey(
+                settings.fleetCredentialPrivateKey,
+                settings.fleetCredentialPublicKey
+            )
+        ) {
+            return FleetProvisioning.CredentialKey(
+                privatePkcs8B64 = settings.fleetCredentialPrivateKey!!,
+                publicSpkiB64 = settings.fleetCredentialPublicKey!!
+            )
+        }
+        val fresh = FleetProvisioning.generateCredentialKey()
+        store.updateSettings { current ->
+            current.copy(
+                fleetCredentialPrivateKey = fresh.privatePkcs8B64,
+                fleetCredentialPublicKey = fresh.publicSpkiB64
+            )
+        }
+        return fresh
+    }
+
+    private fun clearPending(clearInvite: Boolean = false) {
+        try {
+            store.updateSettings { current ->
+                current.copy(
+                    fleetProvisionJobId = null,
+                    fleetProvisionNonce = null,
+                    activationInvite = if (clearInvite) {
+                        null
+                    } else {
+                        current.activationInvite
+                    },
+                    activationState = if (clearInvite) {
+                        null
+                    } else {
+                        current.activationState
+                    }
+                )
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    /** File one signed provisioning request in the jobs
+     * intake, addressed to the provisioner host row. Both
+     * host rows are ensured by device id first: this phone
+     * own row, and the provisioner row Phoenix claims from.
+     * Returns the job id to poll. */
+    private fun insertProvisionJob(
+        request: FleetProvisioning.Request,
+        signatureB64: String
+    ): String {
+        ensureHost(
+            deviceId = request.deviceId,
+            name = "AGT host ${request.deviceId}",
+            publicKey = identity.publicKeyBase64()
+        )
+        val provisionerHostId = ensureHost(
+            deviceId = FleetProvisioning.PROVISIONER_DEVICE_ID,
+            name = "AGT fleet provisioner",
+            publicKey = null
+        )
+        val body = JsonObject().apply {
+            addProperty("host_id", provisionerHostId)
+            addProperty("kind", FleetProvisioning.JOB_KIND)
+            add("payload", request.payload())
+            addProperty("signature", signatureB64)
+        }
+        val text = supabase(
+            path = "/rest/v1/jobs",
+            method = "POST",
+            body = body,
+            prefer = "return=representation"
+        )
+        val rows = JsonParser.parseString(text).asJsonArray
+        if (rows.size() == 0) {
+            throw IllegalStateException("provisioning job insert returned no row")
+        }
+        return rows[0].asJsonObject.get("id").asString
+    }
+
+    /** Ensure one hosts row by device id and return its id.
+     * An existing row is looked up and returned untouched, so
+     * the provisioner row keeps whatever Phoenix maintains on
+     * it and this phone row keeps its telemetry. Only a
+     * missing row is inserted, with merge duplicates as the
+     * race guard. */
+    private fun ensureHost(
+        deviceId: String,
+        name: String,
+        publicKey: String?
+    ): String {
+        if (DEVICE_ID.matches(deviceId)) {
+            val found = supabase(
+                path = "/rest/v1/hosts?device_id=eq.$deviceId" +
+                    "&select=id",
+                method = "GET",
+                body = null,
+                prefer = null
+            )
+            val rows = JsonParser.parseString(found).asJsonArray
+            if (rows.size() > 0) {
+                return rows[0].asJsonObject.get("id").asString
+            }
+        }
+        val body = JsonObject().apply {
+            addProperty("device_id", deviceId)
+            addProperty("name", name)
+            if (publicKey != null) addProperty("public_key", publicKey)
+        }
+        val text = supabase(
+            path = "/rest/v1/hosts?on_conflict=device_id",
+            method = "POST",
+            body = body,
+            prefer = "resolution=merge-duplicates,return=representation"
+        )
+        val rows = JsonParser.parseString(text).asJsonArray
+        if (rows.size() == 0) {
+            throw IllegalStateException("host ensure returned no row")
+        }
+        return rows[0].asJsonObject.get("id").asString
+    }
+
+    /** One job row by id, status and result only. Null when
+     * the row is gone or the stored id is not a plain id, so
+     * the caller clears the stale pointer and files fresh. */
+    private fun fetchJob(jobId: String): JsonObject? {
+        if (!JOB_ID.matches(jobId)) return null
+        val text = supabase(
+            path = "/rest/v1/jobs?id=eq.$jobId&select=status,result",
+            method = "GET",
+            body = null,
+            prefer = null
+        )
+        val rows = JsonParser.parseString(text).asJsonArray
+        if (rows.size() == 0) return null
+        return rows[0].asJsonObject
+    }
+
+    /** One PostgREST call with the baked anon key. There is
+     * no settings entry and no owner entered key: the anon
+     * key ships from CI and row policies scope what it may
+     * do. A failure throws with the status code only, never
+     * an echoed body, and the loop turns it into backoff. */
+    private fun supabase(
+        path: String,
+        method: String,
+        body: JsonObject?,
+        prefer: String?
+    ): String {
+        val key = AgtConfig.SUPABASE_ANON_KEY
+        val builder = Request.Builder()
+            .url(AgtConfig.SUPABASE_URL + path)
+            .header("apikey", key)
+            .header("Authorization", "Bearer $key")
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json")
+        if (prefer != null) builder.header("Prefer", prefer)
+        when (method) {
+            "POST" -> builder.post(
+                gson.toJson(body ?: JsonObject())
+                    .toRequestBody("application/json".toMediaType())
+            )
+            else -> builder.get()
+        }
+        client.newCall(builder.build()).execute().use { response ->
+            val text = response.body?.string() ?: ""
+            if (!response.isSuccessful) {
+                throw IllegalStateException(
+                    "fleet service HTTP ${response.code}"
+                )
+            }
+            return text
+        }
+    }
+
+    private fun parseResult(obj: JsonObject): FleetProvisioning.Result? {
+        return try {
+            fun string(name: String): String? =
+                obj.get(name)?.takeIf {
+                    it.isJsonPrimitive && it.asJsonPrimitive.isString
+                }?.asString
+            val sealed = obj.get("sealed")
+                ?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+            fun sealedString(name: String): String? =
+                sealed.get(name)?.takeIf {
+                    it.isJsonPrimitive && it.asJsonPrimitive.isString
+                }?.asString
+            FleetProvisioning.Result(
+                status = string("status") ?: return null,
+                familyId = string("familyId"),
+                deviceId = string("deviceId") ?: return null,
+                fingerprint = string("fingerprint") ?: return null,
+                hostname = string("hostname"),
+                firebaseExpiresAtSec = obj.get("firebaseExpiresAt")
+                    ?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
+                nonce = string("nonce") ?: return null,
+                issuedAtSec = obj.get("issuedAt")
+                    ?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
+                sealed = FleetProvisioning.Sealed(
+                    ephemeralPublicKeyB64 =
+                        sealedString("ephemeralPublicKey") ?: return null,
+                    ivB64 = sealedString("iv") ?: return null,
+                    ciphertextB64 =
+                        sealedString("ciphertext") ?: return null
+                ),
+                signatureB64 = string("signature") ?: return null
+            )
+        } catch (e: Exception) {
+            null
         }
     }
 
@@ -483,10 +696,10 @@ class NodeActivationClient(
      * node to present. Returns the invite JSON text, or null
      * when no family is known yet. The mother phone passes its
      * mesh family id as the override, because the mother
-     * stands separate and never registers with its own gate
-     * office. An activated fleet phone passes nothing and
-     * its family stands. The invite lives ten minutes and
-     * burns after one use at the mother gate office. */
+     * stands separate and never registers itself. An activated
+     * fleet phone passes nothing and its family stands. The
+     * invite lives ten minutes and burns after one use at the
+     * provisioner. */
     fun mintInvite(
         inviteeFingerprint: String?,
         familyIdOverride: String? = null
@@ -496,13 +709,12 @@ class NodeActivationClient(
     /** Mint the Join fleet enrollment code this phone shows to
      * one named joining phone. Bound to that phone
      * fingerprint, signed by this phone, alive ten minutes,
-     * spent after one use at the mother gate office. The
-     * code carries this phone public key, so the joining
-     * phone learns and stores the mother public key from
-     * the code itself and verifies every signed answer
-     * against it. Null when the joining fingerprint or the
-     * family is not known, so the screen can say so plainly
-     * instead of showing a code that cannot work. */
+     * spent after one use at the provisioner. The code carries
+     * this phone public key, so the joining phone pins the
+     * mother identity from the code itself. Null when the
+     * joining fingerprint or the family is not known, so the
+     * screen can say so plainly instead of showing a code that
+     * cannot work. */
     fun mintEnrollmentCode(
         inviteeFingerprint: String,
         familyIdOverride: String? = null
@@ -548,13 +760,12 @@ class NodeActivationClient(
     }
 
     /** Accept one enrollment code the owner confirmed. The
-     * invite, the mother fingerprint pin and the mother
-     * public key learned from the code are stored together,
-     * and the activation loop wakes at once to register
-     * with the mother gate office through the mother phone
-     * own tunnel. If the mother phone is offline the loop
-     * keeps retrying plainly. Nothing here borrows the
-     * mother tunnel token or address. */
+     * invite and the mother pin from the code are stored
+     * together, any stale provisioning pointer clears, and
+     * the loop wakes at once to file the automatic
+     * provisioning request. That scan and approval was the
+     * only owner step. Nothing here borrows the mother tunnel
+     * token or address, and no secret is entered. */
     fun acceptEnrollmentCode(raw: String): FleetEnrollment.Result {
         val verdict = previewEnrollmentCode(raw)
         if (verdict !is FleetEnrollment.Result.Accepted) return verdict
@@ -567,7 +778,9 @@ class NodeActivationClient(
                         code.motherFingerprint,
                     activationMotherPublicKey =
                         code.motherPublicKeyB64,
-                    activationState = "enrolled"
+                    activationState = "enrolled",
+                    fleetProvisionJobId = null,
+                    fleetProvisionNonce = null
                 )
             }
         } catch (e: Exception) {
@@ -577,15 +790,13 @@ class NodeActivationClient(
         }
         _state.value = NodeActivation.State.REGISTERING
         _detail.value =
-            "Enrollment accepted. The mother public key " +
-                "from the code is stored on this phone. " +
-                "Registering with the mother gate office " +
-                "through the mother phone own tunnel for " +
-                "this phone own tunnel, address and " +
-                "Firebase key. If the mother phone is " +
-                "offline, this phone keeps retrying on " +
-                "its own and deployments already running " +
-                "here keep running through its own tunnel."
+            "Enrollment accepted. Automatic provisioning is " +
+                "running: Phoenix links this phone own " +
+                "Cloudflare tunnel and DNS record and its own " +
+                "Firebase key, sealed to this phone alone. " +
+                "NovaBase stays live inside the app. That scan " +
+                "and approval was the only step, and no secret " +
+                "needs to be entered."
         loopScope?.let { start(it) }
         return verdict
     }
@@ -629,175 +840,45 @@ class NodeActivationClient(
         null
     }
 
-    /** Approve one pending node by fingerprint, signed by
-     * this node, sent to the mother gate office endpoint
-     * through the mother phone own tunnel. On the mother
-     * phone that request reaches the gate office running
-     * on this same phone. True when the gate office
-     * accepted the approval. The approved phone activates
-     * itself on its next check. */
-    fun approveNode(
-        subjectFingerprint: String,
-        familyIdOverride: String? = null
-    ): Boolean {
-        val familyId = resolveFamilyId(familyIdOverride) ?: return false
-        if (!NodeActivation.isFingerprint(subjectFingerprint)) return false
-        val nonce = freshNonce()
-        val issuedAt = System.currentTimeMillis() / 1000
-        val canonical = NodeActivation.approveCanonical(
-            familyId, fingerprint(), subjectFingerprint, nonce, issuedAt
-        )
-        val body = JsonObject().apply {
-            addProperty("v", 1)
-            addProperty("familyId", familyId)
-            addProperty("approverFingerprint", fingerprint())
-            addProperty(
-                "approverPublicKey",
-                NodeActivation.encode64(identity.publicKeyBytes())
-            )
-            addProperty("subjectFingerprint", subjectFingerprint)
-            addProperty("nonce", nonce)
-            addProperty("issuedAt", issuedAt)
-            addProperty(
-                "signature",
-                NodeActivation.encode64(
-                    identity.sign(canonical.toByteArray(Charsets.UTF_8))
-                )
-            )
-        }
-        return postSimple("/fleet/approve", body)
-    }
-
-    /** The pending registrations waiting at the mother gate
-     * office, read from its endpoint through the mother
-     * phone own tunnel. On the mother phone that is the
-     * local gate office on this same phone. Fingerprints
-     * and device ids only, never secrets. Empty when the
-     * mother phone is offline or no phone is waiting. */
-    fun pendingNodes(
-        familyIdOverride: String? = null
-    ): List<Pair<String, String>> {
-        val familyId = resolveFamilyId(familyIdOverride)
-            ?: return emptyList()
-        val nonce = freshNonce()
-        val issuedAt = System.currentTimeMillis() / 1000
-        val canonical = NodeActivation.pendingCanonical(
-            familyId, fingerprint(), nonce, issuedAt
-        )
-        val body = JsonObject().apply {
-            addProperty("v", 1)
-            addProperty("familyId", familyId)
-            addProperty("requesterFingerprint", fingerprint())
-            addProperty(
-                "requesterPublicKey",
-                NodeActivation.encode64(identity.publicKeyBytes())
-            )
-            addProperty("nonce", nonce)
-            addProperty("issuedAt", issuedAt)
-            addProperty(
-                "signature",
-                NodeActivation.encode64(
-                    identity.sign(canonical.toByteArray(Charsets.UTF_8))
-                )
-            )
-        }
-        return try {
-            val request = Request.Builder()
-                .url(AgtConfig.ACTIVATION_BASE_URL + "/fleet/pending")
-                .post(
-                    gson.toJson(body)
-                        .toRequestBody("application/json".toMediaType())
-                )
-                .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return emptyList()
-                val obj = JsonParser.parseString(response.body?.string() ?: "")
-                    .asJsonObject
-                val pending = obj.getAsJsonArray("pending") ?: return emptyList()
-                pending.mapNotNull { element ->
-                    val entry = element.asJsonObject
-                    val fp = entry.get("fingerprint")?.asString
-                    val id = entry.get("deviceId")?.asString
-                    if (fp != null && id != null) fp to id else null
-                }
-            }
-        } catch (e: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun postSimple(path: String, body: JsonObject): Boolean = try {
-        val request = Request.Builder()
-            .url(AgtConfig.ACTIVATION_BASE_URL + path)
-            .post(gson.toJson(body).toRequestBody("application/json".toMediaType()))
-            .build()
-        client.newCall(request).execute().use { it.isSuccessful }
-    } catch (e: Exception) {
-        false
-    }
-
-    private fun persistState(state: String, familyId: String?) {
+    private fun inviteInviterFingerprint(inviteJson: String?): String? =
         try {
-            store.updateSettings { s ->
-                s.copy(
-                    activationState = state,
-                    nodeFamilyId = familyId ?: s.nodeFamilyId
-                )
+            if (inviteJson.isNullOrBlank()) {
+                null
+            } else {
+                JsonParser.parseString(inviteJson).asJsonObject
+                    .get("inviterFingerprint")?.asString
+                    ?.takeIf { NodeActivation.isFingerprint(it) }
             }
         } catch (e: Exception) {
+            null
         }
-    }
 
-    /** Rebuild a stored invite in one fixed key order and
-     * serialize it once. The request signature binds the
-     * hash of exactly these bytes, and the mother gate
-     * office hashes the invite it received, so both sides
-     * must hash the same text. */
+    /** Rebuild a stored invite through FleetEnrollment, the
+     * one fixed key order both sides hash. The request
+     * signature binds the hash of exactly these bytes, the
+     * payload carries the invite object parsed from them, and
+     * the provisioner hashes FleetEnrollment.inviteJson of
+     * the invite it received, so all three spellings agree. */
     private fun canonicalInviteJson(stored: String?): String? {
         if (stored.isNullOrBlank()) return null
         return try {
             val source = JsonParser.parseString(stored).asJsonObject
-            val obj = JsonObject()
-            obj.addProperty("familyId", source.get("familyId").asString)
-            obj.addProperty(
-                "inviterFingerprint", source.get("inviterFingerprint").asString
-            )
-            source.get("inviterPublicKey")
-                ?.takeIf { !it.isJsonNull }?.let {
-                    obj.addProperty("inviterPublicKey", it.asString)
-                }
-            source.get("inviteeFingerprint")?.takeIf { !it.isJsonNull }?.let {
-                obj.addProperty("inviteeFingerprint", it.asString)
-            }
-            obj.addProperty("expiresAt", source.get("expiresAt").asLong)
-            obj.addProperty("nonce", source.get("nonce").asString)
-            obj.addProperty("signature", source.get("signature").asString)
-            gson.toJson(obj)
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    private fun parseAnswer(text: String): NodeActivation.Answer? {
-        return try {
-            val obj = JsonParser.parseString(text).asJsonObject
             fun string(name: String): String? =
-                obj.get(name)?.takeIf { it.isJsonPrimitive }?.asString
-            NodeActivation.Answer(
-                status = string("status") ?: return null,
-                familyId = string("familyId"),
-                deviceId = string("deviceId") ?: return null,
-                fingerprint = string("fingerprint") ?: return null,
-                hostname = string("hostname"),
-                firebaseToken = string("firebaseToken"),
-                firebaseExpiresAtSec = obj.get("firebaseExpiresAt")
-                    ?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
-                tunnelToken = string("tunnelToken"),
+                source.get(name)?.takeIf {
+                    it.isJsonPrimitive && it.asJsonPrimitive.isString
+                }?.asString
+            val invite = NodeActivation.Invite(
+                familyId = string("familyId") ?: return null,
+                inviterFingerprint =
+                    string("inviterFingerprint") ?: return null,
+                inviteeFingerprint = string("inviteeFingerprint"),
+                expiresAtSec = source.get("expiresAt")?.asLong
+                    ?: return null,
                 nonce = string("nonce") ?: return null,
-                issuedAtSec = obj.get("issuedAt")
-                    ?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
-                signatureB64 = string("signature") ?: return null
+                signatureB64 = string("signature") ?: return null,
+                inviterPublicKeyB64 = string("inviterPublicKey") ?: ""
             )
+            FleetEnrollment.inviteJson(invite)
         } catch (e: Exception) {
             null
         }
@@ -808,5 +889,44 @@ class NodeActivationClient(
         SecureRandom().nextBytes(bytes)
         return NodeActivation.encode64(bytes)
             .replace('+', '-').replace('/', '_').trimEnd('=')
+    }
+
+    companion object {
+        private val JOB_ID = Regex("^[A-Za-z0-9-]{8,64}$")
+        private val DEVICE_ID = Regex("^[A-Za-z0-9._-]{1,80}$")
+
+        /** Sleep between hundred second poll windows while a
+         * provisioning job stays queued. The persisted pointer
+         * makes the next round resume the same job. */
+        private const val RESUME_POLL_MS = 5_000L
+
+        const val DORMANT_DETAIL =
+            "Scan an enrollment code from the mother phone in " +
+                "Join fleet and confirm the mother fingerprint. " +
+                "That scan and approval is the only step. " +
+                "Provisioning then runs automatically: this " +
+                "phone gets its own Cloudflare tunnel and DNS " +
+                "record and its own Firebase key, and NovaBase " +
+                "stays live inside the app. No secrets to enter."
+
+        const val MOTHER_READY_DETAIL =
+            "Mother gate ready. Cloudflare Tunnel and DNS " +
+                "linked. Firebase linked. NovaBase live. Scan " +
+                "and approve a fleet phone to add it, and " +
+                "provisioning then runs automatically. No " +
+                "secrets to enter on this phone."
+
+        const val PROVISIONING_DETAIL =
+            "Automatic provisioning is running. Phoenix is " +
+                "linking this phone own Cloudflare tunnel and " +
+                "DNS record and its own Firebase key, sealed " +
+                "to this phone alone. This phone keeps " +
+                "checking on its own. No secrets to enter."
+
+        fun activeDetail(hostname: String?): String =
+            "Active as $hostname on its own tunnel. " +
+                "Cloudflare Tunnel and DNS linked. Firebase " +
+                "linked and renews itself automatically. " +
+                "NovaBase live."
     }
 }

@@ -17,8 +17,9 @@ import kotlinx.coroutines.launch
  * Real Firebase Cloud Messaging: the push leg of AGT.
  *
  * The app is registered in Firebase project agentlink-84609 (Android app
- * com.novainc.agt). Phoenix sends high priority FCM messages with the
- * project service account (FCM HTTP v1). Two payload shapes:
+ * com.novainc.agt). Phoenix sends high priority FCM messages from
+ * the Phoenix side sender credential (FCM HTTP v1), which never
+ * ships in the app and is never entered on the phone. Two payload shapes:
  *
  * 1. Notification plus data {type: "alert", title, message}: lands as a
  *    high importance phone notification through AlertNotifier, even when

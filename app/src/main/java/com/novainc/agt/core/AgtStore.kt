@@ -297,14 +297,14 @@ data class AgtSettings(
     // files written before activation existed carry none of
     // these fields, and Gson does not apply Kotlin defaults on
     // those files. nodeTunnelToken and nodeTunnelHostname are
-    // this node's own tunnel, issued by the mother gate office
-    // and preferred over the shared baked tunnel the moment
-    // they land. nodeFamilyId names the family this node
-    // activated into. activationInvite holds one signed family
-    // invite waiting to be presented, cleared once active.
-    // activationBootstrap holds the one time bootstrap code for
-    // the very first node, cleared the moment activation lands
-    // so no standing shared secret survives on the phone.
+    // this node's own tunnel, issued by the automatic Phoenix
+    // provisioner and preferred over the shared baked tunnel
+    // the moment they land. nodeFamilyId names the family this
+    // node activated into. activationInvite holds one signed
+    // family invite waiting to be presented, cleared once
+    // active. activationBootstrap is a legacy field from the
+    // first node road, cleared the moment activation lands so
+    // no standing shared secret survives on the phone.
     val nodeTunnelToken: String? = null,
     val nodeTunnelHostname: String? = null,
     val nodeFamilyId: String? = null,
@@ -313,34 +313,52 @@ data class AgtSettings(
     val activationBootstrap: String? = null,
     // The mother phone fingerprint this node pinned at Join
     // fleet. A later enrollment code from any other mother is
-    // refused on this phone before the mother gate office
-    // is even asked. Public identity only, never a secret.
+    // refused on this phone before provisioning is even
+    // asked. Public identity only, never a secret.
     val activationMotherFingerprint: String? = null,
     // The mother public key this node learned from its
-    // enrollment code, raw 32 bytes in base64. The mother
-    // gate office signs activation and renewal answers
-    // with the mother identity, and this stored key is
-    // what those answers verify against. It is learned
-    // from the enrollment code, never shipped in a build.
-    // Public identity only, never a secret. Null until
-    // an enrollment code is accepted on this phone, and
-    // null on settings files written before this field.
+    // enrollment code, raw 32 bytes in base64. It pins the
+    // mother identity this phone enrolled under, so a later
+    // code from another mother is refused here. Provisioning
+    // answers themselves are signed by Phoenix and verified
+    // against the baked Phoenix trust key. Public identity
+    // only, never a secret. Null until an enrollment code is
+    // accepted on this phone, and null on settings files
+    // written before this field.
     val activationMotherPublicKey: String? = null,
     // Enrollment nonces this phone already spent, comma joined
     // and capped by the activation client. A scanned code that
-    // repeats one is refused locally. The mother gate
-    // office burn stays the global replay guard across
-    // phones.
+    // repeats one is refused locally. The provisioner burn
+    // stays the global replay guard across phones.
     val activationUsedInviteNonces: String? = null,
-    // True when this phone is the mother phone and its
-    // local mother gate office is set up, reached by
-    // fleet phones through this phone own tunnel under
-    // the fleet paths. Set when the owner saves the
-    // mother gate secrets on this phone. Null on older
-    // settings files and on phones that never set the
-    // gate office up. The secrets themselves never live
-    // in settings. They stay in the encrypted vault.
+    // Legacy mother role marker from the mother local gate
+    // road. Automatic provisioning needs no owner entered
+    // secret on any phone, so nothing sets this in the
+    // delivered Universal road any more. It only tells the
+    // activation loop this phone already stands as a mother
+    // and must not register itself as a fleet member. Null
+    // on older settings files and on fleet phones.
     val motherGateEnabled: Boolean? = null,
+    // Automatic provisioning credential key, generated once on
+    // this phone. The private half is P256 PKCS8 base64 and
+    // the public half is SPKI base64. The public half rides
+    // inside the signed provisioning request and the Phoenix
+    // provisioner seals this node Firebase token and tunnel
+    // token to it, so the shared jobs table never holds a
+    // readable fleet secret. The private half never leaves
+    // this phone. Null until the first provisioning request
+    // and on settings files written before these fields.
+    val fleetCredentialPrivateKey: String? = null,
+    val fleetCredentialPublicKey: String? = null,
+    // The one provisioning job this phone is waiting on, with
+    // the request nonce it signed. Persisted the moment the
+    // job lands in the jobs intake, so a restart resumes
+    // polling the same job instead of filing a duplicate
+    // request, and the answer nonce check still binds to the
+    // original request. Both clear together when the job
+    // finishes, fails, or vanishes.
+    val fleetProvisionJobId: String? = null,
+    val fleetProvisionNonce: String? = null,
     // Universal APK device profile. deviceProfileSeen turns
     // true when the owner has seen the first launch
     // detection surface on a fresh phone; null on older
