@@ -53,6 +53,7 @@ class ShellSession(
 
     private val keeper = BoundedPump.guardedThread("agt-shell-keeper") {
         var fastDeaths = 0
+        var firstProcess = true
         while (!closed) {
             val startedAt = System.currentTimeMillis()
             var code = -1
@@ -64,7 +65,11 @@ class ShellSession(
                     throw IllegalStateException(initialError)
                 }
                 val current = proc ?: starter().also { proc = it }
-                current.resize(rows, cols)
+                // Birth size already stands on the first
+                // process. Only a keeper replacement needs
+                // the remembered size reapplied.
+                if (!firstProcess) current.resize(rows, cols)
+                firstProcess = false
                 val buf = ByteArray(4096)
                 while (true) {
                     val n = current.inputStream.read(buf)
