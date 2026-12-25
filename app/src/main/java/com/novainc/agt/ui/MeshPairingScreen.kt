@@ -245,7 +245,41 @@ fun MeshPairingScreen(onBack: (() -> Unit)? = null) {
                 runtime = runtime,
                 onShow = { step = PairingStep.Show },
                 onScan = { step = PairingStep.Scan },
-                onScanEnroll = { step = PairingStep.ScanEnroll }
+                onScanEnroll = { step = PairingStep.ScanEnroll },
+                onShowEnrollment = { peer ->
+                    val enrollment = runtime.activation
+                        .mintEnrollmentCode(
+                            peer.fingerprint,
+                            mintFamilyId.takeIf { it.isNotBlank() }
+                        )
+                    step = PairingStep.Done(
+                        peerName = peer.nodeName,
+                        trust = MeshTrustLevel.FAMILY,
+                        message = if (enrollment != null) {
+                            "Step two is ready. Show the fresh " +
+                                "enrollment code below to " +
+                                peer.nodeName + " now. On that " +
+                                "phone open Join fleet, tap Step " +
+                                "two scan enrollment code, scan " +
+                                "this code and confirm this " +
+                                "mother fingerprint. Cloudflare " +
+                                "and Firebase stay Waiting until " +
+                                "that scan is confirmed. Then " +
+                                "provisioning runs automatically " +
+                                "and that phone gets its own " +
+                                "tunnel, address and Firebase " +
+                                "key. The code works once, only " +
+                                "for that phone, for ten minutes."
+                        } else {
+                            "A fresh enrollment code could not " +
+                                "be made here because this phone " +
+                                "family is not known yet. Nothing " +
+                                "was sent anywhere."
+                        },
+                        saved = enrollment != null,
+                        enrollmentCode = enrollment
+                    )
+                }
             )
             is PairingStep.Show -> PairingShow(port = port)
             is PairingStep.Scan -> PairingScan(
@@ -392,7 +426,8 @@ private fun PairingHome(
     runtime: AgtRuntime,
     onShow: () -> Unit,
     onScan: () -> Unit,
-    onScanEnroll: () -> Unit
+    onScanEnroll: () -> Unit,
+    onShowEnrollment: (JoinedPeer) -> Unit
 ) {
     AgtCard {
         Text(
@@ -456,6 +491,8 @@ private fun PairingHome(
                 ownHostname != null -> "This phone is in the fleet"
                 motherFlavor -> "Mother phone"
                 enrolled -> "Enrollment stored on this phone"
+                peers.any { it.trust == MeshTrustLevel.FAMILY } ->
+                    "Step two: scan enrollment code"
                 else -> "Join this phone to the fleet"
             },
             color = AgtColors.TextPrimary,
@@ -513,8 +550,25 @@ private fun PairingHome(
                         "the mother phone tunnel or " +
                         "address, and no secret needs to " +
                         "be entered."
+                peers.any { it.trust == MeshTrustLevel.FAMILY } ->
+                    "Family pairing is done, but Cloudflare " +
+                        "and Firebase stay Waiting until step " +
+                        "two lands. On the mother phone open " +
+                        "Join fleet, find this phone under " +
+                        "Confirmed on this phone, and tap Show " +
+                        "fresh enrollment code. Then tap Step " +
+                        "two here, scan that code and confirm " +
+                        "the mother fingerprint. Provisioning " +
+                        "then runs automatically and this " +
+                        "phone gets its own Cloudflare tunnel, " +
+                        "DNS record, address " +
+                        expectedHostname + " and Firebase " +
+                        "key, sealed to this phone alone. " +
+                        "NovaBase stays live. No secret is " +
+                        "entered."
                 else ->
-                    "Tap Join fleet and show this phone code " +
+                    "Step one: tap Show my code and show this " +
+                        "phone code " +
                         "to the mother phone. The mother " +
                         "phone scans it, confirms family " +
                         "trust, and shows back a one time " +
@@ -553,14 +607,30 @@ private fun PairingHome(
         } else {
             GoldIconButton(
                 IconKind.Shield,
-                "Join fleet",
-                onClick = onShow,
+                if (peers.any {
+                        it.trust == MeshTrustLevel.FAMILY
+                    }) {
+                    "Step two: scan enrollment code"
+                } else {
+                    "Step one: show my code to mother"
+                },
+                onClick = if (peers.any {
+                        it.trust == MeshTrustLevel.FAMILY
+                    }) onScanEnroll else onShow,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
             GhostButton(
-                "Scan enrollment code from mother phone",
-                onClick = onScanEnroll,
+                if (peers.any {
+                        it.trust == MeshTrustLevel.FAMILY
+                    }) {
+                    "Show my code again"
+                } else {
+                    "Step two: scan enrollment code"
+                },
+                onClick = if (peers.any {
+                        it.trust == MeshTrustLevel.FAMILY
+                    }) onShow else onScanEnroll,
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
@@ -646,6 +716,27 @@ private fun PairingHome(
                     TintedPill(
                         peer.trust.title.uppercase(),
                         AgtColors.Gold
+                    )
+                }
+                if ((motherFlavor || ownHostname != null) &&
+                    peer.trust == MeshTrustLevel.FAMILY
+                ) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Family pairing alone does not turn " +
+                            "Cloudflare or Firebase live on " +
+                            "that phone. Show it a fresh " +
+                            "enrollment code and let it scan " +
+                            "and confirm step two.",
+                        color = AgtColors.TextDim,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    GoldIconButton(
+                        IconKind.Shield,
+                        "Show fresh enrollment code",
+                        onClick = { onShowEnrollment(peer) },
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
