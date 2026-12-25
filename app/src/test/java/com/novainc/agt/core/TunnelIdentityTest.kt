@@ -18,7 +18,7 @@ class TunnelIdentityTest {
 
     private fun isNodeHostname(hostname: String?): Boolean =
         hostname != null &&
-            hostname.endsWith("-agt.novamail.store") &&
+            Regex("^agt-[0-9a-f]{12,60}\\.novamail\\.store$").matches(hostname) &&
             hostname != sharedHostname
 
     @Test
