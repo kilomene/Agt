@@ -140,8 +140,47 @@ class NativeLinux(
 
     /** Exact shell spawn preflight. Empty means cwd, exec path,
      * real bash and musl loader all stand on disk. */
+    /** Core engine overlay. The distro engine ships inside
+     * the cached Linux pack, so an APK update alone would
+     * leave the old engine on a fleet phone until a whole
+     * new pack downloads. The APK therefore also carries the
+     * engine as an asset and this sync replaces the prefix
+     * copy whenever the asset version is newer, atomically,
+     * before any shell starts. Same version or older asset
+     * never touches the prefix copy, so a pkg installed
+     * newer engine stands. */
+    fun syncCoreEngineAsset() {
+        try {
+            val asset = context.assets
+                .open("agt-distro-engine.py").use { it.readBytes() }
+            val target = File(prefixDir, "libexec/agt-distro/engine.py")
+            if (!target.parentFile.isDirectory) return
+            val assetVersion = engineVersionOf(
+                String(asset, Charsets.UTF_8)
+            ) ?: return
+            val currentVersion = if (target.isFile) {
+                engineVersionOf(target.readText())
+            } else null
+            if (currentVersion != null &&
+                compareEngineVersions(assetVersion, currentVersion) <= 0
+            ) return
+            val tmp = File(target.parentFile, "engine.py.agt-new")
+            tmp.writeBytes(asset)
+            tmp.setExecutable(true, false)
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(asset)
+                target.setExecutable(true, false)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            // Overlay is a repair road, never a shell blocker.
+            // The pack engine still stands when this fails.
+        }
+    }
+
     fun shellPreflightMissing(workdir: File = homeDir): List<String> {
         ensureBaseDirs()
+        syncCoreEngineAsset()
         if (!workdir.exists()) workdir.mkdirs()
         val missing = mutableListOf<String>()
         if (!workdir.isDirectory) missing += workdir.absolutePath
@@ -992,6 +1031,24 @@ class NativeLinux(
     }
 
     companion object {
+        internal fun engineVersionOf(text: String): List<Int>? {
+            val match = Regex(
+                """(?m)^VERSION\s*=\s*"(\d+)\.(\d+)\.(\d+)""""
+            ).find(text) ?: return null
+            return match.groupValues.drop(1).map { it.toInt() }
+        }
+
+        internal fun compareEngineVersions(
+            a: List<Int>, b: List<Int>
+        ): Int {
+            for (i in 0 until maxOf(a.size, b.size)) {
+                val diff = (a.getOrNull(i) ?: 0) -
+                    (b.getOrNull(i) ?: 0)
+                if (diff != 0) return diff
+            }
+            return 0
+        }
+
         internal fun isExecutableBootstrapPath(rel: String): Boolean =
             rel.startsWith("bin/") || rel.startsWith("lib/") ||
                 rel.startsWith("libexec/") ||

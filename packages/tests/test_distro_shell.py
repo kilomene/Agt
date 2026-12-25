@@ -189,5 +189,157 @@ class DistroShellTests(unittest.TestCase):
         )
         self.assertEqual(outside, "exec /usr/bin/id")
 
+    def test_login_auto_installs_and_guest_accessfix_rides(self):
+        # Fresh fleet phone shape: no rootfs installed yet,
+        # armhf arch, accessfix library in prefix lib, loader
+        # in prefix lib. Login must install once, then hand
+        # proot a guest env whose LD_PRELOAD names the fix
+        # inside the rootfs, never a host path.
+        distro = load("agt_distro_auto", os.path.join(ROOT, "packages/agt-distro"))
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = os.path.join(tmp, "usr")
+            os.makedirs(os.path.join(prefix, "lib"))
+            open(os.path.join(prefix, "lib", "libagtaccessfix.so"), "wb").write(b"fix")
+            loader = os.path.join(prefix, "lib", "proot-loader32")
+            open(loader, "wb").write(b"\x7fELF loader")
+            os.chmod(loader, 0o755)
+            old_prefix = distro.PREFIX
+            old_env = {k: os.environ.get(k) for k in
+                       ("AGT_DISTRO_HOME", "AGT_DISTRO_ARCH", "AGT_OWNER_HOME")}
+            distro.PREFIX = prefix
+            os.environ["AGT_DISTRO_HOME"] = os.path.join(tmp, "distros")
+            os.environ["AGT_DISTRO_ARCH"] = "armhf"
+            os.environ["AGT_OWNER_HOME"] = os.path.join(tmp, "home")
+            installs = []
+            def fake_install(name, force=False):
+                installs.append(name)
+                root = distro.rootfs_dir(name)
+                os.makedirs(os.path.join(root, "bin"), exist_ok=True)
+                open(os.path.join(root, "bin", "sh"), "w").write("sh")
+                distro.write_text(distro.meta_path(name), "{}\n")
+                return 0
+            old_install, old_find = distro.install, distro.find_proot
+            distro.install = fake_install
+            distro.find_proot = lambda: "/native/libproot.so"
+            try:
+                for name, shell in (("alpine", "/bin/sh"),
+                                    ("ubuntu", "/bin/bash"),
+                                    ("debian", "/bin/bash")):
+                    argv, env = distro.proot_command(name, "cat /etc/os-release")
+                    self.assertEqual(argv[0], "/native/libproot.so")
+                    self.assertIn(shell, argv)
+                    self.assertEqual(env["LD_PRELOAD"],
+                                     "/usr/lib/agt/libagtaccessfix.so")
+                    self.assertEqual(env["PROOT_LOADER"], loader)
+                    self.assertEqual(env["PROOT_LOADER_32"], loader)
+                    self.assertNotIn("PROOT_NO_SECCOMP", env)
+                    guest_fix = os.path.join(
+                        distro.rootfs_dir(name),
+                        "usr/lib/agt/libagtaccessfix.so")
+                    self.assertTrue(os.path.isfile(guest_fix))
+                self.assertEqual(installs, ["alpine", "ubuntu", "debian"])
+                # Second login finds it installed, no reinstall.
+                distro.proot_command("alpine")
+                self.assertEqual(installs, ["alpine", "ubuntu", "debian"])
+            finally:
+                distro.install, distro.find_proot = old_install, old_find
+                distro.PREFIX = old_prefix
+                for key, value in old_env.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+
+    def test_find_proot_skips_script_shim_for_native_elf(self):
+        # The armhf lite shim in prefix bin is a shell script.
+        # Exec of it on Android dies on its interpreter line,
+        # so find_proot must prefer the APK native ELF and
+        # refuse a script alone in plain words.
+        distro = load("agt_distro_find", os.path.join(ROOT, "packages/agt-distro"))
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = os.path.join(tmp, "usr")
+            os.makedirs(os.path.join(prefix, "bin"))
+            shim = os.path.join(prefix, "bin", "proot")
+            open(shim, "w").write("#!/bin/sh\nexec libproot.so \"$@\"\n")
+            os.chmod(shim, 0o755)
+            native = os.path.join(tmp, "lib")
+            os.makedirs(native)
+            real = os.path.join(native, "libproot.so")
+            open(real, "wb").write(b"\x7fELF proot")
+            os.chmod(real, 0o755)
+            old_prefix = distro.PREFIX
+            old_native = os.environ.get("AGT_NATIVE_LIB_DIR")
+            old_proot = os.environ.pop("AGT_PROOT", None)
+            distro.PREFIX = prefix
+            try:
+                os.environ["AGT_NATIVE_LIB_DIR"] = native
+                self.assertEqual(distro.find_proot(), real)
+                os.environ["AGT_NATIVE_LIB_DIR"] = os.path.join(tmp, "empty")
+                with self.assertRaises(distro.DistroError):
+                    distro.find_proot()
+            finally:
+                distro.PREFIX = old_prefix
+                if old_native is None:
+                    os.environ.pop("AGT_NATIVE_LIB_DIR", None)
+                else:
+                    os.environ["AGT_NATIVE_LIB_DIR"] = old_native
+                if old_proot is not None:
+                    os.environ["AGT_PROOT"] = old_proot
+
+    def test_run_distro_writes_plain_last_log(self):
+        distro = load("agt_distro_log", os.path.join(ROOT, "packages/agt-distro"))
+        with tempfile.TemporaryDirectory() as tmp:
+            old_env = {k: os.environ.get(k) for k in
+                       ("AGT_DISTRO_HOME", "AGT_DISTRO_ARCH", "AGT_OWNER_HOME")}
+            os.environ["AGT_DISTRO_HOME"] = os.path.join(tmp, "distros")
+            os.environ["AGT_DISTRO_ARCH"] = "armhf"
+            os.environ["AGT_OWNER_HOME"] = os.path.join(tmp, "home")
+            old_cmd = distro.proot_command
+            try:
+                distro.proot_command = lambda name, command=None: (
+                    ["/bin/false"], {"PROOT_LOADER": "/lib/loader32"})
+                self.assertEqual(distro.run_distro("alpine", "id"), 1)
+                log = open(os.path.join(
+                    tmp, "distros", "logs", "alpine-last.log")).read()
+                self.assertIn("exit 1", log)
+                self.assertIn("plain words", log)
+                self.assertIn("agt-distro doctor", log)
+                import sys as _sys
+                distro.proot_command = lambda name, command=None: (
+                    [_sys.executable, "-c",
+                     "import os,signal; os.kill(os.getpid(), signal.SIGSYS)"],
+                    {})
+                self.assertEqual(distro.run_distro("alpine", "ls"), 128 + 31)
+                log = open(os.path.join(
+                    tmp, "distros", "logs", "alpine-last.log")).read()
+                self.assertIn("signal 31", log)
+            finally:
+                distro.proot_command = old_cmd
+                for key, value in old_env.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+
+    def test_apk_asset_engine_matches_package_engine(self):
+        # The APK overlay asset and the package engine are one
+        # file in two homes. Drift would ship a stale engine
+        # to fleet phones, so bytes must match exactly.
+        package = open(os.path.join(ROOT, "packages/agt-distro"), "rb").read()
+        asset = open(os.path.join(
+            ROOT, "app/src/main/assets/agt-distro-engine.py"), "rb").read()
+        self.assertEqual(package, asset)
+        self.assertIn(b'VERSION = "1.0.9"', package)
+
+    def test_armhf_proot_shim_interpreter_is_prefix_sh(self):
+        builder = load(
+            "build_armhf_index_shim",
+            os.path.join(ROOT, "tools/packages/build_armhf_index.py"))
+        self.assertTrue(builder.proot_shim_text().startswith(
+            "#!/data/data/com.novainc.agt/files/usr/bin/sh\n"))
+        self.assertTrue(builder.proot_postinst_text().startswith(
+            "#!/data/data/com.novainc.agt/files/usr/bin/sh\n"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

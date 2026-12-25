@@ -1,0 +1,22 @@
+name = "agt-node-activation"
+main = "src/worker.mjs"
+compatibility_date = "2026-12-01"
+
+# Secrets go through wrangler secret put or deploy_issuer.py,
+# never into this file. See README.md.
+[vars]
+CF_ACCOUNT_ID = "532d2d352abd91af5ed5ef0cbd8a9aea"
+CF_ZONE_ID = "1bfa194fd141b59c5dd0e7c31c064a0a"
+# Mother phone fingerprint only, read live from Redmi
+# telemetry 2026-12-25. The mother public key is presented
+# inside each signed invite and trusted only when its hash
+# equals this pin. Nothing to copy by hand.
+MOTHER_FINGERPRINT = "101624eb15e8cabe46c222c0622d4f0901cbee6e00cf49b28607d304a9c5b7e8"
+
+[[kv_namespaces]]
+binding = "REGISTRY"
+id = ""
+
+[[routes]]
+pattern = "activate.novamail.store"
+custom_domain = true

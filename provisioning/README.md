@@ -42,10 +42,13 @@ the secret after bootstrap for cleanliness. The burn stands
 either way.
 
 Plain vars: CF_ACCOUNT_ID and CF_ZONE_ID, plus the mother
-phone public identity as MOTHER_FINGERPRINT and
-MOTHER_PUBLIC_KEY. Read both from Join fleet on the mother
-phone. They are public identity, never a private key and
-never a token. Pinning the mother lets it sign one time
+phone fingerprint as MOTHER_FINGERPRINT, fingerprint only.
+The mother public key is presented inside each signed
+enrollment invite and each signed mother request, and the
+issuer trusts it only when its hash equals the pinned
+fingerprint, so no key value is copied by hand and a fake
+mother key claiming the pin is refused. Pinning the mother
+fingerprint lets it sign one time
 enrollment invites and pending approvals without registering
 as a node here. The issuer gives the mother no hostname, no
 tunnel and no Firebase key, and its own tunnel and address

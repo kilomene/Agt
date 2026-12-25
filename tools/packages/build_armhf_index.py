@@ -387,7 +387,7 @@ def postinst_text(package, alpine):
 
 def proot_shim_text():
     return (
-        "#!/bin/sh\n"
+        "#!" + PREFIX + "/bin/sh\n"
         "# agt armhf lite shim: proot\n"
         "# Alpine publishes no proot for armhf. The real proot\n"
         "# for this phone ships inside the universal APK as\n"
@@ -429,7 +429,7 @@ def proot_shim_text():
 
 def proot_postinst_text():
     return (
-        "#!/bin/sh\n"
+        "#!" + PREFIX + "/bin/sh\n"
         "set -e\n"
         "# agt armhf lite postinst: proot\n"
         "# No Alpine armhf proot exists. The native road is\n"
@@ -534,11 +534,11 @@ def lite_packages():
     # architecture free, so armhf ships the same files the
     # arm64 catalog ships, at the current source version.
     specs.append({
-        "name": "agt-distro", "version": "1.0.8",
+        "name": "agt-distro", "version": "1.0.9",
         "depends": "proot, python, ca-certificates, busybox",
         "replaces": "",
         "proof": "agt-distro --version",
-        "expect": "agt-distro 1.0.8",
+        "expect": "agt-distro 1.0.9",
         "description": "AGT core distro manager for Alpine Ubuntu Debian through proot, arm64 and armhf rootfs roads, apt-distro and proot-distro aliases included",
         "road": "native", "alpine": "",
         "files": [

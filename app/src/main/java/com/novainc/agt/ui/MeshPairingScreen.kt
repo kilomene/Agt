@@ -931,56 +931,27 @@ private fun PairingShow(port: MeshPairingPort) {
         )
         if (own.familyId.isNotEmpty()) {
             Spacer(Modifier.height(14.dp))
-            SectionTitle("PUBLIC IDENTITY FOR ISSUER SETUP")
+            SectionTitle("MOTHER FINGERPRINT")
             Spacer(Modifier.height(6.dp))
             Text(
-                "On the mother phone, copy these two public " +
-                    "values into the issuer config as " +
-                    "MOTHER_FINGERPRINT and " +
-                    "MOTHER_PUBLIC_KEY. Public identity " +
-                    "only. The private key never leaves " +
-                    "this phone, and pinning it never " +
-                    "shares this phone tunnel or address.",
+                "Nothing to copy. The gate office already " +
+                    "knows this mother fingerprint. The " +
+                    "mother public key rides inside each " +
+                    "enrollment code and is trusted only " +
+                    "when its hash matches this fingerprint. " +
+                    "The private key never leaves this " +
+                    "phone, and joining never shares this " +
+                    "phone tunnel or address.",
                 color = AgtColors.TextDim,
                 fontSize = 12.sp
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "MOTHER_FINGERPRINT=" + own.fingerprint,
+                own.fingerprint,
                 color = AgtColors.TextPrimary,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace
             )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "MOTHER_PUBLIC_KEY=" +
-                    NodeActivation.encode64(own.publicKey),
-                color = AgtColors.TextPrimary,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace
-            )
-            Spacer(Modifier.height(10.dp))
-            GhostButton(
-                "Copy public identity for issuer setup",
-                onClick = {
-                    val cm = context.getSystemService(
-                        Context.CLIPBOARD_SERVICE
-                    ) as ClipboardManager
-                    cm.setPrimaryClip(
-                        ClipData.newPlainText(
-                            "AGT mother public identity",
-                            "MOTHER_FINGERPRINT=" +
-                                own.fingerprint +
-                                "\nMOTHER_PUBLIC_KEY=" +
-                                NodeActivation.encode64(
-                                    own.publicKey
-                                )
-                        )
-                    )
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
         Spacer(Modifier.height(14.dp))
         Row(
             Modifier.fillMaxWidth(),

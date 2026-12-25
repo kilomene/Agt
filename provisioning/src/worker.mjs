@@ -16,12 +16,15 @@
 //                            the registry after first use.
 //
 // Plain vars: CF_ACCOUNT_ID, CF_ZONE_ID, and the mother
-// phone public identity, MOTHER_FINGERPRINT and
-// MOTHER_PUBLIC_KEY. The mother stands separate: pinning its
-// public key lets it sign enrollment invites and approvals
-// without registering as a node, so this service never gives
-// it a hostname, tunnel or Firebase key and never touches
-// its own tunnel or address.
+// phone fingerprint, MOTHER_FINGERPRINT. Fingerprint only:
+// the mother public key is presented inside each signed
+// enrollment invite and signed mother request and trusted
+// only when its hash equals the pin, so no key value is
+// copied by hand. The mother stands separate: it signs
+// enrollment invites and approvals without registering as a
+// node, so this service never gives it a hostname, tunnel
+// or Firebase key and never touches its own tunnel or
+// address.
 //
 // Deploy shape is in README.md beside this folder. Nothing here
 // runs until the owner deploys it and the app build carries the
@@ -309,7 +312,6 @@ async function buildDeps(env) {
     config: {
       bootstrapHash: env.BOOTSTRAP_HASH || "",
       motherFingerprint: env.MOTHER_FINGERPRINT || "",
-      motherPublicKey: env.MOTHER_PUBLIC_KEY || "",
     },
     crypto: {
       verify: verifyEd25519,

@@ -32,9 +32,13 @@
 // nothing else. It receives no Firebase key and no tunnel until
 // a family node approves it or it presents a valid invite.
 //
-// The mother phone stands separate. Its public key and
-// fingerprint may be pinned in issuer config as the family
-// trust root. A pinned mother can sign enrollment invites and
+// The mother phone stands separate. Only its fingerprint is
+// pinned in issuer config as the family trust root. The
+// mother public key itself is presented inside each signed
+// enrollment invite and each signed mother request, and it
+// is accepted only when its hash equals the pinned
+// fingerprint, so nobody copies a key value by hand and a
+// fake mother key can never pass. A pinned mother can sign enrollment invites and
 // approvals without ever registering as a node here, so it
 // receives no issuer hostname, no issuer tunnel and no
 // Firebase key from this service, and its own tunnel and
@@ -300,23 +304,37 @@ async function activeAnswer(deps, node, req, nowSec) {
 }
 
 /** The pinned mother trust root from issuer config, or null
- * when this deployment has not pinned one. Public identity
- * only. The mother private key never leaves the mother phone. */
+ * when this deployment has not pinned one. Fingerprint only:
+ * the mother public key arrives presented inside the signed
+ * invite or signed mother request and is trusted only when
+ * its hash equals this pin. The mother private key never
+ * leaves the mother phone. */
 function pinnedMother(deps) {
   const config = deps.config || {};
-  if (
-    !HEX64.test(config.motherFingerprint || "") ||
-    typeof config.motherPublicKey !== "string" ||
-    config.motherPublicKey.length < 40 ||
-    config.motherPublicKey.length > 64 ||
-    !B64.test(config.motherPublicKey)
-  ) {
+  if (!HEX64.test(config.motherFingerprint || "")) {
     return null;
   }
-  return {
-    fingerprint: config.motherFingerprint,
-    publicKey: config.motherPublicKey,
-  };
+  return { fingerprint: config.motherFingerprint };
+}
+
+function presentedKeyShape(key) {
+  return (
+    typeof key === "string" &&
+    key.length >= 40 &&
+    key.length <= 64 &&
+    B64.test(key)
+  );
+}
+
+/** A presented mother public key earns trust one way only:
+ * its fingerprint hash equals the pinned mother fingerprint.
+ * Anything else, missing, malformed or a different key that
+ * merely claims the mother name, returns null. */
+async function trustedMotherKey(deps, presentedKey) {
+  const mother = pinnedMother(deps);
+  if (!mother || !presentedKeyShape(presentedKey)) return null;
+  const hash = await deps.crypto.fingerprintOf(presentedKey);
+  return hash === mother.fingerprint ? presentedKey : null;
 }
 
 async function isRevoked(deps, fingerprint) {
@@ -385,7 +403,10 @@ async function checkInvite(deps, req, nowSec) {
     if (standing && standing.familyId !== invite.familyId) {
       return "invite family mismatch";
     }
-    inviterPublicKey = mother.publicKey;
+    inviterPublicKey = await trustedMotherKey(
+      deps, invite.inviterPublicKey
+    );
+    if (!inviterPublicKey) return "mother key does not match pin";
   } else if (mother) {
     return "wrong mother";
   } else {
@@ -571,7 +592,9 @@ async function signedFamilyNode(deps, fingerprint, publicKeyHint) {
  * claimed family, or for the family its first approval is
  * about to claim. A revoked signer holds no authority. The
  * mother result is synthetic and is never stored as a node. */
-async function signedFamilyAuthority(deps, fingerprint, familyId) {
+async function signedFamilyAuthority(
+  deps, fingerprint, familyId, presentedKey
+) {
   if (await isRevoked(deps, fingerprint)) return null;
   const node = await signedFamilyNode(deps, fingerprint);
   if (node) {
@@ -579,11 +602,13 @@ async function signedFamilyAuthority(deps, fingerprint, familyId) {
   }
   const mother = pinnedMother(deps);
   if (!mother || fingerprint !== mother.fingerprint) return null;
+  const motherKey = await trustedMotherKey(deps, presentedKey);
+  if (!motherKey) return null;
   const standing = await deps.store.get("family:main");
   if (standing && standing.familyId !== familyId) return null;
   return {
     fingerprint: mother.fingerprint,
-    publicKey: mother.publicKey,
+    publicKey: motherKey,
     familyId,
     role: "admin",
     status: "active",
@@ -608,7 +633,7 @@ export async function handleApprove(deps, req) {
   }
   if (!freshEnough(req.issuedAt, nowSec)) return fail(400, "stale request");
   const approver = await signedFamilyAuthority(
-    deps, req.approverFingerprint, req.familyId
+    deps, req.approverFingerprint, req.familyId, req.approverPublicKey
   );
   if (!approver) {
     return fail(403, "approver not in family");
@@ -671,7 +696,7 @@ export async function handlePending(deps, req) {
   }
   if (!freshEnough(req.issuedAt, nowSec)) return fail(400, "stale request");
   const requester = await signedFamilyAuthority(
-    deps, req.requesterFingerprint, req.familyId
+    deps, req.requesterFingerprint, req.familyId, req.requesterPublicKey
   );
   if (!requester) {
     return fail(403, "requester not in family");
@@ -721,7 +746,7 @@ export async function handleRevoke(deps, req) {
   }
   if (!freshEnough(req.issuedAt, nowSec)) return fail(400, "stale request");
   const admin = await signedFamilyAuthority(
-    deps, req.adminFingerprint, req.familyId
+    deps, req.adminFingerprint, req.familyId, req.adminPublicKey
   );
   if (!admin || admin.role !== "admin") {
     return fail(403, "admin only");

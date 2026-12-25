@@ -289,6 +289,8 @@ class NodeActivationClient(
         val unsigned = NodeActivation.Invite(
             familyId = familyId,
             inviterFingerprint = fingerprint(),
+            inviterPublicKeyB64 =
+                NodeActivation.encode64(identity.publicKeyBytes()),
             inviteeFingerprint = inviteeFingerprint
                 ?.takeIf { NodeActivation.isFingerprint(it) },
             expiresAtSec = System.currentTimeMillis() / 1000 +
@@ -460,6 +462,10 @@ class NodeActivationClient(
             addProperty("v", 1)
             addProperty("familyId", familyId)
             addProperty("approverFingerprint", fingerprint())
+            addProperty(
+                "approverPublicKey",
+                NodeActivation.encode64(identity.publicKeyBytes())
+            )
             addProperty("subjectFingerprint", subjectFingerprint)
             addProperty("nonce", nonce)
             addProperty("issuedAt", issuedAt)
@@ -489,6 +495,10 @@ class NodeActivationClient(
             addProperty("v", 1)
             addProperty("familyId", familyId)
             addProperty("requesterFingerprint", fingerprint())
+            addProperty(
+                "requesterPublicKey",
+                NodeActivation.encode64(identity.publicKeyBytes())
+            )
             addProperty("nonce", nonce)
             addProperty("issuedAt", issuedAt)
             addProperty(
@@ -558,6 +568,10 @@ class NodeActivationClient(
             obj.addProperty(
                 "inviterFingerprint", source.get("inviterFingerprint").asString
             )
+            source.get("inviterPublicKey")
+                ?.takeIf { !it.isJsonNull }?.let {
+                    obj.addProperty("inviterPublicKey", it.asString)
+                }
             source.get("inviteeFingerprint")?.takeIf { !it.isJsonNull }?.let {
                 obj.addProperty("inviteeFingerprint", it.asString)
             }

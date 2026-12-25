@@ -146,7 +146,12 @@ object NodeActivation {
         val inviteeFingerprint: String?,
         val expiresAtSec: Long,
         val nonce: String,
-        val signatureB64: String = ""
+        val signatureB64: String = "",
+        /** Presented signer public key. The issuer trusts it
+         * only when its hash equals the pinned mother
+         * fingerprint, so no key value is copied by hand
+         * into issuer config. */
+        val inviterPublicKeyB64: String = ""
     ) {
         fun canonical(): String = listOf(
             INVITE_SCHEME,

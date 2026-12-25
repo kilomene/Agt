@@ -1,0 +1,24 @@
+--- a/src/tracee/seccomp.c
++++ b/src/tracee/seccomp.c
+@@ -486,6 +486,21 @@
+ 		restart_syscall_after_seccomp(tracee);
+ 		break;
+ 
++	/* Android app seccomp rejects faccessat2 with SIGSYS.
++	 * Alpine musl and glibc guests probe it on every
++	 * faccessat with flags, which is every shell PATH
++	 * lookup, so the guest shell died on its first external
++	 * command. Translate to plain faccessat, which Android
++	 * allows. AT_EACCESS agrees inside the app sandbox
++	 * where real and effective ids are one, and the
++	 * nofollow semantic is the one road given up, matching
++	 * the native libagtaccessfix preload. */
++	case PR_faccessat2:
++		set_sysnum(tracee, PR_faccessat);
++		poke_reg(tracee, SYSARG_4, 0);
++		restart_syscall_after_seccomp(tracee);
++		break;
++
+ 	case PR_mkdir:
+ 		set_sysnum(tracee, PR_mkdirat);
+ 		poke_reg(tracee, SYSARG_3, peek_reg(tracee, CURRENT, SYSARG_2));

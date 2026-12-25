@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.request
 
-VERSION = "1.0.8"
+VERSION = "1.0.9"
 PREFIX = "/data/data/com.novainc.agt/files/usr"
 DISTROS = {
     "alpine": {
@@ -482,8 +482,39 @@ def write_text(path, text, mode=0o644):
         pass
 
 
+GUEST_ACCESSFIX = "usr/lib/agt/libagtaccessfix.so"
+
+
+def ensure_guest_accessfix(root):
+    """Copy the armv7 faccessat fix into the guest rootfs.
+
+    Native musl programs get the fix through the loader preload
+    in every prefix shim. Guest programs never see that road:
+    Alpine musl and Ubuntu or Debian glibc probe faccessat2
+    inside proot, Android seccomp answers SIGSYS, and the guest
+    shell dies on its first external command. The same small
+    library inside the rootfs, named by guest LD_PRELOAD,
+    answers faccessat with the plain syscall Android allows.
+    Only the armv7 pack carries the library in prefix lib, so
+    arm64 guests stay untouched. Returns the guest path or
+    None when no library stands in the prefix."""
+    source = os.path.join(PREFIX, "lib", "libagtaccessfix.so")
+    if not os.path.isfile(source):
+        return None
+    dest = os.path.join(root, GUEST_ACCESSFIX)
+    try:
+        if not os.path.isfile(dest) or sha256_file(dest) != sha256_file(source):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copyfile(source, dest)
+            os.chmod(dest, 0o755)
+    except OSError:
+        return None
+    return "/" + GUEST_ACCESSFIX
+
+
 def configure(name, root):
     name = normalize_distro_name(name)
+    ensure_guest_accessfix(root)
     write_text(os.path.join(root, "etc/resolv.conf"),
                "nameserver 1.1.1.1\nnameserver 8.8.8.8\noptions timeout:2 attempts:2\n")
     write_text(os.path.join(root, "etc/hosts"),
@@ -650,26 +681,50 @@ def install(name, force=False, archive_override=None, sha_override=None):
     return 0
 
 
+def _is_elf(path):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
 def find_proot():
+    # The APK native library road wins over prefix bin. On
+    # armv7 the lite catalog installs bin/proot as a shell
+    # shim whose interpreter line names a host shell path
+    # Android does not carry, so exec of the shim dies with
+    # ENOENT before proot ever starts, while libproot.so in
+    # the native library dir is the real binary. A prefix
+    # proot only counts when it is a real ELF binary, which
+    # is the arm64 catalog shape.
     native_lib = os.environ.get("AGT_NATIVE_LIB_DIR") or ""
     candidates = [
         os.environ.get("AGT_PROOT"),
-        os.path.join(PREFIX, "bin/proot"),
         os.path.join(native_lib, "libproot.so") if native_lib else None,
         "/data/data/com.novainc.agt/lib/libproot.so",
+        os.path.join(PREFIX, "bin/proot"),
         "/data/user/0/com.novainc.agt/files/addons/bin/proot",
         shutil.which("proot"),
     ]
     for path in candidates:
-        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+        if path and os.path.isfile(path) and os.access(path, os.X_OK) \
+                and _is_elf(path):
             return path
-    raise DistroError("proot not found, run pkg install proot agt-distro first")
+    raise DistroError(
+        "proot binary not found on this phone. It ships inside "
+        "the AGT app. Update AGT, then run agt-distro doctor")
 
 
 def proot_command(name, command=None):
     name = normalize_distro_name(name)
     if not installed(name):
-        raise DistroError(name + " is not installed, run agt-distro install " + name)
+        info = distro_info(name)
+        print("%s is not installed yet. Installing %s now, "
+              "download %s. This happens once." % (
+                  name, info["label"], human(info["download_bytes"])),
+              flush=True)
+        install(name)
     root = rootfs_dir(name)
     size = tree_size(root)
     quota = int(os.environ.get("AGT_DISTRO_QUOTA_BYTES") or (8 * 1024 * 1024 * 1024))
@@ -703,6 +758,11 @@ def proot_command(name, command=None):
         "TMPDIR": "/tmp",
     }
     env.update(loader_env())
+    guest_fix = ensure_guest_accessfix(root)
+    if guest_fix:
+        # Guest only. The host env stays clean, so no musl
+        # shaped library ever reaches a bionic child.
+        env["LD_PRELOAD"] = guest_fix
     return argv, env
 
 
@@ -760,12 +820,63 @@ def run_distro(name, command=None):
         except (ValueError, OSError):
             pass
     print("Entering %s through proot. Exit returns to AGT bash." % distro_info(name)["label"], flush=True)
-    if command:
-        result = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL)
+    started = int(time.time())
+    try:
+        if command:
+            result = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL)
+        else:
+            result = subprocess.run(argv, env=env)
+        code = result.returncode
+    except OSError as exc:
+        code = 127
+        print("agt-distro: proot could not start: %s" % exc, file=sys.stderr)
+    log_path = write_last_log(name, argv, env, code, started)
+    if code < 0:
+        print("Exited %s killed by signal %d. Back in AGT bash. "
+              "Details: %s" % (name, -code, log_path))
+    elif code != 0:
+        print("Exited %s with code %d. Back in AGT bash. "
+              "Details: %s" % (name, code, log_path))
     else:
-        result = subprocess.run(argv, env=env)
-    print("Exited %s with code %d. Back in AGT bash." % (name, result.returncode))
-    return result.returncode
+        print("Exited %s with code 0. Back in AGT bash." % name)
+    return code if code >= 0 else 128 - code
+
+
+def write_last_log(name, argv, env, code, started):
+    """One plain log the owner can screenshot or cat. Paths,
+    loader road, guest fix road and exit shape only. No
+    secrets ever ride this file."""
+    logs = os.path.join(data_root(), "logs")
+    path = os.path.join(logs, name + "-last.log")
+    try:
+        os.makedirs(logs, exist_ok=True)
+        lines = [
+            "agt-distro " + VERSION + " " + name,
+            "started " + str(started),
+            "arch " + detect_arch(),
+            "rootfs " + rootfs_dir(name),
+            "proot " + argv[0],
+            "loader " + env.get("PROOT_LOADER", "none"),
+            "loader32 " + env.get("PROOT_LOADER_32", "none"),
+            "guest accessfix " + env.get("LD_PRELOAD", "none"),
+            "command " + " ".join(argv[1:]),
+            "exit " + str(code),
+        ]
+        if code < 0:
+            lines.append("signal " + str(-code))
+            lines.append(
+                "plain words: the guest was killed by a signal. "
+                "Run agt-distro doctor, then agt-distro repair "
+                + name + ", then login again.")
+        elif code != 0:
+            lines.append(
+                "plain words: the guest exited with an error. "
+                "Run agt-distro doctor, then agt-distro repair "
+                + name + ", then login again.")
+        write_text(path, "\n".join(lines) + "\n")
+    except Exception:
+        pass
+    return path
 
 
 def exec_command_text(argv, cwd=None, owner_home=None):
@@ -884,10 +995,36 @@ def doctor():
     print("agt-distro " + VERSION)
     print("data root " + data_root())
     try:
-        print("proot " + find_proot())
+        print("arch " + detect_arch())
+    except DistroError as exc:
+        print("arch unknown: " + str(exc))
+    try:
+        proot = find_proot()
+        print("proot " + proot + " elf " + str(_is_elf(proot)).lower())
     except DistroError as exc:
         print("proot missing: " + str(exc))
+    try:
+        loaders = loader_env()
+        print("loader " + loaders.get("PROOT_LOADER", "none"))
+        print("loader32 " + loaders.get("PROOT_LOADER_32", "none"))
+    except DistroError:
+        print("loader none")
+    print("guest accessfix source " + (
+        "present" if os.path.isfile(
+            os.path.join(PREFIX, "lib", "libagtaccessfix.so"))
+        else "absent"))
     print("free disk " + human(shutil.disk_usage(data_root()).free))
+    for name in ("alpine", "ubuntu", "debian"):
+        if installed(name):
+            root = rootfs_dir(name)
+            shell = distro_info(name)["shell"].lstrip("/")
+            print("%s shell %s guestfix %s log %s" % (
+                name,
+                "present" if os.path.lexists(os.path.join(root, shell))
+                else "missing",
+                "present" if os.path.isfile(
+                    os.path.join(root, GUEST_ACCESSFIX)) else "absent",
+                os.path.join(data_root(), "logs", name + "-last.log")))
     return list_distros()
 
 

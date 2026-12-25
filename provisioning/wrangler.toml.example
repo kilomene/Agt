@@ -12,7 +12,6 @@ CF_ZONE_ID = ""
 # Pinning it lets the mother sign enrollment invites and
 # approvals while standing separate from this service.
 MOTHER_FINGERPRINT = ""
-MOTHER_PUBLIC_KEY = ""
 
 [[kv_namespaces]]
 binding = "REGISTRY"

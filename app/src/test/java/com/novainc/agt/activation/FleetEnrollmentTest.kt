@@ -100,6 +100,16 @@ class FleetEnrollmentTest {
             )
         )
         // No mother address and no credential rides in the code.
+        // The presented mother key rides to the issuer, which
+        // trusts it only when its hash equals the pinned
+        // mother fingerprint. No hand copied key in config.
+        assertTrue(
+            accepted.inviteJson.contains("\"inviterPublicKey\":\"")
+        )
+        assertEquals(
+            accepted.motherPublicKeyB64,
+            accepted.invite.inviterPublicKeyB64
+        )
         assertFalse(accepted.inviteJson.contains("\"hostname\""))
         assertFalse(accepted.inviteJson.contains("\"tunnelToken\""))
         assertFalse(accepted.inviteJson.contains("\"firebaseToken\""))

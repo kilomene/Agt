@@ -441,14 +441,17 @@ test("canonical request bytes are pinned for the phone side", () => {
 });
 
 function pinMother(deps, mother) {
+  // Fingerprint pin only. The mother public key is presented
+  // inside each invite and mother request, never configured.
   deps.config.motherFingerprint = mother.fingerprint;
-  deps.config.motherPublicKey = mother.publicKeyB64;
+  delete deps.config.motherPublicKey;
 }
 
 function motherInvite(mother, fresh, now, extra = {}) {
   const invite = {
     familyId: "family0123456789abcdef01",
     inviterFingerprint: mother.fingerprint,
+    inviterPublicKey: mother.publicKeyB64,
     inviteeFingerprint: fresh.fingerprint,
     expiresAt: now + 600,
     nonce: "enroll-nonce-00001",
@@ -585,6 +588,7 @@ test("pinned mother lists and approves pending, then revokes", async () => {
     v: 1,
     familyId,
     requesterFingerprint: mother.fingerprint,
+    requesterPublicKey: mother.publicKeyB64,
     nonce: "pending-nonce-0001",
     issuedAt: nowRef.now,
   };
@@ -598,6 +602,7 @@ test("pinned mother lists and approves pending, then revokes", async () => {
     v: 1,
     familyId,
     approverFingerprint: mother.fingerprint,
+    approverPublicKey: mother.publicKeyB64,
     subjectFingerprint: fresh.fingerprint,
     nonce: "approve-nonce-0001",
     issuedAt: nowRef.now,
@@ -623,6 +628,7 @@ test("pinned mother lists and approves pending, then revokes", async () => {
     v: 1,
     familyId,
     adminFingerprint: mother.fingerprint,
+    adminPublicKey: mother.publicKeyB64,
     subjectFingerprint: fresh.fingerprint,
     nonce: "revoke-nonce-00002",
     issuedAt: nowRef.now,
@@ -641,4 +647,58 @@ test("pinned mother lists and approves pending, then revokes", async () => {
     { ip: "10.0.1.7" }
   );
   assert.equal(renew.status, 403);
+});
+
+
+test("fake mother key claiming the pin is refused, correct presented key accepted", async () => {
+  const nowRef = { now: 1_800_000_000 };
+  const { deps, calls } = makeDeps(nowRef);
+  const mother = makeNode("agt-mother04");
+  pinMother(deps, mother);
+  const fresh = makeNode("agt-fresh104");
+  const impostor = makeNode("agt-impostor1");
+
+  // Invite names the pinned mother fingerprint but presents
+  // and signs with a different key. Hash of the presented
+  // key is not the pin, so it dies before signature trust.
+  const fake = motherInvite(impostor, fresh, nowRef.now, {
+    inviterFingerprint: mother.fingerprint,
+    nonce: "enroll-nonce-fake1",
+  });
+  const fakeAnswer = await handleActivate(
+    deps,
+    request(fresh, nowRef.now, { invite: fake }),
+    { ip: "10.0.1.8" }
+  );
+  assert.equal(fakeAnswer.status, 403);
+  assert.match(fakeAnswer.body.error, /mother key does not match pin/);
+  assert.equal(await deps.store.get(`node:${fresh.fingerprint}`), null);
+  assert.deepEqual(calls.tunnels, []);
+
+  // No presented key at all is refused the same way.
+  const bare = motherInvite(mother, fresh, nowRef.now, {
+    nonce: "enroll-nonce-bare1",
+  });
+  delete bare.inviterPublicKey;
+  const bareAnswer = await handleActivate(
+    deps,
+    request(fresh, nowRef.now, { invite: bare }),
+    { ip: "10.0.1.9" }
+  );
+  assert.equal(bareAnswer.status, 403);
+  assert.match(bareAnswer.body.error, /mother key does not match pin/);
+
+  // The true mother key presented in the invite is accepted
+  // with no mother key anywhere in issuer config.
+  const real = motherInvite(mother, fresh, nowRef.now, {
+    nonce: "enroll-nonce-real1",
+  });
+  const realAnswer = await handleActivate(
+    deps,
+    request(fresh, nowRef.now, { invite: real }),
+    { ip: "10.0.1.10" }
+  );
+  assert.equal(realAnswer.status, 200);
+  assert.equal(realAnswer.body.status, "active");
+  assert.equal(await deps.store.get(`node:${mother.fingerprint}`), null);
 });

@@ -47,6 +47,7 @@ object FleetEnrollment {
         "familyId", "inviterFingerprint", "inviteeFingerprint",
         "expiresAt", "nonce", "signature"
     )
+    private val INVITE_KEYS_WITH_KEY = INVITE_KEYS + "inviterPublicKey"
 
     /** One enrollment code that passed every local check. */
     data class Code(
@@ -158,10 +159,15 @@ object FleetEnrollment {
         val invitee = invite.inviteeFingerprint?.let {
             "\"inviteeFingerprint\":${jsonString(it)},"
         } ?: ""
+        val inviterKey = invite.inviterPublicKeyB64
+            .takeIf { it.isNotBlank() }?.let {
+                "\"inviterPublicKey\":${jsonString(it)},"
+            } ?: ""
         return "{" +
             "\"familyId\":${jsonString(invite.familyId)}," +
             "\"inviterFingerprint\":" +
             "${jsonString(invite.inviterFingerprint)}," +
+            inviterKey +
             invitee +
             "\"expiresAt\":${invite.expiresAtSec}," +
             "\"nonce\":${jsonString(invite.nonce)}," +
@@ -261,7 +267,9 @@ object FleetEnrollment {
         val inviteObj = envelope.get("invite")
             ?.takeIf { it.isJsonObject }?.asJsonObject
             ?: return Result.Refused(Refusal.BAD_SHAPE)
-        if (inviteObj.keySet() != INVITE_KEYS) {
+        if (inviteObj.keySet() != INVITE_KEYS &&
+            inviteObj.keySet() != INVITE_KEYS_WITH_KEY
+        ) {
             return Result.Refused(Refusal.BAD_SHAPE)
         }
         fun stringField(name: String): String? =
@@ -302,13 +310,24 @@ object FleetEnrollment {
         if (NodeActivation.fingerprint(motherKey) != inviter) {
             return Result.Refused(Refusal.MOTHER_KEY_MISMATCH)
         }
+        // The presented mother key rides inside the invite
+        // to the issuer, which trusts it only when its hash
+        // equals the pinned mother fingerprint. Codes minted
+        // before this field fall back to the envelope key,
+        // already hash checked against the inviter below.
+        val presentedKey = stringField("inviterPublicKey")
+            ?: motherKeyText
+        if (presentedKey != motherKeyText) {
+            return Result.Refused(Refusal.MOTHER_KEY_MISMATCH)
+        }
         val invite = NodeActivation.Invite(
             familyId = familyId,
             inviterFingerprint = inviter,
             inviteeFingerprint = invitee,
             expiresAtSec = expiresAt,
             nonce = nonce,
-            signatureB64 = signatureText
+            signatureB64 = signatureText,
+            inviterPublicKeyB64 = presentedKey
         )
         val signed = DeviceIdentity.verify(
             motherKey,
