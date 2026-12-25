@@ -952,6 +952,7 @@ private fun PairingShow(port: MeshPairingPort) {
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace
             )
+        }
         Spacer(Modifier.height(14.dp))
         Row(
             Modifier.fillMaxWidth(),
