@@ -20,16 +20,16 @@ import java.util.Base64
  * hostname. Renewal is the same signed request, so the Firebase
  * key refreshes itself for the life of the node.
  *
- * Nothing secret is baked into the app for this road. The app
- * carries the mother gate office public key only, and every answer is
- * verified against it, nonce echo and secret hashes included,
- * before a single value is stored. The Firebase service account
- * and the Cloudflare API token live in the mother gate office alone, so
- * extracting the APK yields no credential that can mint keys or
- * create tunnels.
+ * Nothing secret is baked into the app for this road. The phone
+ * learns the mother public key from the enrollment code, stores
+ * it, and verifies every answer against it, nonce echo and
+ * secret hashes included, before a single value is stored. The
+ * Firebase service account and the Cloudflare API token live
+ * encrypted on the mother phone alone, so extracting the APK
+ * yields no credential that can mint keys or create tunnels.
  *
- * The canonical bytes here match the mother gate office core in
- * provisioning/src/core.mjs line for line. Fixed field lines,
+ * The canonical bytes here match MotherGateOffice.kt line for
+ * line. Fixed field lines,
  * never JSON, so the two sides cannot drift on escaping or key
  * order. The unit tests pin the exact strings on both sides.
  */
