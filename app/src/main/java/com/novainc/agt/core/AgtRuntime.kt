@@ -1701,6 +1701,33 @@ class AgtRuntime private constructor(private val context: Context) {
     private val _installing = MutableStateFlow(false)
     val installing: StateFlow<Boolean> = _installing.asStateFlow()
 
+    private val _setupPaused = MutableStateFlow(false)
+    val setupPaused: StateFlow<Boolean> = _setupPaused.asStateFlow()
+
+    @Volatile
+    private var setupPauseRequested: Boolean = false
+
+    @Volatile
+    private var setupForceRepair: Boolean = false
+
+    /** Owner pause: the download stops at the next progress
+     * tick, held bytes stay on disk, resume continues from
+     * the held partial through the Range road. */
+    fun pauseLinuxSetup() {
+        if (!_installing.value) return
+        setupPauseRequested = true
+        _setupPaused.value = true
+        _installStatus.value = "Linux setup pausing, " +
+            "downloaded bytes are held for resume"
+        refreshBootstrapState()
+    }
+
+    fun resumeLinuxSetup() {
+        setupPauseRequested = false
+        _setupPaused.value = false
+        installLinux(forceRepair = setupForceRepair)
+    }
+
     private val _bootstrapState = MutableStateFlow(
         com.novainc.agt.linux.NativeLinux.BootstrapState(
             com.novainc.agt.linux.NativeLinux.BootstrapStage.NOT_STARTED,
@@ -1733,7 +1760,9 @@ class AgtRuntime private constructor(private val context: Context) {
         refreshBootstrapState()
         val state = _bootstrapState.value
         return state.message + if (missing.isNotEmpty()) {
-            " Missing: " + missing.joinToString(", ") + "."
+            " Missing " + missing.size + " Linux files. " +
+                "Setup starts automatically, progress is " +
+                "below, exact paths are in Settings."
         } else ""
     }
 
@@ -1915,6 +1944,21 @@ class AgtRuntime private constructor(private val context: Context) {
             })
             addProperty("syncError", _syncError.value ?: jobEngine.lastPollError ?: "")
             addProperty("installStatus", _installStatus.value.take(120))
+            try {
+                val detected = detectedDevice()
+                addProperty("deviceModel", detected.model)
+                addProperty("deviceAbi", detected.arch?.abi ?: "")
+                addProperty("deviceRamBytes", detected.totalRamBytes)
+                addProperty("deviceProfile", detected.profileText())
+                addProperty(
+                    "bootstrapStage",
+                    _bootstrapState.value.stage.name
+                )
+                addProperty(
+                    "bootstrapPercent",
+                    _bootstrapState.value.percent
+                )
+            } catch (e: Exception) { }
             // The deployments list the reconciler trusts:
             // running rows with id, name, port, status and
             // slug, an explicit empty list when none run,
@@ -2057,24 +2101,20 @@ class AgtRuntime private constructor(private val context: Context) {
         return detected
     }
 
-    /** Owner saw the first launch detection surface.
-     * Records it and lets the bootstrap road proceed. */
+    /** Detection is informational only. It never gates
+     * setup: a fresh or broken phone starts its Linux
+     * setup on service start with the profile it chose,
+     * and the owner can override the profile later in
+     * Settings. The 1.7.42 Infinix sat at not started
+     * 0 percent because this gate waited for a Continue
+     * tap below the fold, and Repair and Retry funnelled
+     * through the same gate, so both buttons were dead. */
     fun markDeviceProfileSeen() {
         store.updateSettings { it.copy(deviceProfileSeen = true) }
         if (!linux.isInstalled()) installLinux()
     }
 
-    /** True while a fresh phone still owes the owner the
-     * detection surface before bootstrap starts. An
-     * installed Linux layer or a recorded bootstrap
-     * version means this is not a fresh phone, so updates
-     * on the main phone never wait on it. */
-    fun awaitingDeviceProfile(): Boolean {
-        if (linux.isInstalled()) return false
-        val settings = store.loadSettings()
-        if (settings.deviceProfileSeen == true) return false
-        return settings.rootfsVersion.isEmpty()
-    }
+    fun awaitingDeviceProfile(): Boolean = false
 
     /** First-run Linux install, with progress the UI can show. A
      * failed or interrupted install retries on its own after a
@@ -2090,31 +2130,52 @@ class AgtRuntime private constructor(private val context: Context) {
         }
         _linuxReady.value = false
         _linuxConsoleOk.value = false
+        setupPauseRequested = false
+        _setupPaused.value = false
         installLinux(forceRepair = true)
     }
 
     fun installLinux(forceRepair: Boolean = false) {
         linux.ensureBaseDirs()
-        if (_installing.value) return
+        // Auto start policy: missing or broken bootstrap
+        // starts here on service start, upgrade, Repair
+        // tap and Retry tap alike. Detection never gates.
+        // Pause is the only owner stop.
+        val action = com.novainc.agt.core.BootstrapAutoStart.decide(
+            installed = linux.isInstalled(),
+            missingCount = linux.missingBootstrapPaths().size,
+            notShipped = linux.bootstrapNotShippedMessage() != null,
+            installing = _installing.value,
+            paused = setupPauseRequested,
+            forceRepair = forceRepair,
+            deviceProfileSeen =
+                store.loadSettings().deviceProfileSeen == true
+        )
+        if (action ==
+            com.novainc.agt.core.BootstrapAutoStart.Action.WAIT_INSTALLING
+        ) return
+        if (action ==
+            com.novainc.agt.core.BootstrapAutoStart.Action.WAIT_PAUSED
+        ) {
+            _setupPaused.value = true
+            _installStatus.value = "Linux setup paused. " +
+                "Downloaded bytes are held, tap Resume " +
+                "setup to continue from there."
+            refreshBootstrapState()
+            return
+        }
         if (linux.isInstalled() && !forceRepair) {
             refreshBootstrapState()
             runLinuxSelfTest()
             return
         }
-        if (awaitingDeviceProfile()) {
-            // First launch on a fresh phone: the detection
-            // surface shows model, Android, CPU, RAM, free
-            // storage and the chosen profile before the
-            // bootstrap starts. Continue there calls
-            // markDeviceProfileSeen, which re-enters here.
-            val detected = detectedDevice()
-            _installStatus.value = "Detected " + detected.model +
-                ", " + detected.ramText() + " RAM, " +
-                detected.profileText() + " profile. " +
-                "Open AGT to confirm setup."
-            refreshBootstrapState()
-            return
-        }
+        // No confirmation gate, ever. Detection chose the
+        // profile from this phone capacity and capability,
+        // setup starts now, on WiFi or mobile data, with
+        // the pack size named and pause in the owner hand.
+        try {
+            store.updateSettings { it.copy(deviceProfileSeen = true) }
+        } catch (e: Exception) { }
         val notShipped = linux.bootstrapNotShippedMessage()
         if (notShipped != null) {
             // Plain honest state, no retry timer: waiting
@@ -2127,26 +2188,55 @@ class AgtRuntime private constructor(private val context: Context) {
             refreshBootstrapState()
             return
         }
+        setupForceRepair = forceRepair
+        setupPauseRequested = false
+        _setupPaused.value = false
         _installing.value = true
-        _installProgress.value = 0f
-        _installStatus.value = if (forceRepair) {
-            "Repairing Linux, preserving identity, pairing, home, deployments and settings"
+        if (_installProgress.value >= 1f) _installProgress.value = 0f
+        val detected = try { detectedDevice() } catch (e: Exception) { null }
+        _installStatus.value = (if (forceRepair) {
+            "Repairing Linux, preserving identity, pairing, home, deployments and settings. "
         } else {
-            "Setting up Linux"
+            "Setting up Linux automatically. "
+        }) + if (detected != null) {
+            "Detected " + detected.model + ", " +
+                detected.ramText() + " RAM, " +
+                (detected.arch?.abi ?: "unknown CPU") + ", " +
+                detected.profileText() + " profile. " +
+                "The signed Linux pack downloads once, about " +
+                "57 MB on armv7, WiFi or mobile data, pause " +
+                "anytime and resume keeps held bytes."
+        } else {
+            "The signed Linux pack downloads once, pause " +
+                "anytime and resume keeps held bytes."
         }
         refreshBootstrapState()
         scope.launch {
             val result = linux.install({ p, status ->
+                if (setupPauseRequested) {
+                    throw IllegalStateException(
+                        "Linux setup paused by owner. " +
+                            "Downloaded bytes are held and " +
+                            "resume continues from there."
+                    )
+                }
                 _installProgress.value = p / 100f
                 _installStatus.value = status
                 refreshBootstrapState()
             }, forceRepair = forceRepair)
             result.onFailure { e ->
-                _installStatus.value = (if (forceRepair) {
-                    "Linux repair failed: "
+                _installStatus.value = if (setupPauseRequested) {
+                    "Linux setup paused. Downloaded bytes are " +
+                        "held, tap Resume setup to continue " +
+                        "from there."
                 } else {
-                    "Install failed: "
-                }) + (e.message ?: e.javaClass.simpleName)
+                    (if (forceRepair) {
+                        "Linux repair failed: "
+                    } else {
+                        "Install failed: "
+                    }) + (e.message ?: e.javaClass.simpleName) +
+                        " Retrying automatically, held bytes resume."
+                }
                 _linuxDetail.value = _installStatus.value.take(160)
             }
             _installing.value = false
@@ -2161,9 +2251,14 @@ class AgtRuntime private constructor(private val context: Context) {
                 _installStatus.value = "Linux bootstrap ready"
                 refreshBootstrapState()
                 runLinuxSelfTest()
-            } else if (linux.bootstrapNotShippedMessage() == null) {
-                delay(60_000)
-                if (!linux.isInstalled()) {
+            } else if (!setupPauseRequested &&
+                linux.bootstrapNotShippedMessage() == null) {
+                // Network drop, manifest failure or extract
+                // failure: retry on its own, held partial
+                // bytes resume through the Range road, no
+                // owner tap needed. Pause is the only stop.
+                delay(20_000)
+                if (!setupPauseRequested && !linux.isInstalled()) {
                     installLinux(forceRepair = forceRepair)
                 }
             }

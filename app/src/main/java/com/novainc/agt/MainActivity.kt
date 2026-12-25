@@ -1000,6 +1000,8 @@ internal fun HomeScreen(
     val installing by runtime.installing.collectAsState()
     val installProgress by runtime.installProgress.collectAsState()
     val installStatus by runtime.installStatus.collectAsState()
+    val setupPaused by runtime.setupPaused.collectAsState()
+    val bootstrapState by runtime.bootstrapState.collectAsState()
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -1388,17 +1390,14 @@ internal fun HomeScreen(
             Spacer(Modifier.height(14.dp))
         }
 
-        // First launch detection, fresh phones only: the app
-        // shows the phone it detected and the profile it
-        // chose before the bootstrap starts. The owner never
-        // guesses a variant and never needs to know the RAM
-        // or CPU beforehand. Continue records that the
-        // surface was seen and lets setup proceed.
-        var deviceProfileSeen by remember {
-            mutableStateOf(!runtime.awaitingDeviceProfile())
-        }
+        // Detection is informational, never a gate. Setup
+        // auto starts on service start with the profile
+        // this phone capacity and capability chose. The
+        // card stays while Linux is not ready so progress
+        // and exact error are visible on Host, and the
+        // owner can override the profile later in Settings.
         val detectedDevice = remember { runtime.detectedDevice() }
-        if (!deviceProfileSeen) {
+        if (!linuxReady) {
             AgtCard {
                 Text(
                     "THIS PHONE",
@@ -1408,8 +1407,12 @@ internal fun HomeScreen(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "AGT detected this phone and chose its " +
-                        "setup on its own. No variant to pick, " +
-                        "nothing to know beforehand.",
+                        "setup on its own. Linux setup starts " +
+                        "automatically, no tap needed. Signed " +
+                        "pack downloads once, about 57 MB on " +
+                        "armv7, WiFi or mobile data. Pause " +
+                        "anytime, resume keeps held bytes. " +
+                        "Profile override lives in Settings.",
                     color = AgtColors.TextPrimary, fontSize = 13.sp
                 )
                 Spacer(Modifier.height(10.dp))
@@ -1456,14 +1459,30 @@ internal fun HomeScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                GhostButton(
-                    "Continue setup",
-                    onClick = {
-                        runtime.markDeviceProfileSeen()
-                        deviceProfileSeen = true
-                    },
-                    modifier = Modifier.fillMaxWidth()
+                Text(
+                    "Linux setup " +
+                        bootstrapState.stage.name.lowercase()
+                            .replace('_', ' ') + " · " +
+                        bootstrapState.percent + "% · " +
+                        installStatus,
+                    color = AgtColors.Amber, fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
+                Spacer(Modifier.height(8.dp))
+                if (installing && !setupPaused) {
+                    GhostButton(
+                        "Pause setup",
+                        onClick = { runtime.pauseLinuxSetup() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else if (setupPaused || !installing) {
+                    GhostButton(
+                        if (setupPaused) "Resume setup"
+                        else "Start setup now",
+                        onClick = { runtime.resumeLinuxSetup() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
             Spacer(Modifier.height(14.dp))
         }
@@ -1484,13 +1503,14 @@ internal fun HomeScreen(
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Debian bookworm", color = AgtColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Linux layer", color = AgtColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         when {
-                            linuxReady -> "Installed with the app. python3, node 18, git, curl."
-                            installing -> installStatus.ifEmpty { "Setting up Linux" }
-                            installStatus.startsWith("Install failed") -> installStatus
-                            else -> "Setting up automatically on first start."
+                            linuxReady -> "Ready. Shell, pkg, python3, node, git, curl and proot distros by profile."
+                            setupPaused -> installStatus.ifEmpty { "Linux setup paused, held bytes resume." }
+                            installing -> installStatus.ifEmpty { "Setting up Linux automatically" }
+                            installStatus.isNotEmpty() -> installStatus
+                            else -> "Setting up automatically on service start, no tap needed."
                         },
                         color = AgtColors.TextDim, fontSize = 12.sp
                     )
@@ -1498,9 +1518,11 @@ internal fun HomeScreen(
                 StatusPill(
                     when {
                         linuxReady -> "READY"
-                        installing -> "SETTING UP"
-                        installStatus.startsWith("Install failed") -> "FAILED"
-                        else -> "QUEUED"
+                        setupPaused -> "PAUSED"
+                        installing -> bootstrapState.percent.toString() + "%"
+                        installStatus.startsWith("Install failed") ||
+                            installStatus.startsWith("Linux repair failed") -> "RETRYING"
+                        else -> "STARTING"
                     },
                     when {
                         linuxReady -> AgtColors.Emerald
@@ -1527,9 +1549,21 @@ internal fun HomeScreen(
                             .background(AgtColors.Gold)
                     )
                 }
-            } else if (!linuxReady && installStatus.startsWith("Install failed")) {
+            }
+            if (!linuxReady) {
                 Spacer(Modifier.height(12.dp))
-                GhostButton("Retry setup", onClick = { runtime.installLinux() }, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (installing && !setupPaused) {
+                        GhostButton("Pause setup", onClick = { runtime.pauseLinuxSetup() }, modifier = Modifier.weight(1f))
+                    } else {
+                        GhostButton(
+                            if (setupPaused) "Resume setup" else "Retry setup",
+                            onClick = { runtime.resumeLinuxSetup() },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    GhostButton("Repair Linux", onClick = { runtime.repairLinux() }, modifier = Modifier.weight(1f))
+                }
             }
         }
 

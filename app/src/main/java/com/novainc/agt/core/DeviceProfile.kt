@@ -147,7 +147,8 @@ data class DetectedDevice(
     val tier: RamTier,
     val tierOverridden: Boolean,
     val bootstrapGate: BootstrapGate,
-    val bootstrapMessage: String
+    val bootstrapMessage: String,
+    val cpuCores: Int = 0
 ) {
     val caps: ProfileCaps get() = tier.caps
 
@@ -163,8 +164,9 @@ data class DetectedDevice(
         "Phone" to model.ifBlank { "Unknown model" },
         "Android" to (androidRelease.ifBlank { "?" } +
             " (API " + sdkInt + ")"),
-        "CPU" to (arch?.abi ?: supportedAbis.joinToString(", ")
-            .ifEmpty { "unknown" }),
+        "CPU" to ((arch?.abi ?: supportedAbis.joinToString(", ")
+            .ifEmpty { "unknown" }) +
+            if (cpuCores > 0) ", " + cpuCores + " cores" else ""),
         "RAM" to ramText(),
         "Free storage" to freeStorageText(),
         "Profile" to profileText(),
@@ -222,7 +224,8 @@ object DeviceProfile {
         overrideWord: String? = null,
         bootstrapPackBytes: Long = 0L,
         downloadPublished: Boolean = false,
-        forceFullProfile: Boolean = false
+        forceFullProfile: Boolean = false,
+        cpuCores: Int = 0
     ): DetectedDevice {
         val arch = DeviceArch.select(supportedAbis)
         val override = RamTier.fromOverride(overrideWord)
@@ -294,7 +297,50 @@ object DeviceProfile {
             tier = tier,
             tierOverridden = override != null,
             bootstrapGate = gate,
-            bootstrapMessage = message
+            bootstrapMessage = message,
+            cpuCores = cpuCores
         )
     }
+}
+
+
+/** Universal Fleet setup policy, pure for tests. Detection
+ * never gates setup. Missing or broken bootstrap auto
+ * starts on service start and on upgrade. Repair and
+ * Retry are the same road with force flags, never a
+ * confirmation wall. Pause is the only owner stop, and
+ * resume continues held bytes. Not shipped CPU and
+ * already installed are the only quiet states. */
+object BootstrapAutoStart {
+    enum class Action {
+        START, REPAIR, WAIT_INSTALLING, WAIT_PAUSED,
+        ALREADY_READY, NOT_SHIPPED
+    }
+
+    fun decide(
+        installed: Boolean,
+        missingCount: Int,
+        notShipped: Boolean,
+        installing: Boolean,
+        paused: Boolean,
+        forceRepair: Boolean = false,
+        deviceProfileSeen: Boolean = false
+    ): Action = when {
+        installing -> Action.WAIT_INSTALLING
+        paused && !forceRepair -> Action.WAIT_PAUSED
+        notShipped -> Action.NOT_SHIPPED
+        installed && missingCount == 0 && !forceRepair ->
+            Action.ALREADY_READY
+        forceRepair || missingCount > 0 -> Action.REPAIR
+        else -> Action.START
+    }
+
+    /** Missing paths summary for owner screens. Count and
+     * next step plain, exact paths stay in Settings and
+     * telemetry, never a wall across Console. */
+    fun missingSummary(missingCount: Int): String =
+        if (missingCount <= 0) "" else
+            "Missing " + missingCount + " Linux files. " +
+                "Setup starts automatically, progress is " +
+                "below, exact paths are in Settings."
 }

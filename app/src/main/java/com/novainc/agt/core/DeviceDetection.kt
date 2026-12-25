@@ -59,7 +59,10 @@ object DeviceDetection {
             overrideWord = overrideWord,
             bootstrapPackBytes = bootstrapPackBytes,
             downloadPublished = downloadPublished,
-            forceFullProfile = forceFullProfile
+            forceFullProfile = forceFullProfile,
+            cpuCores = try {
+                Runtime.getRuntime().availableProcessors()
+            } catch (e: Exception) { 0 }
         )
     }
 }

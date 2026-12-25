@@ -127,6 +127,7 @@ fun ConsoleScreen() {
     val installing by runtime.installing.collectAsState()
     val installProgress by runtime.installProgress.collectAsState()
     val bootstrapState by runtime.bootstrapState.collectAsState()
+    val setupPaused by runtime.setupPaused.collectAsState()
     val deployments = remember { runtime.store.loadDeployments() }
 
     var extraHostSessions by remember { mutableStateOf(0) }
@@ -420,15 +421,20 @@ fun ConsoleScreen() {
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
-                KeyButton(
-                    if (installing) "Setting up Linux" else "Repair Linux",
-                    Modifier.weight(1f),
-                    active = !installing
-                ) {
-                    if (!installing) runtime.repairLinux()
+                if (installing && !setupPaused) {
+                    KeyButton("Pause setup", Modifier.weight(1f)) {
+                        runtime.pauseLinuxSetup()
+                    }
+                } else {
+                    KeyButton(
+                        if (setupPaused) "Resume setup" else "Retry setup",
+                        Modifier.weight(1f)
+                    ) {
+                        runtime.resumeLinuxSetup()
+                    }
                 }
-                KeyButton("Retry setup", Modifier.weight(1f)) {
-                    if (!installing) runtime.installLinux()
+                KeyButton("Repair Linux", Modifier.weight(1f)) {
+                    runtime.repairLinux()
                 }
             }
             Text(

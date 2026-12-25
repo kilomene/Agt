@@ -205,8 +205,17 @@ class AgtService : Service() {
                     if (CadencePolicy.refreshInstruments(screenOn, beat)) try {
                         val deployments = runtime.store.loadDeployments()
                         val runningCount = deployments.count { it.status == "running" }
-                        val line = WidgetStatus.statusLine(true, runningCount, deployments.size) +
-                            ". Tunnel " + runtime.tunnel.state.value.name.lowercase() + "."
+                        val boot = runtime.bootstrapState.value
+                        val line = if (!runtime.linuxReady.value) {
+                            "Linux setup " +
+                                boot.stage.name.lowercase()
+                                    .replace('_', ' ') + " " +
+                                boot.percent + "%. " +
+                                runtime.installStatus.value.take(110)
+                        } else {
+                            WidgetStatus.statusLine(true, runningCount, deployments.size) +
+                                ". Tunnel " + runtime.tunnel.state.value.name.lowercase() + "."
+                        }
                         val nm = getSystemService(NotificationManager::class.java)
                         nm?.notify(NOTIFICATION_ID, buildNotification(line))
                     } catch (e: Exception) {

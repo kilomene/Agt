@@ -179,7 +179,8 @@ class NativeLinux(
             message.ifEmpty {
                 if (missing.isEmpty()) "Linux setup has not finished"
                 else "Linux setup incomplete, missing " +
-                    missing.joinToString(", ")
+                    missing.size + " files. Setup starts " +
+                    "automatically on service start."
             },
             missing
         )
