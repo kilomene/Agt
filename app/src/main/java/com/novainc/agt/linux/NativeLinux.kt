@@ -210,8 +210,8 @@ class NativeLinux(
             if (File(profileDir, "armv7-env.sh").isFile) {
                 etcProfile += "\n# armv7 native layer paths, " +
                     "musl tree under usr.\n" +
-                    "[ -f \"$PREFIX/etc/agt-shell/armv7-env.sh\" ] && " +
-                    ". \"$PREFIX/etc/agt-shell/armv7-env.sh\"\n"
+                    "[ -f \"\$PREFIX/etc/agt-shell/armv7-env.sh\" ] && " +
+                    ". \"\$PREFIX/etc/agt-shell/armv7-env.sh\"\n"
             }
             val etcTarget = File(prefixDir, "etc/profile")
             if (!etcTarget.isFile ||
@@ -250,7 +250,7 @@ class NativeLinux(
             } else if (!wrapper.canExecute()) {
                 wrapper.setExecutable(true, false)
             }
-            for alias in listOf(
+            for (alias in listOf(
                 "apt-distro", "proot-distro", "aptdistro", "agtdistro"
             )) {
                 val link = File(binDir, alias)
