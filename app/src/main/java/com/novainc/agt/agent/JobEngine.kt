@@ -410,6 +410,41 @@ class JobEngine(
                     addProperty("stderr", SecretRedactor.redact(run.stderr, values).take(4000))
                 }
             }
+            "browser_watch" -> {
+                val agent = AgentTrust.agentIdOf(signer)
+                val action = payload.get("action")?.asString ?: "status"
+                if (action !in setOf("start", "stop", "status")) {
+                    return fail("browser_watch action must be start, stop or status")
+                }
+                val url = payload.get("url")?.asString ?: ""
+                if (action == "start" && !(url.startsWith("https://") || url.startsWith("http://"))) {
+                    return fail("browser_watch start needs an http url")
+                }
+                val safeAgent = agent.replace(Regex("[^A-Za-z0-9_-]"), "")
+                val safeUrl = url.replace("'", "")
+                val command = if (action == "start") {
+                    "agt-playwright watch start --agent $safeAgent --url '$safeUrl'"
+                } else {
+                    "agt-playwright watch $action --agent $safeAgent"
+                }
+                val workspace = store.agentWorkspace(AgentTrust.MAIN_AGENT_ID)
+                val run = linux.runOneShot(
+                    command, workspace.home.absolutePath,
+                    mapOf(
+                        "HOME" to workspace.home.absolutePath,
+                        "TMPDIR" to workspace.tmp.absolutePath
+                    ),
+                    180
+                )
+                val values = vault.allValues()
+                JsonObject().apply {
+                    addProperty("agent", agent)
+                    addProperty("action", action)
+                    addProperty("exit", run.exitCode)
+                    addProperty("stdout", SecretRedactor.redact(run.stdout, values).take(4000))
+                    addProperty("stderr", SecretRedactor.redact(run.stderr, values).take(4000))
+                }
+            }
             "deploy" -> {
                 // The deployment's owner is the verified signer,
                 // never a payload field: ownership decides whose
