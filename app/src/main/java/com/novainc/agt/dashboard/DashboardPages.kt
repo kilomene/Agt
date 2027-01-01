@@ -74,7 +74,7 @@ object Html {
  */
 object DashboardPages {
     fun vault(theme: String, layout: String, csrf: String = ""): String {
-        val body = "<section class=\"card\"><h2>Vault</h2><p>Secrets per agent. Names only shown. Values never shown back. Add secret by name and value, agents use it in deployments and Alpine browser login.</p><form method=\"post\" action=\"/vault\"><input type=\"hidden\" name=\"csrf\" value=\"$csrf\"><label>Agent<input name=\"agent\" required></label><label>Secret name<input name=\"name\" required></label><label>Secret value<input name=\"value\" type=\"password\" required></label><button class=\"primary\" type=\"submit\">Save secret</button></form></section>"
+        val body = "<section class=\"card\"><h2>Vault</h2><p>Secrets per agent. Names only shown. Values never shown back. Add secret by name and value, agents use it in deployments and Alpine browser login.</p><form method=\"post\" action=\"/vault\"><input type=\"hidden\" name=\"csrf\" value=\"$csrf\"><label>Agent</label><select name=\"agent\" required style=\"width:100%;padding:16px;border-radius:14px;font-size:16px\"><option value=\"\">Select agent</option><option>phoenix</option><option>little_phoenix</option><option>archer</option></select><label>Secret name</label><input name=\"name\" required style=\"width:100%;padding:16px;border-radius:14px;font-size:16px;box-sizing:border-box\"><label>Secret value<input name=\"value\" type=\"password\" required></label><button class=\"primary\" type=\"submit\">Save secret</button></form></section>"
         return shell("Vault", theme, "vault", true, body, layout = layout, csrf = csrf)
     }
 
@@ -174,8 +174,8 @@ object DashboardPages {
     )
 
     private const val CSS = """
-:root{--bg:#0A0A0B;--surface:#141416;--gold:#D9A62E;--gold-soft:#F2C14E;--emerald:#34D399;--amber:#F5B544;--danger:#E5534B;--text:#F5F2EA;--dim:#9A97A3;--border:#26262B;--pre:#0A0A0B}
-[data-theme="light"]{--bg:#F5F2EA;--surface:#FFFFFF;--gold:#8A6408;--gold-soft:#8A6408;--emerald:#0E7A55;--amber:#8A5A00;--danger:#C22E42;--text:#17171A;--dim:#5C5A66;--border:#D8D2C2;--pre:#EFEAE0}
+:root{--bg:#050508;--surface:#0d0d12;--gold:#FFE600;--gold-soft:#FF6EC7;--emerald:#8DFF7A;--amber:#FFE600;--danger:#FF2A2A;--text:#FFFFFF;--dim:#C9C9D1;--border:#FF6EC7;--pre:#050508;--accent:#111111}
+[data-theme="light"]{--bg:#FFFFFF;--surface:#FFFFFF;--gold:#111111;--gold-soft:#FF6EC7;--emerald:#2FA84F;--amber:#B58900;--danger:#FF2A2A;--text:#111111;--dim:#555555;--border:#111111;--pre:#FFF8DC;--accent:#FFE600}
 *{box-sizing:border-box}
 html,body{margin:0;padding:0}
 body{background:var(--bg);color:var(--text);font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;font-size:16px;line-height:1.45}
