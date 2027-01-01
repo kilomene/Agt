@@ -73,6 +73,11 @@ object Html {
  * and is switched off whole under prefers-reduced-motion.
  */
 object DashboardPages {
+    fun vault(theme: String, layout: String, csrf: String = ""): String {
+        val body = "<section class=\"card\"><h2>Vault</h2><p>Secrets per agent. Names only shown. Values never shown back. Add secret by name and value, agents use it in deployments and Alpine browser login.</p><form method=\"post\" action=\"/vault\"><input type=\"hidden\" name=\"csrf\" value=\"$csrf\"><label>Agent<input name=\"agent\" required></label><label>Secret name<input name=\"name\" required></label><label>Secret value<input name=\"value\" type=\"password\" required></label><button class=\"primary\" type=\"submit\">Save secret</button></form></section>"
+        return shell("Vault", theme, "vault", true, body, layout = layout, csrf = csrf)
+    }
+
 
     // ---- shared shell ----
 
@@ -710,6 +715,7 @@ initPage();
                 """<div class="nav-group">Services and data</div>""" +
                 item("deployments", "/deployments", ICON_LAYERS, "Deployments") +
                 item("addons", "/addons", ICON_BOX, "Add ons") +
+                item("vault", "/vault", ICON_LOCK, "Vault") +
                 item("registry", "/registry", ICON_SEARCH, "Registry") +
                 item("agents", "/agents", ICON_USERS, "Agents") +
                 item("installations", "/installations", ICON_DOWNLOAD, "Installations") +
