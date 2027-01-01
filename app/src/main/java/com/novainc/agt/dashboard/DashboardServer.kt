@@ -1129,6 +1129,7 @@ class DashboardServer(
             } else {
                 redirect("/signin")
             }
+            "/vault" -> if (authed) { Response(200, DashboardPages.vault(theme, pageLayout(), csrf = csrf)) } else { redirect("/signin") }
             "/addons" -> if (authed) {
                 addonsPage(theme, null, true, csrf)
             } else {
@@ -2121,7 +2122,7 @@ class DashboardServer(
         private val KNOWN_PATHS =
             setOf(
                 "/", "/setup", "/deployments", "/deployments/new", "/logs", "/timeline", "/terminal", "/signin",
-                "/addons", "/registry", "/agents", "/installations", "/updates",
+                "/addons", "/vault", "/registry", "/agents", "/installations", "/updates",
                 "/macros", "/resources", "/storage", "/extension", "/settings",
                 "/databases", "/domains", "/usb", "/sd", "/ram", "/dock",
                 "/space", "/fleet",
