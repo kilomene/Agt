@@ -1080,7 +1080,7 @@ $errorHtml
 <form method="post" action="/signin">${csrfField(csrfToken)}
 <label for="pw">Password</label>
 <input type="password" id="pw" name="password" autocomplete="current-password" required>
-<canvas id="novaSpiral" width="640" height="260" style="width:100%;background:transparent"></canvas><script>(function(){var c=document.getElementById("novaSpiral"),x=c.getContext("2d"),t=0,cols=["#e6c200","#ff2a2a","#ff6ec7","#3fbf2f"];function d(){t+=.014;x.clearRect(0,0,640,260);for(var i=0;i<1200;i++){var a=i*.31+t*2.4,r=6+i*.18,as=(Math.sin(t*1.7+i*.002)+1)/2,rr=r*(.18+.82*as),w=Math.sin(a*5+t*6)*20*(1-as),px=320+Math.cos(a)*(rr+w),py=130+Math.sin(a)*rr*.55+Math.cos(a*3+t*5)*16,z=Math.sin(a+t*4);x.beginPath();x.arc(px,py,Math.max(.4,1.4+z*1.3),0,7);x.fillStyle=cols[i%4];x.globalAlpha=.6+Math.abs(z)*.4;x.fill()}requestAnimationFrame(d)}d()})()</script><button type="submit" class="primary">Sign in</button>
+<button type="submit" class="primary">Sign in</button><canvas id="novaSpiral" width="640" height="260" style="width:100%;background:transparent"></canvas><script>(function(){var c=document.getElementById("novaSpiral"),x=c.getContext("2d"),t=0,cols=["#e6c200","#ff2a2a","#ff6ec7","#3fbf2f"];function d(){t+=.014;x.clearRect(0,0,640,260);for(var i=0;i<1200;i++){var a=i*.31+t*2.4,r=6+i*.18,as=(Math.sin(t*1.7+i*.002)+1)/2,rr=r*(.18+.82*as),w=Math.sin(a*5+t*6)*20*(1-as),px=320+Math.cos(a)*(rr+w),py=130+Math.sin(a)*rr*.55+Math.cos(a*3+t*5)*16,z=Math.sin(a+t*4);x.beginPath();x.arc(px,py,Math.max(.4,1.4+z*1.3),0,7);x.fillStyle=cols[i%4];x.globalAlpha=.6+Math.abs(z)*.4;x.fill()}requestAnimationFrame(d)}d()})()</script>
 $errorHtml
 </form>
 </div></div>"""
