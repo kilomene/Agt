@@ -272,8 +272,8 @@ input[type=password]{width:100%;padding:12px;border-radius:10px;border:1px solid
 @keyframes consoleblink{0%,55%{opacity:1}56%,100%{opacity:0}}
 .term-form{display:flex;gap:8px;margin-top:4px}
 .term-form input[type=text]{flex:1;min-width:0;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-size:15px;font-family:ui-monospace,Menlo,Consolas,monospace}
-.term-form button.primary{width:auto;margin-top:0;padding:12px 22px}
-button.primary{width:100%;margin-top:14px;padding:12px;border:none;border-radius:10px;background:var(--gold);color:#0A0A0B;font-size:16px;font-weight:700;cursor:pointer}
+.term-form button.primary{color:#111!important;background:#FFE600!important;width:auto;margin-top:0;padding:12px 22px}
+button.primary{color:#111!important;background:#FFE600!important;width:100%;margin-top:14px;padding:12px;border:none;border-radius:10px;background:var(--gold);color:#0A0A0B;font-size:16px;font-weight:700;cursor:pointer}
 .error{color:var(--danger);font-size:14px;margin-top:12px;text-align:left}
 .empty{color:var(--dim);background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px}
 .notice{background:var(--surface);border:1px solid var(--emerald);color:var(--text);border-radius:12px;padding:12px 14px;margin-bottom:16px;font-size:14.5px}
@@ -291,7 +291,7 @@ button.primary{width:100%;margin-top:14px;padding:12px;border:none;border-radius
 input[type=text],input[type=url],input[type=search]{width:100%;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:16px;margin-bottom:10px}
 .search-form{display:flex;gap:8px;margin-bottom:16px}
 .search-form input{flex:1;margin-bottom:0}
-.search-form button.primary{width:auto;margin-top:0;padding:12px 22px}
+.search-form button.primary{color:#111!important;background:#FFE600!important;width:auto;margin-top:0;padding:12px 22px}
 .chart{width:100%;height:90px;display:block}
 .kv{display:flex;justify-content:space-between;gap:14px;padding:9px 0;border-bottom:1px solid var(--border);font-size:14.5px}
 .kv:last-child{border-bottom:none}
@@ -351,7 +351,7 @@ main>*{animation:rise .38s ease-out backwards}
 .fill{animation:fillgrow .85s ease-out backwards}
 .spark polyline{animation:drawline 1.1s ease-out .1s backwards}
 .chart polyline{animation:drawchart 1.2s ease-out .1s backwards}
-button.primary{border:2px solid transparent;background:linear-gradient(var(--accent),var(--accent)) padding-box,linear-gradient(120deg,#fff8dc,#c9a227,#fff,#8a6d1f,#f5e6a8) border-box;background-size:100% 100%,200% 200%;animation:liquidMetal 3s linear infinite}@keyframes liquidMetal{to{background-position:0 0,200% 0}}button.primary,.btn-link,.mini-btn,.icon-btn,.side-btn,.menu-btn{transition:transform .16s ease,box-shadow .16s ease,color .16s ease,background-color .16s ease,border-color .16s ease}
+button.primary{color:#111!important;background:#FFE600!important;border:2px solid transparent;background:linear-gradient(var(--accent),var(--accent)) padding-box,linear-gradient(120deg,#fff8dc,#c9a227,#fff,#8a6d1f,#f5e6a8) border-box;background-size:100% 100%,200% 200%;animation:liquidMetal 3s linear infinite}@keyframes liquidMetal{to{background-position:0 0,200% 0}}button.primary,.btn-link,.mini-btn,.icon-btn,.side-btn,.menu-btn{transition:transform .16s ease,box-shadow .16s ease,color .16s ease,background-color .16s ease,border-color .16s ease}
 button.primary:hover,.btn-link:hover{transform:translateY(-1px);box-shadow:0 5px 16px rgba(0,0,0,.35)}
 button.primary:active,.btn-link:active{transform:translateY(0)}
 .mini-btn:hover,.icon-btn:hover{transform:translateY(-1px)}
@@ -1405,7 +1405,7 @@ $profileOptions
         }
         val body = """<h1>Registry</h1>
 <p class="sub">Every registered service on this phone: deployments and add ons together.</p>
-<form method="get" action="/registry" class="search-form"><input type="search" name="q" value="${Html.esc(query)}" placeholder="Search services" aria-label="Search services"><button type="submit" class="primary">Search</button></form>
+<form method="get" action="/registry" class="search-form"><input type="search" name="q" value="${Html.esc(query)}" placeholder="⌕ Search services" aria-label="Search services"><button type="submit" class="primary">Search</button></form>
 <div class="table-wrap"><table>
 <tr><th>Name</th><th>Kind</th><th>Status</th><th>Detail</th></tr>
 $rows
