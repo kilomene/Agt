@@ -166,7 +166,8 @@ class DashboardServer(
     private val sessionTtlMs: Long = SESSION_TTL_MS,
     private val maxFailures: Int = MAX_SIGN_IN_FAILURES,
     private val cooldownMs: Long = SIGN_IN_COOLDOWN_MS,
-    private val log: (String) -> Unit = {}
+    private val log: (String) -> Unit = {},
+    private val vault: com.novainc.agt.vault.VaultStore? = null
 ) {
     @Volatile
     private var server: ServerSocket? = null
@@ -1129,7 +1130,7 @@ class DashboardServer(
             } else {
                 redirect("/signin")
             }
-            "/vault" -> if (authed) { Response(200, DashboardPages.vault(theme, pageLayout(), csrf = csrf)) } else { redirect("/signin") }
+            "/vault" -> if (authed) { Response(200, DashboardPages.vault(theme, pageLayout(), csrf = csrf, entries = vault?.let { v -> listOf("phoenix","little_phoenix","archer").flatMap { a -> v.names(a).map { n -> a to n } } } ?: emptyList())) } else { redirect("/signin") }
             "/addons" -> if (authed) {
                 addonsPage(theme, null, true, csrf)
             } else {
@@ -1515,6 +1516,14 @@ class DashboardServer(
     }
 
     private fun routePost(request: Request, theme: String, source: String): Response {
+        if (request.path == "/vault") {
+            val agent = request.form["agent"] ?: ""
+            val name = request.form["name"] ?: ""
+            val value = request.form["value"] ?: ""
+            val action = request.form["action"] ?: "save"
+            if (action == "delete") vault?.delete(agent, name) else vault?.set(agent, name, value)
+            return redirect("/vault")
+        }
         if (request.path == "/signin") return signIn(request, theme, source)
         if (request.path == "/signout") {
             // Sign out carries the session's CSRF token like
