@@ -324,8 +324,8 @@ textarea.query{width:100%;min-height:74px;padding:12px;border-radius:10px;border
 .mobile-bar{display:none;align-items:center;gap:12px;background:var(--surface);border-bottom:1px solid var(--border);padding:10px 14px;position:sticky;top:0;z-index:50}
 .mobile-bar .brand{padding:0}
 .mobile-bar .page-title{font-weight:600;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.menu-btn{margin-left:auto;display:inline-flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:10px;padding:8px 12px;font-size:14px;font-weight:600;cursor:pointer}
-.menu-btn svg{width:19px;height:19px;flex:0 0 19px}
+.menu-btn{margin-right:auto;display:inline-flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);color:var(--text);border-radius:10px;padding:8px 12px;font-size:14px;font-weight:600;cursor:pointer}
+.menu-btn svg{width:19px;height:19px;flex:0 0 19px;transition:transform .3s ease}.nav-check:checked ~ .mobile-bar .menu-btn svg{transform:rotate(90deg) scale(1.1)}
 .scrim{display:none}
 @keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
 @keyframes fillgrow{from{width:0}}
@@ -346,7 +346,7 @@ main>*{animation:rise .38s ease-out backwards}
 .fill{animation:fillgrow .85s ease-out backwards}
 .spark polyline{animation:drawline 1.1s ease-out .1s backwards}
 .chart polyline{animation:drawchart 1.2s ease-out .1s backwards}
-button.primary,.btn-link,.mini-btn,.icon-btn,.side-btn,.menu-btn{transition:transform .16s ease,box-shadow .16s ease,color .16s ease,background-color .16s ease,border-color .16s ease}
+button.primary{border:2px solid transparent;background:linear-gradient(var(--accent),var(--accent)) padding-box,linear-gradient(120deg,#fff8dc,#c9a227,#fff,#8a6d1f,#f5e6a8) border-box;background-size:100% 100%,200% 200%;animation:liquidMetal 3s linear infinite}@keyframes liquidMetal{to{background-position:0 0,200% 0}}button.primary,.btn-link,.mini-btn,.icon-btn,.side-btn,.menu-btn{transition:transform .16s ease,box-shadow .16s ease,color .16s ease,background-color .16s ease,border-color .16s ease}
 button.primary:hover,.btn-link:hover{transform:translateY(-1px);box-shadow:0 5px 16px rgba(0,0,0,.35)}
 button.primary:active,.btn-link:active{transform:translateY(0)}
 .mini-btn:hover,.icon-btn:hover{transform:translateY(-1px)}
@@ -749,7 +749,7 @@ $nav
                 // bar and scrim are invisible and the aside
                 // is the fixed sidebar, exactly as before.
                 """<div class="$layoutClass"><input type="checkbox" id="nav-toggle" class="nav-check" aria-hidden="true">
-<header class="mobile-bar"><div class="brand">${ICON_LAYERS}<span>AGT</span></div><span class="page-title">${Html.esc(title)}</span><label for="nav-toggle" class="menu-btn" aria-label="Open menu">${ICON_MENU}<span>Menu</span></label></header>
+<header class="mobile-bar"><label for="nav-toggle" class="menu-btn" aria-label="Open menu">${ICON_MENU}<span>Menu</span></label><div class="brand">${ICON_LAYERS}<span>AGT</span></div><span class="page-title">${Html.esc(title)}</span></header>
 $aside
 <label for="nav-toggle" class="scrim" aria-hidden="true"></label>
 <main>$spaceBar$body</main></div>"""
