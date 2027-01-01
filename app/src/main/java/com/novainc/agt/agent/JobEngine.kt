@@ -413,29 +413,33 @@ class JobEngine(
             "browser_watch" -> {
                 val agent = AgentTrust.agentIdOf(signer)
                 val action = payload.get("action")?.asString ?: "status"
-                if (action !in setOf("start", "stop", "status")) {
-                    return fail("browser_watch action must be start, stop or status")
+                if (action !in setOf("start", "stop", "status", "login")) {
+                    return fail("browser_watch action must be start, stop, status or login")
                 }
                 val url = payload.get("url")?.asString ?: ""
-                if (action == "start" && !(url.startsWith("https://") || url.startsWith("http://"))) {
-                    return fail("browser_watch start needs an http url")
+                if ((action == "start" || action == "login") && !(url.startsWith("https://") || url.startsWith("http://"))) {
+                    return fail("browser_watch needs an http url")
                 }
                 val safeAgent = agent.replace(Regex("[^A-Za-z0-9_-]"), "")
                 val safeUrl = url.replace("'", "")
-                val command = if (action == "start") {
-                    "agt-playwright watch start --agent $safeAgent --url '$safeUrl'"
-                } else {
-                    "agt-playwright watch $action --agent $safeAgent"
+                val env = mutableMapOf<String, String>()
+                val command = when (action) {
+                    "start" -> "agt-playwright watch start --agent $safeAgent --url '$safeUrl'"
+                    "login" -> {
+                        val userName = payload.get("usernameSecret")?.asString ?: ""
+                        val passName = payload.get("passwordSecret")?.asString ?: ""
+                        val userVal = vault.get(agent, userName) ?: return fail("username secret not found in signer vault")
+                        val passVal = vault.get(agent, passName) ?: return fail("password secret not found in signer vault")
+                        env["AGT_LOGIN_USERNAME"] = userVal
+                        env["AGT_LOGIN_PASSWORD"] = passVal
+                        "agt-playwright watch login --agent $safeAgent --url '$safeUrl'"
+                    }
+                    else -> "agt-playwright watch $action --agent $safeAgent"
                 }
                 val workspace = store.agentWorkspace(AgentTrust.MAIN_AGENT_ID)
-                val run = linux.runOneShot(
-                    command, workspace.home.absolutePath,
-                    mapOf(
-                        "HOME" to workspace.home.absolutePath,
-                        "TMPDIR" to workspace.tmp.absolutePath
-                    ),
-                    180
-                )
+                env["HOME"] = workspace.home.absolutePath
+                env["TMPDIR"] = workspace.tmp.absolutePath
+                val run = linux.runOneShot(command, workspace.home.absolutePath, env, 180)
                 val values = vault.allValues()
                 JsonObject().apply {
                     addProperty("agent", agent)
