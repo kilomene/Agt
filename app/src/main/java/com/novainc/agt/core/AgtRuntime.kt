@@ -1194,7 +1194,7 @@ class AgtRuntime private constructor(private val context: Context) {
         )
     val dashboardServer = com.novainc.agt.dashboard.DashboardServer(
         dashboardStore, dashboardData, dashboardTerminal,
-        actions = dashboardActions, port = AgtConfig.DASHBOARD_PORT,
+        actions = dashboardActions, port = AgtConfig.DASHBOARD_PORT, vault = vault,
         log = { line -> HeartbeatLog.append(context.applicationContext, line) }
     )
     /** The desk intake door: the loopback server Phoenix
