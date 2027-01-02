@@ -403,7 +403,7 @@ class JobEngine(
                 // the vault redactor before it is written back
                 // (per-agent Vault rule 5): a command that prints
                 // a secret cannot leak it through its own result.
-                val values = vault.allValues() + listOfNotNull(env["AGT_LOGIN_CODE"]?.takeIf { it.isNotBlank() })
+                val values = vault.allValues()
                 JsonObject().apply {
                     addProperty("exit", run.exitCode)
                     addProperty("stdout", SecretRedactor.redact(run.stdout, values).take(4000))
@@ -443,7 +443,7 @@ class JobEngine(
                 env["HOME"] = workspace.home.absolutePath
                 env["TMPDIR"] = workspace.tmp.absolutePath
                 val run = linux.runOneShot(command, workspace.home.absolutePath, env, 180)
-                val values = vault.allValues()
+                val values = vault.allValues() + listOfNotNull(env["AGT_LOGIN_CODE"]?.takeIf { it.isNotBlank() })
                 JsonObject().apply {
                     addProperty("agent", agent)
                     addProperty("action", action)
