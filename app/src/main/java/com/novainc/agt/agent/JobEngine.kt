@@ -403,7 +403,7 @@ class JobEngine(
                 // the vault redactor before it is written back
                 // (per-agent Vault rule 5): a command that prints
                 // a secret cannot leak it through its own result.
-                val values = vault.allValues()
+                val values = vault.allValues() + listOfNotNull(env["AGT_LOGIN_CODE"]?.takeIf { it.isNotBlank() })
                 JsonObject().apply {
                     addProperty("exit", run.exitCode)
                     addProperty("stdout", SecretRedactor.redact(run.stdout, values).take(4000))
@@ -432,6 +432,9 @@ class JobEngine(
                         val passVal = vault.get(agent, passName) ?: return fail("password secret not found in signer vault")
                         env["AGT_LOGIN_USERNAME"] = userVal
                         env["AGT_LOGIN_PASSWORD"] = passVal
+                        val directCode = payload.get("code")?.asString ?: payload.get("otp")?.asString ?: payload.get("verificationCode")?.asString ?: ""
+                        val codeName = payload.get("codeSecret")?.asString ?: ""
+                        if (directCode.isNotBlank()) env["AGT_LOGIN_CODE"] = directCode else if (codeName.isNotBlank()) env["AGT_LOGIN_CODE"] = vault.get(agent, codeName) ?: ""
                         "agt-playwright watch login --agent $safeAgent --url '$safeUrl'"
                     }
                     else -> "agt-playwright watch $action --agent $safeAgent"
