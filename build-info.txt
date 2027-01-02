@@ -1,0 +1,8 @@
+commit 43bc6104962df46b65b20376ed1a2fc73ec7232f
+unit-tests passed both flavors
+artifact file=AGT_Redmi10C_1.8.1.apk flavor=redmi10c target=Owner_Redmi_10C_arm64_full_profile versionName=1.8.1 versionCode=89 size=108150362 sha256=b6eaae3f0aae3adb7618e949ed4ffc68b00be4024f3796197345d7767da6e213 signer-sha256=f8c593919882daea02fa755d59c24e4b02e35ca91b0ecdda4561bab44d603942
+artifact file=AGT_Universal_1.8.1.apk flavor=universal target=Other_phones_arm64_armv7_x86_64_automatic_RAM_profile versionName=1.8.1 versionCode=89 size=148109307 sha256=bd71c5cf67b866790970069357d9571db1e64da8ab422f9d4b1ae73f5fc8b183 signer-sha256=f8c593919882daea02fa755d59c24e4b02e35ca91b0ecdda4561bab44d603942
+encrypted file=AGT_Redmi10C_1.8.1.apk.age size=108176962 sha256=eede521a42c2697c178c0bf3a1effcb38b96947ac22610778eefbafd4151ceb4
+reassemble cat AGT_Redmi10C_1.8.1.apk.age.part* > AGT_Redmi10C_1.8.1.apk.age
+encrypted file=AGT_Universal_1.8.1.apk.age size=148145651 sha256=d08cd99bf276dcc1ac12f5ced5dd1e80f626e3f90ac861d3df232b7667fe3d5a
+reassemble cat AGT_Universal_1.8.1.apk.age.part* > AGT_Universal_1.8.1.apk.age
